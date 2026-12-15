@@ -1,7 +1,9 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { text } from 'node:stream/consumers';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
+import type { BoardSummary } from '../shared/index';
 import { runServer, type RunServerFlags } from '../server/run';
 import { ApiClient } from './client';
 import { CliError, UsageError } from './errors';
@@ -28,17 +30,36 @@ const always = () => true;
 
 const commands: Record<string, Command> = {
   list: {
-    options: { project: { type: 'string' } },
-    async run({ client, values }) {
-      const query = values.project === undefined ? '' : `?${new URLSearchParams({ project: String(values.project) })}`;
+    options: { project: { type: 'string' }, here: { type: 'boolean' } },
+    async prepare({ project, here }) {
+      if (project !== undefined && here) throw new UsageError('use either --project or --here, not both');
+      return { project: here ? detectCurrentProject() : (project as string | undefined) };
+    },
+    async run({ client }, input) {
+      const { project } = input as { project?: string };
+      const query = project === undefined ? '' : `?${new URLSearchParams({ project })}`;
       print(await client.request('GET', `/api/boards${query}`));
     },
   },
+  projects: {
+    options: {},
+    async run({ client }) {
+      const { boards } = (await client.request('GET', '/api/boards')) as { boards: BoardSummary[] };
+      print(summarizeProjects(boards));
+    },
+  },
   create: {
-    options: { title: { type: 'string' }, project: { type: 'string' }, open: { type: 'boolean' } },
-    async prepare({ title, project }) {
+    options: {
+      title: { type: 'string' },
+      project: { type: 'string' },
+      'no-project': { type: 'boolean' },
+      open: { type: 'boolean' },
+    },
+    async prepare({ title, project, 'no-project': noProject }) {
       if (title === undefined) throw new UsageError('--title is required');
-      return { title, project };
+      if (project !== undefined && noProject) throw new UsageError('use either --project or --no-project, not both');
+      const resolvedProject = noProject ? undefined : ((project as string | undefined) ?? detectCurrentProject());
+      return { title, project: resolvedProject };
     },
     async run({ client, values }, input) {
       const created = (await client.request('POST', '/api/boards', input)) as { board: { id: string } };
@@ -170,6 +191,49 @@ function parseJson(source: string): unknown {
 
 function boardPath(boardId: string): string {
   return `/api/boards/${encodeURIComponent(boardId)}`;
+}
+
+function detectCurrentProject(cwd = process.cwd()): string | undefined {
+  try {
+    const commonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (commonDir) {
+      const repoRoot = path.dirname(path.resolve(cwd, commonDir));
+      const name = path.basename(repoRoot);
+      if (name) return name;
+    }
+  } catch {
+    // Fall back to the current directory name outside git repositories.
+  }
+  const fallback = path.basename(path.resolve(cwd));
+  return fallback || undefined;
+}
+
+function summarizeProjects(boards: BoardSummary[]) {
+  const byProject = new Map<string, { project: string; boardCount: number; latestUpdatedAt: string }>();
+  let unassignedCount = 0;
+  for (const board of boards) {
+    if (!board.project) {
+      unassignedCount += 1;
+      continue;
+    }
+    const existing = byProject.get(board.project);
+    if (!existing) {
+      byProject.set(board.project, {
+        project: board.project,
+        boardCount: 1,
+        latestUpdatedAt: board.updatedAt,
+      });
+    } else {
+      existing.boardCount += 1;
+      if (board.updatedAt > existing.latestUpdatedAt) existing.latestUpdatedAt = board.updatedAt;
+    }
+  }
+  const projects = [...byProject.values()].sort((a, b) => b.latestUpdatedAt.localeCompare(a.latestUpdatedAt));
+  return { projects, unassignedCount };
 }
 
 function openInBrowser(url: string): Promise<void> {

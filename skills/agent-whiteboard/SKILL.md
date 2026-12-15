@@ -10,7 +10,8 @@ Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (`h
 ## Core workflow
 
 1. **Create or reuse a board.**
-   - New topic: `wb create --title "<title>" --project "<repo-name>" --open`
+   - Check existing boards in this repo: `wb list --here` (or `wb projects` across all repos)
+   - New topic: `wb create --title "<title>" --open` (`--project` defaults to the current git repo name; pass `--no-project` to omit)
    - Keep the returned `board.id` for the rest of the session. Always pass `<boardId>` explicitly so parallel sessions never collide.
    - User already has a board open and says "look at this board": `wb get --focused`
 2. **Read board state and browser selection.**
@@ -26,8 +27,9 @@ Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (`h
 ## Commands
 
 ```bash
-wb list [--project <name>]
-wb create --title "<title>" [--project <name>] [--open]
+wb list [--project <name> | --here]
+wb projects
+wb create --title "<title>" [--project <name> | --no-project] [--open]
 wb get <boardId>
 wb get --focused
 wb apply <boardId> [--file <path> | --ops '<json>']   # reads stdin if omitted

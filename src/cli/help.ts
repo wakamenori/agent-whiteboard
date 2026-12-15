@@ -25,11 +25,14 @@ const COMMAND_HELP: Record<string, string> = {
   serve: `wb serve [--port 4173] [--data-dir <dir>]
   Run the server in the foreground until Ctrl+C.
   Prints {"url","dataDir","pid"}`,
-  list: `wb list [--project <name>]
-  List boards, most recently updated first.
+  list: `wb list [--project <name> | --here]
+  List boards, most recently updated first. --here filters by the current git repo (or cwd).
   Prints {"boards":[{"id","title","project","createdAt","updatedAt","elementCount"}],"focusedBoardId"}`,
-  create: `wb create --title <title> [--project <name>] [--open]
-  Create an empty board. --open shows it in the browser.
+  projects: `wb projects
+  List all projects with board counts, most recently updated first.
+  Prints {"projects":[{"project","boardCount","latestUpdatedAt"}],"unassignedCount"}`,
+  create: `wb create --title <title> [--project <name> | --no-project] [--open]
+  Create an empty board. Defaults --project to the current git repo (or cwd).
   Prints {"board","url"}`,
   get: `wb get <boardId>
 wb get --focused

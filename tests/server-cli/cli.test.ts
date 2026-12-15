@@ -146,6 +146,8 @@ describe('wb', () => {
       ['get', 'x', '--focused'],
       ['delete', 'x', 'y'],
       ['list', '--unknown'],
+      ['list', '--project', 'a', '--here'],
+      ['create', '--title', 'x', '--project', 'a', '--no-project'],
       ['apply', 'x', '--ops', '[]', '--file', 'y'],
       ['layout', 'x'],
       ['layout', 'x', '--mode', 'grid', '--gap', 'wide'],
@@ -155,10 +157,35 @@ describe('wb', () => {
     expect(results.map(({ exitCode }) => exitCode)).toEqual(wrong.map(() => 2));
   });
 
+  it('auto-tags current project, filters with --here, and summarizes projects', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+
+    const auto = await wb(['create', '--title', 'Current Repo'], { env });
+    expect(auto.board.project).toBe('agent-whiteboard');
+
+    const other = await wb(['create', '--title', 'Other Repo', '--project', 'other-app'], { env });
+    const bare = await wb(['create', '--title', 'Unassigned', '--no-project'], { env });
+    expect(bare.board.project).toBeUndefined();
+
+    const hereList = await wb(['list', '--here'], { env });
+    expect(hereList.boards).toMatchObject([{ id: auto.board.id, project: 'agent-whiteboard' }]);
+
+    const summary = await wb(['projects'], { env });
+    expect(summary.unassignedCount).toBe(1);
+    expect(summary.projects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ project: 'agent-whiteboard', boardCount: 1 }),
+        expect.objectContaining({ project: 'other-app', boardCount: 1 }),
+      ]),
+    );
+    expect(other.board.project).toBe('other-app');
+  });
+
   it('documents every command', async () => {
     const help = await runCli(['--help'], { env: {} });
     expect(help.code).toBe(0);
-    for (const command of ['serve', 'list', 'create', 'get', 'apply', 'layout', 'delete', 'open']) {
+    for (const command of ['serve', 'list', 'projects', 'create', 'get', 'apply', 'layout', 'delete', 'open']) {
       expect(help.stdout).toContain(`wb ${command}`);
     }
     expect((await runCli(['apply', '--help'], { env: {} })).stdout).toContain('"op":"upsert"');
