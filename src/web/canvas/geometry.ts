@@ -208,3 +208,37 @@ export function sectionAt(elements: BoardElements, point: Point, exclude = new S
       && point.x >= e.x && point.x <= e.x + e.width && point.y >= e.y && point.y <= e.y + e.height)
     .sort((a, b) => b.zIndex - a.zIndex)[0]?.id ?? null;
 }
+
+function distanceToRect(point: Point, rect: Rect): number {
+  const dx = Math.max(rect.x - point.x, 0, point.x - (rect.x + rect.width));
+  const dy = Math.max(rect.y - point.y, 0, point.y - (rect.y + rect.height));
+  return Math.hypot(dx, dy);
+}
+
+/**
+ * Finds the best box to magnetically snap a connector endpoint to within `radius` world px.
+ * Prefers non-section boxes over sections and direct hits over nearby edges.
+ */
+export function snapTarget(
+  elements: BoardElements,
+  point: Point,
+  excludeId?: string,
+  radius = 32,
+): BoxElement | undefined {
+  let best: BoxElement | undefined;
+  let bestRank = Infinity;
+  let bestDist = Infinity;
+
+  for (const el of Object.values(elements)) {
+    if (!isBox(el) || el.id === excludeId) continue;
+    const dist = distanceToRect(point, el);
+    if (dist > radius) continue;
+    const rank = el.type === 'section' ? 1 : 0;
+    if (rank < bestRank || (rank === bestRank && (dist < bestDist || (dist === bestDist && (!best || el.zIndex > best.zIndex))))) {
+      best = el;
+      bestRank = rank;
+      bestDist = dist;
+    }
+  }
+  return best;
+}

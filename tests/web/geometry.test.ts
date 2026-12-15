@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardElements } from '../../src/shared';
-import { connection, resolveEdgeLabelPositions } from '../../src/web/canvas/geometry';
+import { connection, resolveEdgeLabelPositions, snapTarget } from '../../src/web/canvas/geometry';
 
 describe('resolveEdgeLabelPositions', () => {
   it('keeps an unobstructed connector label at the curve midpoint', () => {
@@ -41,5 +41,26 @@ describe('resolveEdgeLabelPositions', () => {
     const p1 = positions.c1!;
     const p2 = positions.c2!;
     expect(Math.hypot(p1.x - p2.x, p1.y - p2.y)).toBeGreaterThan(24);
+  });
+});
+
+describe('snapTarget', () => {
+  const elements: BoardElements = {
+    sec: { id: 'sec', type: 'section', title: 'Group', x: 0, y: 0, width: 500, height: 300, color: 'blue', sectionId: null, zIndex: -999 },
+    a: { id: 'a', type: 'shape', shape: 'rounded', x: 40, y: 60, width: 140, height: 60, text: 'A', color: 'white', sectionId: 'sec', zIndex: 1 },
+    b: { id: 'b', type: 'sticky', x: 260, y: 60, width: 140, height: 100, text: 'B', color: 'yellow', sectionId: 'sec', zIndex: 2 },
+  };
+
+  it('snaps magnetically to a nearby card within radius and excludes the source', () => {
+    expect(snapTarget(elements, { x: 245, y: 100 }, 'a', 32)?.id).toBe('b');
+    expect(snapTarget(elements, { x: 100, y: 90 }, 'a', 32)?.id).toBe('sec');
+  });
+
+  it('prefers a card over its enclosing section', () => {
+    expect(snapTarget(elements, { x: 300, y: 100 }, 'a', 32)?.id).toBe('b');
+  });
+
+  it('returns undefined when outside snap radius of all boxes', () => {
+    expect(snapTarget(elements, { x: 900, y: 900 }, 'a', 32)).toBeUndefined();
   });
 });

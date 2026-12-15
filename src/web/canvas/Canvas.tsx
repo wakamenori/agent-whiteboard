@@ -7,7 +7,7 @@ import {
 import type { Session } from '../session';
 import { arrange, duplicate, expanded, moveOperations, resize } from './actions';
 import { Box, content, Edge, position } from './Elements';
-import { bounds, center, connection, curve, resolveEdgeLabelPositions, sectionAt, type Rect } from './geometry';
+import { bounds, center, connection, curve, resolveEdgeLabelPositions, sectionAt, snapTarget, type Rect } from './geometry';
 import { Properties, shortcuts, Toolbar, type Tool } from './Toolbar';
 import type { Viewport } from './viewport';
 
@@ -70,10 +70,23 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     const box = bounds(rects);
     return { ...screen(box), width: box.width * view().zoom, height: box.height * view().zoom };
   });
+  const snappedTarget = createMemo(() => {
+    const fromId = source();
+    const end = cursor();
+    if (!fromId || !end) return undefined;
+    return snapTarget(visible(), end, fromId, 32 / view().zoom);
+  });
   const wire = createMemo(() => {
     const from = source() && getElement(visible(), source()!);
     const end = cursor();
-    return from && isBox(from) && end ? curve(from, { ...end, width: 0, height: 0 }).path : undefined;
+    if (!from || !isBox(from) || !end) return undefined;
+    const target = snappedTarget();
+    return target ? curve(from, target) : curve(from, { ...end, width: 0, height: 0 });
+  });
+  const snapRect = createMemo(() => {
+    const target = snappedTarget();
+    if (!target) return undefined;
+    return { ...screen(target), width: target.width * view().zoom, height: target.height * view().zoom };
   });
 
   function choose(next: Tool) {
@@ -111,7 +124,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     if (commit([{ op: 'upsert', element }])) {
       choose('select');
       select([id]);
-      if (type !== 'shape') setEditing(getElement(elements(), id));
+      setEditing(getElement(elements(), id));
     }
   }
 
@@ -158,12 +171,17 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     const item = id ? getElement(elements(), id) : undefined;
     const active = tool();
     if (active === 'connector') {
-      if (!item || !isBox(item)) return setSource(undefined);
-      if (source()) return connect(source()!, item.id);
-      select([item.id]);
-      setSource(item.id);
+      if (source()) {
+        const target = snappedTarget() ?? (item && isBox(item) ? item : undefined);
+        if (target) return connect(source()!, target.id);
+        return setSource(undefined);
+      }
+      const startBox = (item && isBox(item) ? item : undefined) ?? snapTarget(elements(), at, undefined, 24 / view().zoom);
+      if (!startBox) return setSource(undefined);
+      select([startBox.id]);
+      setSource(startBox.id);
       setCursor(at);
-      return;
+      return begin({ ...base, type: 'link', box: startBox });
     }
     if (active !== 'select') return insert(active, at);
     const handle = (event.target as HTMLElement).dataset.handle;
@@ -250,9 +268,20 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     if (!action || action.pointer !== event.pointerId) return;
     batch(() => {
       if (action.type === 'link') {
-        const id = hitId(document.elementFromPoint(event.clientX, event.clientY));
-        const target = id && getElement(elements(), id);
-        if (target && isBox(target)) connect(action.box.id, target.id);
+        const dragged = Math.hypot(event.clientX - action.start.x, event.clientY - action.start.y) >= 8;
+        const target = snappedTarget() ?? (() => {
+          const id = hitId(document.elementFromPoint(event.clientX, event.clientY));
+          const el = id && getElement(elements(), id);
+          return el && isBox(el) ? el : undefined;
+        })();
+        if (target && target.id !== action.box.id) {
+          connect(action.box.id, target.id);
+        } else if (tool() === 'connector' && !dragged) {
+          // Click-to-click connector mode: keep source active for the second click.
+          if (surface.hasPointerCapture(action.pointer)) surface.releasePointerCapture(action.pointer);
+          setGesture(undefined);
+          return;
+        }
       } else if (preview()) {
         const ops = moveOperations(elements(), preview()!, action.type === 'resize');
         if (ops.length) commit(ops);
@@ -292,6 +321,8 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
         const { ids, operations } = duplicate(elements(), selected());
         if (operations.length && commit(operations)) select(ids);
       } else return;
+    } else if (key === 'enter' && selected().length === 1) {
+      setEditing(selected()[0]);
     } else if (key === 'delete' || key === 'backspace') remove();
     else if (key === ' ') setSpace(true);
     else if (Object.hasOwn(shortcuts, key)) choose(shortcuts[key as keyof typeof shortcuts]);
@@ -335,8 +366,22 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
             <Show when={edge()}>{item => <Edge element={item()} elements={visible()} labelPos={labelPositions()[id]} selected={selection().includes(id)} editing={editing()?.id === id} finish={finish} />}</Show>
           </>;
         }}</For>
-        <Show when={wire()}><svg class="wire ghost"><path d={wire()} stroke="#6945ed" stroke-width="2" stroke-dasharray="6 4" /></svg></Show>
+        <Show when={wire()}>{line =>
+          <svg class="wire ghost">
+            <defs>
+              <marker id="ghost-arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+                <path d="M0 0 10 5 0 10 2 5Z" fill="#6945ed" />
+              </marker>
+            </defs>
+            <path d={line().path} stroke="#6945ed" stroke-width={snappedTarget() ? 2.5 : 2}
+              stroke-dasharray={snappedTarget() ? undefined : '6 4'} marker-end="url(#ghost-arrow)" />
+            <Show when={snappedTarget()}>
+              <circle cx={line().end.x} cy={line().end.y} r="5" fill="#6945ed" stroke="white" stroke-width="2" />
+            </Show>
+          </svg>
+        }</Show>
       </div>
+      <Show when={snapRect()}>{rect => <div class="snap-ring" style={position(rect())} />}</Show>
       <Show when={canManage() && single() && selectionRect()}>{rect =>
         <div class="handles" style={position(rect())}>
           <For each={['nw', 'ne', 'se', 'sw']}>{corner => <span class={corner} data-handle={corner} />}</For>
