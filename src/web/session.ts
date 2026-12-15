@@ -1,0 +1,201 @@
+import { createSignal, onCleanup, onMount } from 'solid-js';
+import {
+  applyOperations, getAncestorSectionIds, getElement,
+  type BoardDocument, type BoardOperation, type BoardStateResponse, type ElementPatch,
+  type WsClientMessage, type WsServerMessage,
+} from '../shared';
+import { api, errorMessage, navigate } from './api';
+
+type Metadata = { title?: string; project?: string | null };
+type Change = BoardOperation[] | Metadata;
+type Entry = { before: BoardDocument; after: BoardDocument; metadata: boolean };
+
+function metadataDiff(from: BoardDocument, to: Metadata): Metadata {
+  const patch: Metadata = {};
+  if (from.title !== to.title) patch.title = to.title;
+  if ((from.project ?? null) !== (to.project ?? null)) patch.project = to.project ?? null;
+  return patch;
+}
+
+// Restore just the fields affected by this action, preserving unrelated live changes.
+function restore(from: BoardDocument, to: BoardDocument, current: BoardDocument): BoardOperation[] {
+  const operations: BoardOperation[] = [];
+  for (const id of Object.keys(from.elements)) {
+    if (!getElement(to.elements, id) && getElement(current.elements, id)) operations.push({ op: 'delete', id });
+  }
+  const rank = (id: string) => getElement(to.elements, id)?.type === 'connector'
+    ? Infinity : getAncestorSectionIds(to.elements, id).length;
+  for (const element of Object.values(to.elements).sort((a, b) => rank(a.id) - rank(b.id))) {
+    const { id } = element;
+    const old = getElement(from.elements, id);
+    if (!old) {
+      operations.push({ op: 'upsert', element });
+    } else if (getElement(current.elements, id) && old !== element) {
+      const patch: ElementPatch = {};
+      for (const field of new Set([...Object.keys(old), ...Object.keys(element)])) {
+        const key = field as keyof typeof element;
+        if (old[key] !== element[key]) Object.assign(patch, { [field]: element[key] ?? (field === 'label' ? '' : null) });
+      }
+      if (Object.keys(patch).length) operations.push({ op: 'update', id, patch });
+    }
+  }
+  return operations;
+}
+
+export function createSession(id: string) {
+  const url = '/api/boards/' + id;
+  const [board, setBoard] = createSignal<BoardDocument>();
+  const [selection, setSelection] = createSignal<string[]>([]);
+  const [online, setOnline] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const [past, setPast] = createSignal<Entry[]>([]);
+  const [future, setFuture] = createSignal<Entry[]>([]);
+  const pending: Change[] = [];
+  let server: BoardDocument | undefined;
+  let socket: WebSocket | undefined;
+  let closed = false;
+  let retry = 500;
+  let timer: number;
+  let selectionDirty = false;
+
+  function send(message: WsClientMessage) {
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(message));
+      return true;
+    }
+    return false;
+  }
+
+  function select(ids: string[]) {
+    setSelection(ids);
+    selectionDirty = !send({ type: 'selection', boardId: id, selectedIds: ids });
+  }
+
+  function display(doc: BoardDocument) {
+    setBoard(doc);
+    const kept = selection().filter(key => getElement(doc.elements, key));
+    if (kept.length !== selection().length) select(kept);
+  }
+
+  function accept(doc: BoardDocument) {
+    if (!server || doc.updatedAt >= server.updatedAt) server = doc;
+    if (!pending.length) display(server);
+  }
+
+  async function refresh() {
+    try {
+      const state = await api<BoardStateResponse>(url);
+      if (!board() && !selectionDirty) setSelection(state.selectedIds);
+      accept(state.board);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  function focus() {
+    send({ type: 'subscribe', boardId: id });
+    send({ type: 'focus', boardId: id });
+    if (selectionDirty) select(selection());
+  }
+
+  function connect() {
+    socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
+    socket.onopen = () => {
+      retry = 500;
+      setOnline(true);
+      focus();
+      void refresh();
+    };
+    socket.onmessage = event => {
+      const message: WsServerMessage = JSON.parse(event.data);
+      if (message.type === 'board:updated') {
+        if (message.board.id === id) accept(message.board);
+      } else if (message.boardId === id) {
+        if (message.type === 'board:deleted') navigate('/');
+        else if (!selectionDirty) setSelection(message.selectedIds);
+      }
+    };
+    socket.onclose = () => {
+      setOnline(false);
+      if (closed) return;
+      timer = window.setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 15000);
+    };
+  }
+
+  onMount(() => {
+    void refresh();
+    connect();
+    window.addEventListener('focus', focus);
+    onCleanup(() => {
+      closed = true;
+      window.clearTimeout(timer);
+      socket?.close();
+      window.removeEventListener('focus', focus);
+    });
+  });
+
+  // Serialize writes, keeping optimistic edits visible through socket echoes and HTTP responses.
+  async function flush() {
+    while (pending.length) {
+      const change = pending[0]!;
+      try {
+        const result = Array.isArray(change)
+          ? await api<{ board: BoardDocument }>(url + '/operations', 'POST', { operations: change })
+          : await api<{ board: BoardDocument }>(url, 'PATCH', change);
+        accept(result.board);
+      } catch (err) {
+        setError(errorMessage(err));
+        setPast([]);
+        setFuture([]);
+        await refresh();
+      }
+      pending.shift();
+    }
+    if (server) display(server);
+  }
+
+  function commit(change: Change, record = true) {
+    const before = board()!;
+    try {
+      const after = Array.isArray(change)
+        ? applyOperations(before, change).board
+        : { ...before, title: change.title ?? before.title,
+          project: change.project === undefined ? before.project : change.project ?? undefined };
+      if (record) {
+        setPast(entries => [...entries.slice(-99), { before, after, metadata: !Array.isArray(change) }]);
+        setFuture([]);
+      }
+      pending.push(change);
+      display(after);
+      if (pending.length === 1) void flush();
+      return true;
+    } catch (err) {
+      setError(errorMessage(err));
+      return false;
+    }
+  }
+
+  function travel(redo = false) {
+    const stack = redo ? future() : past();
+    const entry = stack.at(-1);
+    if (!entry) return;
+    const destination = redo ? entry.after : entry.before;
+    const origin = redo ? entry.before : entry.after;
+    const change = entry.metadata ? metadataDiff(origin, destination) : restore(origin, destination, board()!);
+    if (Array.isArray(change) && !change.length || commit(change, false)) {
+      (redo ? setFuture : setPast)(stack.slice(0, -1));
+      (redo ? setPast : setFuture)(entries => [...entries, entry]);
+    }
+  }
+
+  function rename(title: string, project: string) {
+    const patch = metadataDiff(board()!, { title, project: project || null });
+    if (Object.keys(patch).length) commit(patch);
+  }
+
+  return { board, selection, select, online, error, setError, commit, travel, rename,
+    canUndo: () => !!past().length, canRedo: () => !!future().length };
+}
+
+export type Session = ReturnType<typeof createSession>;

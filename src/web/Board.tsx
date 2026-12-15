@@ -1,0 +1,78 @@
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
+import { navigate } from './api';
+import { BoardForm } from './BoardForm';
+import { Canvas } from './canvas/Canvas';
+import { createViewport } from './canvas/viewport';
+import { Icon } from './icons';
+import { createSession } from './session';
+
+export function Board(props: { id: string }) {
+  const session = createSession(props.id);
+  const viewport = createViewport();
+  const [renaming, setRenaming] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
+  let timer: number;
+  let initial = true;
+  createEffect(() => {
+    const doc = session.board();
+    if (!doc) return;
+    document.title = (doc.project ? '[' + doc.project + '] ' : '') + doc.title + ' - agent-whiteboard';
+    if (initial) {
+      viewport.fit(doc.elements);
+      initial = false;
+    }
+  });
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(props.id);
+      setCopied(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      window.prompt('Copy Board ID', props.id);
+    }
+  }
+  onCleanup(() => window.clearTimeout(timer));
+
+  return <main class="board">
+    <Show when={session.board()} fallback={<div class="empty">
+      <button onClick={() => navigate('/')}><Icon name="back" />Boards</button>
+      {!session.error() && 'Loading board…'}
+    </div>}>{doc => <>
+      <Canvas session={session} viewport={viewport} />
+      <header class="topbar">
+        <div class="panel identity">
+          <button aria-label="Back to boards" title="Back to boards" onClick={() => navigate('/')}><Icon name="back" size={20} /></button>
+          <span class="divider" />
+          <button class="name" title="Edit project and title" onClick={() => setRenaming(true)}>
+            <Show when={doc().project}><span>{doc().project} /</span></Show>
+            <strong>{doc().title}</strong>
+            <Icon name="down" size={14} />
+          </button>
+          <span class="status" classList={{ live: session.online() }} role="status"
+            title={session.online() ? 'Live' : 'Reconnecting'} aria-label={session.online() ? 'Live' : 'Reconnecting'} />
+          <span class="divider" />
+          <button aria-label="Undo" title="Undo (⌘/Ctrl Z)" disabled={!session.canUndo()} onClick={() => session.travel()}><Icon name="undo" /></button>
+          <button aria-label="Redo" title="Redo (⌘/Ctrl Shift Z)" disabled={!session.canRedo()} onClick={() => session.travel(true)}><Icon name="redo" /></button>
+        </div>
+        <div class="panel controls">
+          <button aria-label="Zoom out" title="Zoom out" onClick={() => viewport.zoomBy(1 / 1.2)}><Icon name="minus" /></button>
+          <button class="percentage" title="Reset zoom" onClick={() => viewport.zoomBy(1 / viewport.view().zoom)}>{Math.round(viewport.view().zoom * 100)}%</button>
+          <button aria-label="Zoom in" title="Zoom in" onClick={() => viewport.zoomBy(1.2)}><Icon name="plus" /></button>
+          <button aria-label="Fit View" title="Fit View" onClick={() => viewport.fit(doc().elements)}><Icon name="fit" /><span>Fit View</span></button>
+          <span class="divider" />
+          <button class="primary" aria-label={copied() ? 'Copied' : 'Copy Board ID'} title="Copy Board ID" onClick={copy}>
+            <Icon name={copied() ? 'check' : 'copy'} size={16} /><span>{copied() ? 'Copied' : 'Copy Board ID'}</span>
+          </button>
+        </div>
+      </header>
+      <Show when={renaming()}>
+        <BoardForm title={doc().title} project={doc().project} onClose={() => setRenaming(false)}
+          onSave={async (title, project) => session.rename(title, project)} />
+      </Show>
+    </>}</Show>
+    <Show when={session.error()}>
+      <div role="alert" class="panel toast">{session.error()}<button aria-label="Dismiss" onClick={() => session.setError('')}><Icon name="close" /></button></div>
+    </Show>
+  </main>;
+}
