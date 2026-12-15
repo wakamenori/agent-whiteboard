@@ -1,0 +1,214 @@
+import { spawn } from 'node:child_process';
+import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { text } from 'node:stream/consumers';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { sticky } from '../shared/helpers';
+import { makeTempDir, startTestServer } from './helpers';
+
+const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const CLI_ENTRY = path.join(PACKAGE_ROOT, 'src/cli/index.ts');
+const flow = [sticky('a'), sticky('b'), { op: 'upsert', element: { type: 'connector', fromId: 'a', toId: 'b' } }];
+
+vi.setConfig({ testTimeout: 30_000 });
+
+interface CliOptions {
+  env: Record<string, string>;
+  stdin?: string;
+}
+
+async function runCli(args: string[], { env, stdin = '' }: CliOptions) {
+  const { WB_SERVER_URL: _url, WB_PORT: _port, WB_DATA_DIR: _dir, ...inherited } = process.env;
+  const child = spawn(process.execPath, ['--import', 'tsx', CLI_ENTRY, ...args], {
+    cwd: PACKAGE_ROOT,
+    env: { ...inherited, ...env },
+  });
+  child.stdin.on('error', () => undefined).end(stdin);
+  const [stdout, stderr, code] = await Promise.all([
+    text(child.stdout),
+    text(child.stderr),
+    new Promise<number | null>((resolve, reject) => child.once('close', resolve).once('error', reject)),
+  ]);
+  return { stdout, stderr, code };
+}
+
+/** Runs a command that must succeed and returns the JSON it prints. */
+async function wb(args: string[], options: CliOptions): Promise<any> {
+  const { stdout, stderr, code } = await runCli(args, options);
+  expect({ args, code, stderr }).toEqual({ args, code: 0, stderr: '' });
+  return JSON.parse(stdout);
+}
+
+/** Runs a command that must fail and returns the JSON error it prints. */
+async function wbError(args: string[], options: CliOptions): Promise<any> {
+  const { stdout, stderr, code } = await runCli(args, options);
+  expect({ args, stdout }).toEqual({ args, stdout: '' });
+  return { exitCode: code, ...JSON.parse(stderr) };
+}
+
+async function getFreePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+describe('wb', () => {
+  it('drives a board from creation to deletion', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: `${url}/` };
+
+    const created = await wb(['create', '--title', 'Flow', '--project', 'alpha'], { env });
+    const id: string = created.board.id;
+    expect(created.url).toBe(`${url}/b/${id}`);
+    expect((await wb(['list', '--project', 'alpha'], { env })).boards).toMatchObject([{ id, title: 'Flow' }]);
+    expect((await wb(['list', '--project', 'beta'], { env })).boards).toEqual([]);
+
+    const fromArray = await wb(['apply', id], { env, stdin: JSON.stringify(flow) });
+    expect(fromArray.createdIds).toHaveLength(3);
+    const fromObject = await wb(['apply', id], { env, stdin: JSON.stringify({ operations: [sticky('c')] }) });
+    expect(fromObject.createdIds).toEqual(['c']);
+    expect((await wb(['apply', id, '--ops', JSON.stringify([sticky('d')])], { env })).createdIds).toEqual(['d']);
+    const file = path.join(await makeTempDir(), 'ops.json');
+    await writeFile(file, JSON.stringify([{ op: 'delete', id: 'd' }]));
+    expect((await wb(['apply', id, '--file', file], { env })).deletedIds).toEqual(['d']);
+
+    const { elements } = (await wb(['layout', id, '--mode', 'flow', '--direction', 'TB', '--gap', '60'], { env })).board;
+    expect(elements.b.y).toBeGreaterThanOrEqual(elements.a.y + elements.a.height + 60);
+
+    expect(await wb(['get', id], { env })).toMatchObject({ board: { id, elements }, selectedIds: [] });
+    expect(await wb(['delete', id], { env })).toEqual({ deleted: true, id });
+    expect(await wbError(['get', id], { env })).toMatchObject({ exitCode: 1, status: 404 });
+  });
+
+  it('reads the focused board', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    expect(await wbError(['get', '--focused'], { env })).toMatchObject({ exitCode: 1, status: 404 });
+
+    const { board } = await wb(['create', '--title', 'Focused'], { env });
+    const socket = new WebSocket(`${url.replace('http', 'ws')}/ws`);
+    await new Promise((resolve) => socket.addEventListener('open', resolve));
+    socket.send(JSON.stringify({ type: 'focus', boardId: board.id }));
+    await vi.waitFor(async () => {
+      const health = (await (await fetch(`${url}/api/health`)).json()) as { focusedBoardId: string | null };
+      expect(health.focusedBoardId).toBe(board.id);
+    });
+    expect((await wb(['get', '--focused'], { env })).board.id).toBe(board.id);
+    socket.close();
+  });
+
+  it('opens boards in the browser', async () => {
+    const { url } = await startTestServer();
+    const binDir = await makeTempDir();
+    const openedFile = path.join(binDir, 'opened');
+    for (const name of ['open', 'xdg-open']) {
+      await writeFile(path.join(binDir, name), `#!/bin/sh\necho "$1" >> "${openedFile}"\n`);
+      await chmod(path.join(binDir, name), 0o755);
+    }
+    const env = { WB_SERVER_URL: url, PATH: `${binDir}${path.delimiter}${process.env.PATH}` };
+
+    const { board } = await wb(['create', '--title', 'Open me', '--open'], { env });
+    const boardUrl = `${url}/b/${board.id}`;
+    await vi.waitFor(async () => expect(await readFile(openedFile, 'utf8')).toBe(`${boardUrl}\n`), 5000);
+    expect(await wb(['open', board.id], { env })).toEqual({ url: boardUrl });
+    await vi.waitFor(async () => expect(await readFile(openedFile, 'utf8')).toBe(`${boardUrl}\n`.repeat(2)), 5000);
+    expect(await wbError(['open', 'board_missing'], { env })).toMatchObject({ status: 404 });
+  });
+
+  it('passes on why the server rejected a batch', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    const { board } = await wb(['create', '--title', 'Errors'], { env });
+
+    expect(await wbError(['apply', board.id], { env, stdin: '[{"op":"delete","id":"zzz"}]' })).toMatchObject({
+      exitCode: 1,
+      status: 404,
+      code: 'NOT_FOUND',
+      operationIndex: 0,
+    });
+    expect(await wbError(['apply', board.id], { env, stdin: '[{"op":"nope"}]' })).toMatchObject({ status: 400 });
+    expect(await wbError(['layout', board.id, '--mode', 'spiral'], { env })).toMatchObject({ status: 400 });
+    expect((await wbError(['apply', board.id], { env, stdin: 'oops' })).error).toContain('not valid JSON');
+  });
+
+  it('exits with 2 for wrong usage, without needing a server', async () => {
+    const env = { WB_SERVER_URL: 'http://127.0.0.1:1' };
+    const wrong = [
+      ['nope'],
+      ['create'],
+      ['get'],
+      ['get', 'x', '--focused'],
+      ['delete', 'x', 'y'],
+      ['list', '--unknown'],
+      ['apply', 'x', '--ops', '[]', '--file', 'y'],
+      ['layout', 'x'],
+      ['layout', 'x', '--mode', 'grid', '--gap', 'wide'],
+      ['serve', '5000'],
+    ];
+    const results = await Promise.all(wrong.map((args) => wbError(args, { env })));
+    expect(results.map(({ exitCode }) => exitCode)).toEqual(wrong.map(() => 2));
+  });
+
+  it('documents every command', async () => {
+    const help = await runCli(['--help'], { env: {} });
+    expect(help.code).toBe(0);
+    for (const command of ['serve', 'list', 'create', 'get', 'apply', 'layout', 'delete', 'open']) {
+      expect(help.stdout).toContain(`wb ${command}`);
+    }
+    expect((await runCli(['apply', '--help'], { env: {} })).stdout).toContain('"op":"upsert"');
+  });
+});
+
+describe('server start', () => {
+  it('starts a background server once and reuses it', async () => {
+    const dataDir = await makeTempDir();
+    const env = { WB_PORT: String(await getFreePort()), WB_DATA_DIR: dataDir };
+    expect((await wbError(['list', '--no-autostart'], { env })).error).toContain('wb serve');
+
+    const readPids = async () =>
+      (await readFile(path.join(dataDir, 'server.log'), 'utf8'))
+        .split('\n')
+        .filter((line) => line.startsWith('{"url"'))
+        .map((line) => (JSON.parse(line) as { pid: number }).pid);
+    onTestFinished(async () => {
+      for (const pid of await readPids()) process.kill(pid, 'SIGTERM');
+    });
+
+    const { board } = await wb(['create', '--title', 'Auto'], { env });
+    expect((await wb(['list'], { env })).boards).toMatchObject([{ id: board.id }]);
+    expect(await readPids()).toHaveLength(1);
+  });
+
+  it('reports a port that something else is using', async () => {
+    const other = createServer((_req, res) => res.end('hello'));
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void other.close());
+    const env = { WB_PORT: String((other.address() as AddressInfo).port), WB_DATA_DIR: await makeTempDir() };
+    expect((await wbError(['list'], { env })).error).toContain('in use by something else');
+  });
+
+  it('serves until SIGTERM and then exits cleanly, even with an open WebSocket', async () => {
+    const dataDir = await makeTempDir();
+    const child = spawn(
+      process.execPath,
+      ['--import', 'tsx', CLI_ENTRY, 'serve', '--port', '0', '--data-dir', dataDir],
+      { cwd: PACKAGE_ROOT, stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    onTestFinished(() => void child.kill('SIGKILL'));
+    const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+    const [line] = (await new Promise<Buffer>((resolve) => child.stdout.once('data', resolve))).toString().split('\n');
+    const started = JSON.parse(line ?? '') as { url: string; dataDir: string };
+    expect(started.dataDir).toBe(dataDir);
+
+    const socket = new WebSocket(`${started.url.replace('http', 'ws')}/ws`);
+    await new Promise((resolve) => socket.addEventListener('open', resolve));
+    child.kill('SIGTERM');
+    expect(await Promise.race([exited, sleep(5000, 'still running')])).toEqual({ code: 0, signal: null });
+  });
+});

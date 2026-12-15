@@ -1,0 +1,89 @@
+import { COLOR_TOKENS, ConnectorHeadSchema, FontSizeSchema, ShapeKindSchema } from '../shared/index';
+
+const OPERATIONS_HELP = `Operations (JSON):
+  {"op":"upsert","element":{...}}                  create an element, or patch it if its id exists
+  {"op":"update","id":"a","patch":{"text":"New"}}  change fields of an existing element
+  {"op":"delete","id":"a"}                         also deletes attached connectors
+  {"op":"layout","mode":"flow|grid","direction":"LR|TB","sectionId":"s","elementIds":["a"],"gap":48}
+
+Elements for "upsert":
+  {"type":"sticky","text":"..."}
+  {"type":"shape","text":"...","shape":"${ShapeKindSchema.options.join('|')}"}
+  {"type":"text","text":"...","fontSize":"${FontSizeSchema.options.join('|')}"}
+  {"type":"section","title":"..."}
+  {"type":"connector","fromId":"a","toId":"b","label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
+  Optional on all:               id, color, sectionId, zIndex
+  Optional on all but connector: x, y, width, height
+  Colors: ${COLOR_TOKENS.join(' ')}
+
+  Set your own "id" to refer to an element later, including later in the same batch.
+  Omit x and y to place an element in free space, and width and height to fit its text.
+  Coordinates are absolute board pixels, also inside a section.
+  A batch applies completely or not at all.`;
+
+const COMMAND_HELP: Record<string, string> = {
+  serve: `wb serve [--port 4173] [--data-dir <dir>]
+  Run the server in the foreground until Ctrl+C.
+  Prints {"url","dataDir","pid"}`,
+  list: `wb list [--project <name>]
+  List boards, most recently updated first.
+  Prints {"boards":[{"id","title","project","createdAt","updatedAt","elementCount"}],"focusedBoardId"}`,
+  create: `wb create --title <title> [--project <name>] [--open]
+  Create an empty board. --open shows it in the browser.
+  Prints {"board","url"}`,
+  get: `wb get <boardId>
+wb get --focused
+  Read a board and what the user has selected on it. --focused reads the board
+  the user is looking at in the browser.
+  Prints {"board":{"id","title","elements":{"<id>":{...}}},"selectedIds":[...]}`,
+  apply: `wb apply <boardId> [--file <path> | --ops '<json>']
+  Apply operations: [...] or {"operations":[...]}. Reads stdin without --file or --ops.
+  Prints {"board","createdIds","deletedIds"}`,
+  layout: `wb layout <boardId> --mode <flow|grid> [--direction <LR|TB>] [--section <id>] [--gap <n>]
+  Arrange the top-level elements, or the children of --section. "flow" follows
+  the connectors, left to right unless --direction is TB. "grid" ignores them.
+  Prints {"board","createdIds","deletedIds"}`,
+  delete: `wb delete <boardId>
+  Delete a board permanently.
+  Prints {"deleted":true,"id"}`,
+  open: `wb open <boardId>
+  Show a board in the browser.
+  Prints {"url"}`,
+};
+
+const GLOBAL_HELP = `Every command but "serve" starts a background server if none is running. It logs to
+<data-dir>/server.log, including the pid to stop it with.
+  --no-autostart  fail instead of starting a server
+  WB_PORT         server port (default 4173)
+  WB_DATA_DIR     where boards are stored (default ~/.agent-whiteboard)
+  WB_SERVER_URL   use the server at this URL and never start one
+
+Results are JSON on stdout. Errors are {"error":"..."} on stderr with exit code 1, or 2 for wrong usage.`;
+
+export function mainHelp(): string {
+  return `wb - draw on a local whiteboard that the user edits live in the browser
+
+Commands:
+
+${Object.values(COMMAND_HELP).join('\n\n')}
+
+${OPERATIONS_HELP}
+
+${GLOBAL_HELP}
+
+Example:
+  wb create --title "Login flow" --open
+  wb apply <boardId> <<'JSON'
+  [
+    {"op":"upsert","element":{"type":"shape","id":"form","text":"Login form"}},
+    {"op":"upsert","element":{"type":"shape","id":"ok","shape":"diamond","text":"Valid?"}},
+    {"op":"upsert","element":{"type":"connector","fromId":"form","toId":"ok","label":"submit"}},
+    {"op":"layout","mode":"flow","direction":"LR"}
+  ]
+  JSON`;
+}
+
+export function commandHelp(command: string): string {
+  const help = COMMAND_HELP[command] ?? '';
+  return command === 'apply' ? `${help}\n\n${OPERATIONS_HELP}` : help;
+}

@@ -1,0 +1,396 @@
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { request } from 'node:http';
+import path from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { WebSocket } from 'ws';
+import { createWhiteboardServer } from '../../src/server/app';
+import { BoardStore } from '../../src/server/store';
+import {
+  BoardDocumentSchema,
+  BoardStateResponseSchema,
+  WsServerMessageSchema,
+  type BoardDocument,
+  type WsClientMessage,
+  type WsServerMessage,
+} from '../../src/shared';
+import { connector, sticky } from '../shared/helpers';
+import { makeTempDir, startTestServer } from './helpers';
+
+const MISSING_ID = 'board_missing';
+
+async function call(url: string, method: string, pathname: string, body?: unknown) {
+  const response = await fetch(`${url}${pathname}`, {
+    method,
+    body: body === undefined || typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  return { status: response.status, body: (await response.json()) as any };
+}
+
+async function createBoard(url: string, input: object = { title: 'Test' }): Promise<BoardDocument> {
+  const { status, body } = await call(url, 'POST', '/api/boards', input);
+  expect(status).toBe(201);
+  return BoardDocumentSchema.parse(body.board);
+}
+
+/** `fetch` does not allow setting `Host`. */
+function statusWithHeaders(url: string, headers: Record<string, string>): Promise<number | undefined> {
+  return new Promise((resolve, reject) => {
+    request(`${url}/api/boards`, { headers }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    })
+      .on('error', reject)
+      .end();
+  });
+}
+
+async function connectClient(url: string) {
+  const socket = new WebSocket(`${url.replace('http', 'ws')}/ws`);
+  const messages: WsServerMessage[] = [];
+  socket.on('message', (data) => messages.push(WsServerMessageSchema.parse(JSON.parse(data.toString()))));
+  await new Promise((resolve, reject) => socket.once('open', resolve).once('error', reject));
+  onTestFinished(() => socket.terminate());
+  return {
+    socket,
+    messages,
+    send: (message: WsClientMessage) => socket.send(JSON.stringify(message)),
+    /** The server handles a socket's messages in order, so after the pong it has handled everything sent before. */
+    sync: () =>
+      new Promise<void>((resolve) => {
+        socket.once('pong', () => resolve());
+        socket.ping();
+      }),
+  };
+}
+
+describe('BoardStore', () => {
+  it('persists one file per board and leaves no temp files', async () => {
+    const dataDir = await makeTempDir();
+    const store = new BoardStore(dataDir);
+    const board = await store.create({ title: 'Plan', project: 'alpha' });
+    const result = await store.applyOperations(board.id, [sticky('a')]);
+
+    expect(await readdir(path.join(dataDir, 'boards'))).toEqual([`${board.id}.json`]);
+    const stored = JSON.parse(await readFile(path.join(dataDir, 'boards', `${board.id}.json`), 'utf8'));
+    expect(BoardDocumentSchema.parse(stored)).toEqual(result?.board);
+    expect(await new BoardStore(dataDir).get(board.id)).toEqual(result?.board);
+  });
+
+  it('keeps every one of many concurrent updates', async () => {
+    const store = new BoardStore(await makeTempDir());
+    const { id } = await store.create({ title: 'Busy' });
+    const elementIds = Array.from({ length: 40 }, (_, index) => `e${index}`);
+
+    await Promise.all([
+      ...elementIds.map((elementId) => store.applyOperations(id, [sticky(elementId)])),
+      store.updateMeta(id, { title: 'Renamed' }),
+    ]);
+
+    const board = await store.get(id);
+    expect(Object.keys(board?.elements ?? {})).toEqual(elementIds);
+    expect(board?.title).toBe('Renamed');
+  });
+
+  it('leaves the board unchanged and usable after a rejected batch', async () => {
+    const store = new BoardStore(await makeTempDir());
+    const { id } = await store.create({ title: 'Test' });
+    const rejected = store.applyOperations(id, [sticky('a'), { op: 'delete', id: 'missing' }]);
+    const accepted = store.applyOperations(id, [sticky('b')]);
+
+    await expect(rejected).rejects.toMatchObject({ code: 'NOT_FOUND', operationIndex: 1 });
+    expect(Object.keys((await accepted)?.board.elements ?? {})).toEqual(['b']);
+  });
+
+  it('never writes a board that it could not read back', async () => {
+    const store = new BoardStore(await makeTempDir());
+    const { id } = await store.create({ title: 'Test' });
+    const huge = { x: 0, y: 0, width: Number.MAX_VALUE, height: 10 };
+    // Five elements make three columns, and the third one starts at Infinity, which JSON stores as null.
+    const overflow = store.applyOperations(id, [
+      ...['a', 'b', 'c', 'd', 'e'].map((elementId) => sticky(elementId, huge)),
+      { op: 'layout', mode: 'grid' },
+    ]);
+
+    await expect(overflow).rejects.toThrow();
+    expect((await store.get(id))?.elements).toEqual({});
+  });
+
+  it.each(['../escape', '..', 'a/b', 'a\\b', 'a.b', '', '.hidden'])('rejects the unsafe id %j', async (id) => {
+    const dataDir = await makeTempDir();
+    await writeFile(path.join(dataDir, 'escape.json'), '{}');
+    const store = new BoardStore(dataDir);
+
+    await expect(store.get(id)).rejects.toThrow('invalid board id');
+    await expect(store.applyOperations(id, [sticky('a')])).rejects.toThrow('invalid board id');
+    await expect(store.delete(id)).rejects.toThrow('invalid board id');
+    expect(await readdir(dataDir)).toEqual(['escape.json']);
+  });
+
+  it('does not treat an id that differs only in case as the same board', async () => {
+    const store = new BoardStore(await makeTempDir());
+    const { id } = await store.create({ title: 'Test' });
+
+    expect(await store.get(id.toUpperCase())).toBeNull();
+    expect(await store.delete(id.toUpperCase())).toBe(false);
+    expect(await store.get(id)).not.toBeNull();
+  });
+
+  it('lists the other boards when one file is corrupt, and can delete the corrupt one', async () => {
+    const dataDir = await makeTempDir();
+    const store = new BoardStore(dataDir);
+    const { id } = await store.create({ title: 'Good' });
+    await writeFile(path.join(dataDir, 'boards', 'bad.json'), '{"version":1');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    onTestFinished(() => log.mockRestore());
+
+    expect((await store.list()).map((board) => board.id)).toEqual([id]);
+    expect(log).toHaveBeenCalledOnce();
+    await expect(store.get('bad')).rejects.toThrow('not a valid board');
+    expect(await store.delete('bad')).toBe(true);
+  });
+});
+
+describe('REST API', () => {
+  it('creates, reads, lists, renames and deletes boards', async () => {
+    const { url } = await startTestServer();
+    expect(await call(url, 'GET', '/api/health')).toEqual({
+      status: 200,
+      body: { ok: true, version: '0.1.0', focusedBoardId: null },
+    });
+    expect((await call(url, 'GET', '/api/boards')).body).toEqual({ boards: [], focusedBoardId: null });
+
+    const created = await call(url, 'POST', '/api/boards', { title: 'Plan', project: 'alpha' });
+    const { id } = created.body.board;
+    expect(created).toMatchObject({ status: 201, body: { url: `${url}/b/${id}` } });
+    await createBoard(url, { title: 'Other', project: 'beta' });
+
+    expect((await call(url, 'GET', '/api/boards')).body.boards).toHaveLength(2);
+    const filtered = await call(url, 'GET', '/api/boards?project=alpha');
+    expect(filtered.body.boards).toMatchObject([{ id, title: 'Plan', project: 'alpha', elementCount: 0 }]);
+
+    expect(await call(url, 'PATCH', `/api/boards/${id}`, { title: 'Plan B' })).toMatchObject({
+      status: 200,
+      body: { board: { id, title: 'Plan B', project: 'alpha' } },
+    });
+    const read = await call(url, 'GET', `/api/boards/${id}`);
+    expect(BoardStateResponseSchema.parse(read.body)).toMatchObject({ board: { title: 'Plan B' }, selectedIds: [] });
+
+    expect(await call(url, 'DELETE', `/api/boards/${id}`)).toEqual({ status: 200, body: { deleted: true, id } });
+    expect((await call(url, 'GET', `/api/boards/${id}`)).status).toBe(404);
+  });
+
+  it('applies operations and reports created and deleted ids', async () => {
+    const { url } = await startTestServer();
+    const { id } = await createBoard(url);
+    const operations = `/api/boards/${id}/operations`;
+
+    const added = await call(url, 'POST', operations, {
+      operations: [sticky('a'), sticky('b'), connector('c', 'a', 'b')],
+    });
+    expect(added).toMatchObject({ status: 200, body: { createdIds: ['a', 'b', 'c'], deletedIds: [] } });
+    const removed = await call(url, 'POST', operations, { operations: [{ op: 'delete', id: 'a' }] });
+    expect(removed.body.deletedIds).toEqual(['a', 'c']);
+    expect(Object.keys(removed.body.board.elements)).toEqual(['b']);
+  });
+
+  it('maps rejected operations to 404 or 400 with the failing index', async () => {
+    const { url } = await startTestServer();
+    const { id } = await createBoard(url);
+    const operations = `/api/boards/${id}/operations`;
+
+    const missing = await call(url, 'POST', operations, { operations: [sticky('a'), { op: 'delete', id: 'zzz' }] });
+    expect(missing).toEqual({
+      status: 404,
+      body: { error: expect.stringContaining('"zzz" does not exist'), code: 'NOT_FOUND', operationIndex: 1 },
+    });
+    const invalid = await call(url, 'POST', operations, {
+      operations: [sticky('a'), { op: 'update', id: 'a', patch: { title: 'no' } }],
+    });
+    expect(invalid).toMatchObject({ status: 400, body: { code: 'INVALID', operationIndex: 1 } });
+    expect((await call(url, 'GET', `/api/boards/${id}`)).body.board.elements).toEqual({});
+  });
+
+  it('rejects invalid input with 400', async () => {
+    const { url } = await startTestServer();
+    const { id } = await createBoard(url);
+    const invalid: [string, string, unknown][] = [
+      ['POST', '/api/boards', {}],
+      ['POST', '/api/boards', { title: '  ' }],
+      ['POST', '/api/boards', { title: 'x', unknown: 1 }],
+      ['POST', '/api/boards', '{not json'],
+      ['PATCH', `/api/boards/${id}`, {}],
+      ['PATCH', `/api/boards/${id}`, { elements: {} }],
+      ['POST', `/api/boards/${id}/operations`, [sticky('a')]],
+      ['POST', `/api/boards/${id}/operations`, { operations: [] }],
+      ['POST', `/api/boards/${id}/operations`, { operations: [sticky('a', { colour: 'red' })] }],
+      ['GET', '/api/boards/..%2F..%2Fsecret', undefined],
+      ['DELETE', '/api/boards/..%2F..%2Fsecret', undefined],
+      ['GET', '/api/boards/%zz', undefined],
+    ];
+    for (const [method, pathname, body] of invalid) {
+      const response = await call(url, method, pathname, body);
+      expect({ input: [method, pathname, body], ...response }).toMatchObject({
+        status: 400,
+        body: { error: expect.any(String) },
+      });
+    }
+  });
+
+  it('returns 404 for missing boards and unknown routes', async () => {
+    const { url } = await startTestServer();
+    const missing: [string, string, unknown][] = [
+      ['GET', `/api/boards/${MISSING_ID}`, undefined],
+      ['PATCH', `/api/boards/${MISSING_ID}`, { title: 'x' }],
+      ['POST', `/api/boards/${MISSING_ID}/operations`, { operations: [sticky('a')] }],
+      ['DELETE', `/api/boards/${MISSING_ID}`, undefined],
+      ['GET', '/api/boards/focused', undefined],
+      ['GET', '/api/nope', undefined],
+      ['PUT', '/api/boards', undefined],
+    ];
+    for (const [method, pathname, body] of missing) {
+      const response = await call(url, method, pathname, body);
+      expect({ method, pathname, ...response }).toMatchObject({ status: 404, body: { error: expect.any(String) } });
+    }
+  });
+
+  it('answers an oversized body with 413', async () => {
+    const { url } = await startTestServer();
+    const response = await call(url, 'POST', '/api/boards', { title: 'x'.repeat(11 * 1024 * 1024) });
+    expect(response.status).toBe(413);
+  });
+
+  it('refuses requests from other sites', async () => {
+    const { url, port } = await startTestServer();
+    expect(await statusWithHeaders(url, { origin: 'https://evil.example' })).toBe(403);
+    expect(await statusWithHeaders(url, { origin: 'null' })).toBe(403);
+    expect(await statusWithHeaders(url, { host: `evil.example:${port}` })).toBe(403);
+    expect(await statusWithHeaders(url, { origin: 'http://localhost:5173' })).toBe(200);
+
+    const socket = new WebSocket(`${url.replace('http', 'ws')}/ws`, { origin: 'https://evil.example' });
+    await expect(new Promise((resolve, reject) => socket.once('open', resolve).once('error', reject))).rejects.toThrow(
+      '403',
+    );
+  });
+
+  it('rejects when the port is already in use', async () => {
+    const { port } = await startTestServer();
+    await expect(createWhiteboardServer({ port, dataDir: await makeTempDir() })).rejects.toMatchObject({
+      code: 'EADDRINUSE',
+    });
+  });
+});
+
+describe('WebSocket', () => {
+  it('broadcasts board updates and deletion to subscribers of that board only', async () => {
+    const { url } = await startTestServer();
+    const board = await createBoard(url);
+    const other = await createBoard(url);
+    const subscriber = await connectClient(url);
+    const bystander = await connectClient(url);
+    subscriber.send({ type: 'subscribe', boardId: board.id });
+    bystander.send({ type: 'subscribe', boardId: other.id });
+    await Promise.all([subscriber.sync(), bystander.sync()]);
+
+    const applied = await call(url, 'POST', `/api/boards/${board.id}/operations`, { operations: [sticky('a')] });
+    const renamed = await call(url, 'PATCH', `/api/boards/${board.id}`, { title: 'New' });
+    await call(url, 'DELETE', `/api/boards/${board.id}`);
+    await Promise.all([subscriber.sync(), bystander.sync()]);
+
+    expect(subscriber.messages).toEqual([
+      { type: 'board:updated', board: applied.body.board },
+      { type: 'board:updated', board: renamed.body.board },
+      { type: 'board:deleted', boardId: board.id },
+    ]);
+    expect(bystander.messages).toEqual([]);
+  });
+
+  it('shares the selection with other clients, later subscribers and the API', async () => {
+    const { url } = await startTestServer();
+    const { id } = await createBoard(url);
+    await call(url, 'POST', `/api/boards/${id}/operations`, { operations: [sticky('a'), sticky('b')] });
+    const selecting = await connectClient(url);
+    const watching = await connectClient(url);
+    for (const client of [selecting, watching]) {
+      client.send({ type: 'subscribe', boardId: id });
+      await client.sync();
+    }
+    selecting.send({ type: 'selection', boardId: id, selectedIds: ['a', 'b'] });
+    await selecting.sync();
+    await watching.sync();
+    const late = await connectClient(url);
+    late.send({ type: 'subscribe', boardId: id });
+    await late.sync();
+
+    const expected = { type: 'selection:updated', boardId: id, selectedIds: ['a', 'b'] };
+    expect(watching.messages).toEqual([expected]);
+    expect(late.messages).toEqual([expected]);
+    expect(selecting.messages).toEqual([]);
+    expect((await call(url, 'GET', `/api/boards/${id}`)).body.selectedIds).toEqual(['a', 'b']);
+
+    await call(url, 'POST', `/api/boards/${id}/operations`, { operations: [{ op: 'delete', id: 'a' }] });
+    expect((await call(url, 'GET', `/api/boards/${id}`)).body.selectedIds).toEqual(['b']);
+  });
+
+  it('serves the focused board until it is deleted', async () => {
+    const { url } = await startTestServer();
+    const board = await createBoard(url);
+    await call(url, 'POST', `/api/boards/${board.id}/operations`, { operations: [sticky('a')] });
+    const client = await connectClient(url);
+    client.send({ type: 'focus', boardId: board.id });
+    client.send({ type: 'selection', boardId: board.id, selectedIds: ['a'] });
+    await client.sync();
+
+    expect(await call(url, 'GET', '/api/boards/focused')).toMatchObject({
+      status: 200,
+      body: { board: { id: board.id }, selectedIds: ['a'] },
+    });
+    expect((await call(url, 'GET', '/api/boards')).body.focusedBoardId).toBe(board.id);
+
+    await call(url, 'DELETE', `/api/boards/${board.id}`);
+    expect((await call(url, 'GET', '/api/boards/focused')).status).toBe(404);
+    expect((await call(url, 'GET', '/api/health')).body.focusedBoardId).toBeNull();
+  });
+
+  it('survives invalid messages', async () => {
+    const { url } = await startTestServer();
+    const { id } = await createBoard(url);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    onTestFinished(() => log.mockRestore());
+    const client = await connectClient(url);
+    client.socket.send('{not json');
+    client.socket.send(JSON.stringify({ type: 'focus', boardId: '../x' }));
+    client.send({ type: 'focus', boardId: id });
+    await client.sync();
+
+    expect(log).toHaveBeenCalledTimes(2);
+    expect((await call(url, 'GET', '/api/health')).body.focusedBoardId).toBe(id);
+  });
+});
+
+describe('static files', () => {
+  it('serves the web build with a fallback to index.html for client routes', async () => {
+    const root = await makeTempDir();
+    const webDistDir = path.join(root, 'web');
+    await mkdir(path.join(webDistDir, 'assets'), { recursive: true });
+    await writeFile(path.join(root, 'secret.txt'), 'secret');
+    await writeFile(path.join(webDistDir, 'index.html'), '<title>wb</title>');
+    await writeFile(path.join(webDistDir, 'assets', 'app.js'), 'export {}');
+    const { url } = await startTestServer(webDistDir);
+
+    for (const pathname of ['/', '/b/board_x']) {
+      const response = await fetch(`${url}${pathname}`);
+      expect([response.status, await response.text()]).toEqual([200, '<title>wb</title>']);
+    }
+    const script = await fetch(`${url}/assets/app.js`);
+    expect(script.headers.get('content-type')).toContain('text/javascript');
+    expect((await fetch(`${url}/assets/old.js`)).status).toBe(404);
+    expect((await fetch(`${url}/..%2Fsecret.txt`)).status).toBe(404);
+  });
+
+  it('explains how to build the web UI when it is missing', async () => {
+    const { url } = await startTestServer(path.join(await makeTempDir(), 'none'));
+    const response = await fetch(`${url}/b/board_x`);
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain('npm run build:web');
+  });
+});
