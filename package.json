@@ -15,7 +15,7 @@
     "dev:server": "tsx watch src/server/cli-entry.ts",
     "build:web": "vite build",
     "build:server": "esbuild src/server/cli-entry.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server/index.js",
-    "build:cli": "esbuild src/cli/index.ts --bundle --platform=node --format=esm --packages=external --banner:js='#!/usr/bin/env node' --outfile=dist/cli/index.js",
+    "build:cli": "esbuild src/cli/index.ts --bundle --platform=node --format=esm --packages=external --banner:js='#!/usr/bin/env node' --outfile=dist/cli/index.js && chmod +x dist/cli/index.js",
     "build": "npm run build:web && npm run build:server && npm run build:cli",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
