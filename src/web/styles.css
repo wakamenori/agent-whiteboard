@@ -321,6 +321,7 @@ dialog input { margin-top: 8px; }
 .new-property .primary { padding: 0 10px; border-radius: 8px; }
 
 .inspector {
+  display: block;
   position: absolute;
   top: 82px;
   right: 16px;
