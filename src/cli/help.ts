@@ -5,6 +5,9 @@ const OPERATIONS_HELP = `Operations (JSON):
   {"op":"update","id":"a","patch":{"text":"New"}}  change fields of an existing element
   {"op":"delete","id":"a"}                         also deletes attached connectors
   {"op":"layout","mode":"flow|grid","direction":"LR|TB","sectionId":"s","elementIds":["a"],"gap":48}
+  {"op":"defineProperty","property":{"id":"effort","name":"Effort","type":"text|number"}}
+                                                   add a custom property to the board, or rename it if its id exists
+  {"op":"deleteProperty","id":"effort"}            also removes its value from every card
 
 Elements for "upsert":
   {"type":"sticky","text":"..."}
@@ -14,7 +17,14 @@ Elements for "upsert":
   {"type":"connector","fromId":"a","toId":"b","label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
   Optional on all:               id, color, sectionId, zIndex
   Optional on all but connector: x, y, width, height
+  Optional on sticky and shape:  properties
   Colors: ${COLOR_TOKENS.join(' ')}
+
+Custom properties, for "upsert" and "update" on sticky and shape:
+  "properties":{"effort":0,"reason":"...","score":null}
+  Keys are property ids from "board.properties". Define a property before using it, also within a batch.
+  Only the listed keys change. null clears a value. A missing key means unset, which is not 0.
+  Values must match the type of the property, and that type cannot change.
 
   Set your own "id" to refer to an element later, including later in the same batch.
   Omit x and y to place an element in free space, and width and height to fit its text.

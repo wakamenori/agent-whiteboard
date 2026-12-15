@@ -53,6 +53,26 @@ Allowed `color` tokens: `yellow`, `blue`, `green`, `pink`, `purple`, `orange`, `
 - **Update**: `{ "op": "update", "id": "n1", "patch": { "text": "...", "color": "green" } }`
 - **Delete**: `{ "op": "delete", "id": "n1" }` (cascades to attached connectors)
 - **Layout**: `{ "op": "layout", "mode": "flow"|"grid", "direction": "LR"|"TB", "sectionId": "sec1" }`
+- **Define property**: `{ "op": "defineProperty", "property": { "id": "effort", "name": "Effort", "type": "text"|"number" } }` (renames the property if the id exists; its type cannot change)
+- **Delete property**: `{ "op": "deleteProperty", "id": "effort" }` (also removes its value from every card)
+
+### Custom properties on cards
+
+Use properties to attach typed columns (estimates, scores, rationale) to `sticky` and `shape` elements instead of writing them into `text`. Definitions are in `board.properties`, which is absent until the first one is defined. Values are in each card's `properties`, keyed by property id.
+
+```json
+[
+  { "op": "defineProperty", "property": { "id": "effort", "name": "Effort", "type": "number" } },
+  { "op": "defineProperty", "property": { "id": "reason", "name": "Reason", "type": "text" } },
+  { "op": "upsert", "element": { "id": "s1", "type": "sticky", "text": "Cache results", "properties": { "effort": 0.5, "reason": "Small change" } } },
+  { "op": "update", "id": "n1", "patch": { "properties": { "effort": 0, "reason": null } } }
+]
+```
+
+- Only the listed keys change. Other values, the text, and the position and size stay as they are.
+- `null` clears a value. A missing key means unset, which is different from `0`, so never write `0` for an unknown number.
+- Set an `id` when defining a property. Without one, read the generated id from `board.properties` in the output.
+- An undefined property id or a value of the wrong type rejects the whole batch.
 
 ## Example
 

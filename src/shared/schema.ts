@@ -10,6 +10,8 @@ import { z } from 'zod';
 
 // Starting with an alphanumeric keeps `__proto__` out of `elements`.
 const ElementIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid element id');
+// The same format keeps `__proto__` out of card `properties`.
+export const PropertyIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid property id');
 // Board ids may become file names, so dots and colons are not allowed.
 const BoardIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, 'invalid board id');
 
@@ -18,6 +20,21 @@ export const ColorTokenSchema = z.enum(COLOR_TOKENS);
 export const ShapeKindSchema = z.enum(['rectangle', 'rounded', 'ellipse', 'diamond']);
 export const FontSizeSchema = z.enum(['sm', 'md', 'lg', 'xl']);
 export const ConnectorHeadSchema = z.enum(['none', 'arrow']);
+
+export const PropertyTypeSchema = z.enum(['text', 'number']);
+/** A column the user defines for the cards of one board. */
+export const PropertyDefinitionSchema = z.strictObject({
+  id: PropertyIdSchema,
+  name: z.string().trim().min(1),
+  type: PropertyTypeSchema,
+});
+export const PropertyValueSchema = z.union([z.string(), z.number().finite()]);
+/** `null` unsets the value. */
+export const PropertyPatchValueSchema = z.union([z.string(), z.number().finite(), z.null()]);
+/** Values by property id. A missing key means unset, which is not the same as `0` or `""`. */
+export const CardPropertiesSchema = z.record(PropertyIdSchema, PropertyValueSchema);
+/** Merged key by key into the card's current values. */
+export const CardPropertiesPatchSchema = z.record(PropertyIdSchema, PropertyPatchValueSchema);
 
 const coordinate = z.number();
 const dimension = z.number().positive();
@@ -40,6 +57,7 @@ export const StickyElementSchema = z.object({
   ...boxFields,
   type: z.literal('sticky'),
   text: z.string(),
+  properties: CardPropertiesSchema.optional(),
 });
 
 export const ShapeElementSchema = z.object({
@@ -47,6 +65,7 @@ export const ShapeElementSchema = z.object({
   type: z.literal('shape'),
   shape: ShapeKindSchema,
   text: z.string(),
+  properties: CardPropertiesSchema.optional(),
 });
 
 export const TextElementSchema = z.object({
@@ -87,6 +106,12 @@ export type ColorToken = z.infer<typeof ColorTokenSchema>;
 export type ShapeKind = z.infer<typeof ShapeKindSchema>;
 export type FontSize = z.infer<typeof FontSizeSchema>;
 export type ConnectorHead = z.infer<typeof ConnectorHeadSchema>;
+export type PropertyType = z.infer<typeof PropertyTypeSchema>;
+export type PropertyDefinition = z.infer<typeof PropertyDefinitionSchema>;
+export type PropertyValue = z.infer<typeof PropertyValueSchema>;
+export type PropertyPatchValue = z.infer<typeof PropertyPatchValueSchema>;
+export type CardProperties = z.infer<typeof CardPropertiesSchema>;
+export type CardPropertiesPatch = z.infer<typeof CardPropertiesPatchSchema>;
 export type StickyElement = z.infer<typeof StickyElementSchema>;
 export type ShapeElement = z.infer<typeof ShapeElementSchema>;
 export type TextElement = z.infer<typeof TextElementSchema>;
@@ -96,7 +121,13 @@ export type BoardElement = z.infer<typeof BoardElementSchema>;
 export type ElementType = BoardElement['type'];
 /** Every element with its own position and size, i.e. everything but connectors. */
 export type BoxElement = Exclude<BoardElement, ConnectorElement>;
+/** Elements that can hold custom property values. */
+export type CardElement = StickyElement | ShapeElement;
 export type BoardElements = Record<string, BoardElement>;
+
+export function isCard(el: BoardElement): el is CardElement {
+  return el.type === 'sticky' || el.type === 'shape';
+}
 
 /** Own-property lookup, so ids such as `constructor` never resolve to `Object.prototype`. */
 export function getElement(elements: BoardElements, id: string): BoardElement | undefined {
@@ -141,6 +172,24 @@ export function findReferenceProblem(
   return null;
 }
 
+/** Explains why a card cannot take `value` for the property `id`, or returns null. `null` fits every property. */
+export function findPropertyValueProblem(
+  definitions: PropertyDefinition[],
+  id: string,
+  value: PropertyPatchValue,
+): { code: BoardOperationErrorCode; message: string } | null {
+  const definition = definitions.find((candidate) => candidate.id === id);
+  if (!definition) return { code: 'NOT_FOUND', message: `property "${id}" does not exist` };
+  if (value === null) return null;
+  if (definition.type === 'text' && typeof value !== 'string') {
+    return { code: 'INVALID', message: `property "${id}" must be a string` };
+  }
+  if (definition.type === 'number' && !Number.isFinite(value)) {
+    return { code: 'INVALID', message: `property "${id}" must be a finite number` };
+  }
+  return null;
+}
+
 export const BoardDocumentSchema = z
   .object({
     version: z.literal(1),
@@ -149,13 +198,26 @@ export const BoardDocumentSchema = z
     project: z.string().optional(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
+    /** Absent on boards that never defined a property. Read it with `getBoardProperties`. */
+    properties: z.array(PropertyDefinitionSchema).optional(),
     elements: z.record(ElementIdSchema, BoardElementSchema),
   })
   .superRefine((board, ctx) => {
+    const definitions = board.properties ?? [];
+    definitions.forEach(({ id }, index) => {
+      if (definitions.findIndex((other) => other.id === id) !== index) {
+        ctx.addIssue({ code: 'custom', path: ['properties', index, 'id'], message: `duplicate property id "${id}"` });
+      }
+    });
     for (const [key, element] of Object.entries(board.elements)) {
       const problem =
         key === element.id ? findReferenceProblem(board.elements, element)?.message : `key does not match id "${element.id}"`;
       if (problem) ctx.addIssue({ code: 'custom', path: ['elements', key], message: problem });
+      if (!isCard(element)) continue;
+      for (const [propertyId, value] of Object.entries(element.properties ?? {})) {
+        const message = findPropertyValueProblem(definitions, propertyId, value)?.message;
+        if (message) ctx.addIssue({ code: 'custom', path: ['elements', key, 'properties', propertyId], message });
+      }
     }
   });
 
@@ -176,6 +238,10 @@ export const BoardStateResponseSchema = z.object({
 export type BoardDocument = z.infer<typeof BoardDocumentSchema>;
 export type BoardSummary = z.infer<typeof BoardSummarySchema>;
 export type BoardStateResponse = z.infer<typeof BoardStateResponseSchema>;
+
+export function getBoardProperties(board: Pick<BoardDocument, 'properties'>): PropertyDefinition[] {
+  return board.properties ?? [];
+}
 
 export const CreateBoardInputSchema = z.strictObject({
   title: z.string().trim().min(1),
@@ -199,12 +265,18 @@ const optionalBoxInput = {
 };
 
 export const UpsertElementInputSchema = z.discriminatedUnion('type', [
-  z.strictObject({ ...optionalBoxInput, type: z.literal('sticky'), text: z.string() }),
+  z.strictObject({
+    ...optionalBoxInput,
+    type: z.literal('sticky'),
+    text: z.string(),
+    properties: CardPropertiesPatchSchema.optional(),
+  }),
   z.strictObject({
     ...optionalBoxInput,
     type: z.literal('shape'),
     shape: ShapeKindSchema.optional(),
     text: z.string().optional(),
+    properties: CardPropertiesPatchSchema.optional(),
   }),
   z.strictObject({
     ...optionalBoxInput,
@@ -243,6 +315,7 @@ export const ElementPatchSchema = z
     color: ColorTokenSchema,
     sectionId: ElementIdSchema.nullable(),
     zIndex,
+    properties: CardPropertiesPatchSchema,
   })
   .partial();
 
@@ -260,6 +333,17 @@ export const BoardOperationSchema = z.discriminatedUnion('op', [
     elementIds: z.array(ElementIdSchema).min(1).optional(),
     gap: z.number().nonnegative().optional(),
   }),
+  /** Creates a property, or renames the one that already has this id. */
+  z.strictObject({
+    op: z.literal('defineProperty'),
+    property: z.strictObject({
+      id: PropertyIdSchema.optional(),
+      name: z.string().trim().min(1),
+      type: PropertyTypeSchema,
+    }),
+  }),
+  /** Also removes the property's value from every card. */
+  z.strictObject({ op: z.literal('deleteProperty'), id: PropertyIdSchema }),
 ]);
 
 export const ApplyOperationsInputSchema = z.strictObject({

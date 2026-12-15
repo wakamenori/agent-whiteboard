@@ -11,8 +11,11 @@ import {
   BoardElementSchema,
   BoardOperationError,
   ConnectorElementSchema,
+  findPropertyValueProblem,
   findReferenceProblem,
+  getBoardProperties,
   getElement,
+  isCard,
   SectionElementSchema,
   ShapeElementSchema,
   StickyElementSchema,
@@ -23,10 +26,13 @@ import {
   type BoardOperation,
   type BoardSummary,
   type BoxElement,
+  type CardProperties,
+  type CardPropertiesPatch,
   type ColorToken,
   type CreateBoardInput,
   type ElementPatch,
   type ElementType,
+  type PropertyDefinition,
   type UpsertElementInput,
 } from './schema';
 import { estimateElementSize, type Size } from './sizing';
@@ -41,6 +47,7 @@ export interface ApplyOperationsResult {
 
 type BoxInput = Exclude<UpsertElementInput, { type: 'connector' }>;
 type ConnectorInput = Extract<UpsertElementInput, { type: 'connector' }>;
+type PropertyInput = Extract<BoardOperation, { op: 'defineProperty' }>['property'];
 
 const DEFAULT_COLORS: Record<ElementType, ColorToken> = {
   sticky: 'yellow',
@@ -86,15 +93,22 @@ export function applyOperations(
 ): ApplyOperationsResult {
   const deletedInBatch = new Set<string>();
   let elements = doc.elements;
+  // Stays undefined on a board that never defined a property, so its document does not change shape.
+  let properties = doc.properties ? [...doc.properties] : undefined;
 
   operations.forEach((operation, index) => {
     try {
       switch (operation.op) {
         case 'upsert':
-          elements = upsertElement(elements, operation.element);
+          elements = upsertElement(elements, operation.element, getBoardProperties({ properties }));
           break;
         case 'update':
-          elements = updateElement(elements, requireElement(elements, operation.id), operation.patch);
+          elements = updateElement(
+            elements,
+            requireElement(elements, operation.id),
+            operation.patch,
+            getBoardProperties({ properties }),
+          );
           break;
         case 'delete':
           // A batch may list a connector that an earlier delete already removed.
@@ -107,6 +121,13 @@ export function applyOperations(
               ? layoutFlow({ ...doc, elements }, { ...operation, direction: operation.direction ?? 'LR' }).elements
               : layoutGrid({ ...doc, elements }, operation).elements;
           break;
+        case 'defineProperty':
+          properties = defineProperty(getBoardProperties({ properties }), operation.property);
+          break;
+        case 'deleteProperty':
+          properties = deleteProperty(getBoardProperties({ properties }), operation.id);
+          elements = removePropertyValues(elements, operation.id);
+          break;
       }
     } catch (error) {
       if (!(error instanceof BoardOperationError)) throw error;
@@ -115,7 +136,7 @@ export function applyOperations(
   });
 
   return {
-    board: { ...doc, elements, updatedAt: now },
+    board: { ...doc, ...(properties && { properties }), elements, updatedAt: now },
     createdIds: Object.keys(elements).filter((id) => !getElement(doc.elements, id)),
     deletedIds: Object.keys(doc.elements).filter((id) => !getElement(elements, id)),
   };
@@ -132,14 +153,76 @@ function assertReferences(elements: BoardElements, element: BoardElement): void 
   if (problem) throw new BoardOperationError(problem.code, problem.message);
 }
 
-function upsertElement(elements: BoardElements, input: UpsertElementInput): BoardElements {
+function defineProperty(definitions: PropertyDefinition[], { id, name, type }: PropertyInput): PropertyDefinition[] {
+  const existing = definitions.find((definition) => definition.id === id);
+  if (!existing) return [...definitions, { id: id ?? `prop_${nanoid(8)}`, name, type }];
+  if (existing.type !== type) {
+    throw new BoardOperationError(
+      'INVALID',
+      `property "${existing.id}" has type ${existing.type}, which cannot change to ${type}`,
+    );
+  }
+  return definitions.map((definition) => (definition === existing ? { ...existing, name } : definition));
+}
+
+function deleteProperty(definitions: PropertyDefinition[], id: string): PropertyDefinition[] {
+  if (!definitions.some((definition) => definition.id === id)) {
+    throw new BoardOperationError('NOT_FOUND', `property "${id}" does not exist`);
+  }
+  return definitions.filter((definition) => definition.id !== id);
+}
+
+function removePropertyValues(elements: BoardElements, propertyId: string): BoardElements {
+  const result: BoardElements = {};
+  for (const [id, element] of Object.entries(elements)) {
+    if (isCard(element) && element.properties && Object.hasOwn(element.properties, propertyId)) {
+      const { properties, ...card } = element;
+      const { [propertyId]: _removed, ...remaining } = properties;
+      result[id] = { ...card, ...propertiesField(remaining) };
+    } else {
+      result[id] = element;
+    }
+  }
+  return result;
+}
+
+/** Keys that the patch does not mention keep their value, and `null` removes a key. */
+function mergeProperties(
+  definitions: PropertyDefinition[],
+  current: CardProperties | undefined,
+  patch: CardPropertiesPatch | undefined,
+): CardProperties {
+  const merged = { ...current };
+  for (const [id, value] of Object.entries(patch ?? {})) {
+    const problem = findPropertyValueProblem(definitions, id, value);
+    if (problem) throw new BoardOperationError(problem.code, problem.message);
+    if (value === null) delete merged[id];
+    else merged[id] = value;
+  }
+  return merged;
+}
+
+/** A card without values has no `properties` key at all. */
+function propertiesField(properties: CardProperties): { properties?: CardProperties } {
+  return Object.keys(properties).length > 0 ? { properties } : {};
+}
+
+function upsertElement(
+  elements: BoardElements,
+  input: UpsertElementInput,
+  definitions: PropertyDefinition[],
+): BoardElements {
   const existing = input.id === undefined ? undefined : getElement(elements, input.id);
   if (existing) {
     if (existing.type !== input.type) {
       throw new BoardOperationError('INVALID', `"${existing.id}" is a ${existing.type}, not a ${input.type}`);
     }
     const { id: _id, type: _type, ...patch } = input;
-    return updateElement(elements, existing, patch);
+    return updateElement(elements, existing, patch, definitions);
+  }
+  // Callers that skip the strict input schema would otherwise lose the values silently.
+  if (input.type !== 'sticky' && input.type !== 'shape' && 'properties' in input && input.properties !== undefined) {
+    throw new BoardOperationError('INVALID', `"properties" is not a field of ${input.type}`);
   }
 
   const id = input.id ?? `${input.type}_${nanoid(10)}`;
@@ -149,7 +232,7 @@ function upsertElement(elements: BoardElements, input: UpsertElementInput): Boar
     return { ...elements, [id]: connector };
   }
 
-  const box = createBox(elements, id, input);
+  const box = createBox(elements, id, input, definitions);
   assertReferences(elements, box);
   const result = { ...elements, [id]: box };
   const wasPlaced = input.x === undefined || input.y === undefined;
@@ -171,7 +254,12 @@ function createConnector(elements: BoardElements, id: string, input: ConnectorIn
   };
 }
 
-function createBox(elements: BoardElements, id: string, input: BoxInput): BoxElement {
+function createBox(
+  elements: BoardElements,
+  id: string,
+  input: BoxInput,
+  definitions: PropertyDefinition[],
+): BoxElement {
   const size = inputSize(input);
   const placed =
     input.x === undefined || input.y === undefined
@@ -188,9 +276,20 @@ function createBox(elements: BoardElements, id: string, input: BoxInput): BoxEle
   };
   switch (input.type) {
     case 'sticky':
-      return { ...common, type: 'sticky', text: input.text };
+      return {
+        ...common,
+        type: 'sticky',
+        text: input.text,
+        ...propertiesField(mergeProperties(definitions, undefined, input.properties)),
+      };
     case 'shape':
-      return { ...common, type: 'shape', shape: input.shape ?? 'rectangle', text: input.text ?? '' };
+      return {
+        ...common,
+        type: 'shape',
+        shape: input.shape ?? 'rectangle',
+        text: input.text ?? '',
+        ...propertiesField(mergeProperties(definitions, undefined, input.properties)),
+      };
     case 'text':
       return { ...common, type: 'text', text: input.text, fontSize: input.fontSize ?? 'md' };
     case 'section':
@@ -215,14 +314,25 @@ function nextZIndex(elements: BoardElements, type: ElementType): number {
     .reduce((max, { zIndex }) => Math.max(max, zIndex), base) + 1;
 }
 
-function updateElement(elements: BoardElements, current: BoardElement, patch: ElementPatch): BoardElements {
+function updateElement(
+  elements: BoardElements,
+  current: BoardElement,
+  patch: ElementPatch,
+  definitions: PropertyDefinition[],
+): BoardElements {
   const changes = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
   const unknownField = Object.keys(changes).find((field) => !Object.hasOwn(FIELDS_BY_TYPE[current.type], field));
   if (unknownField) {
     throw new BoardOperationError('INVALID', `"${unknownField}" is not a field of ${current.type} "${current.id}"`);
   }
 
-  const updated = BoardElementSchema.parse({ ...current, ...changes });
+  const next: Record<string, unknown> = { ...current, ...changes };
+  if (isCard(current) && patch.properties) {
+    const merged = mergeProperties(definitions, current.properties, patch.properties);
+    delete next.properties;
+    Object.assign(next, propertiesField(merged));
+  }
+  const updated = BoardElementSchema.parse(next);
   assertReferences(elements, updated);
   const fitted = fitToText(current, updated, patch);
   let result: BoardElements = { ...elements, [current.id]: fitted };
