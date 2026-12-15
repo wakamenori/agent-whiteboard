@@ -299,17 +299,122 @@ dialog input { margin-top: 8px; }
 .handles .w { top: 50%; left: 0; }
 .handles span:hover { scale: 1.2; }
 
-@media (max-width: 860px) {
+/* Shared board views and property editors */
+.view-switch { margin-right: auto; }
+.property-input { position: relative; }
+.property-input input, .new-property input, .new-property select {
+  height: 34px;
+  min-width: 0;
+  border-radius: 7px;
+  font-size: 13px;
+  padding: 0 8px;
+}
+.property-input input[inputmode=decimal] { font-variant-numeric: tabular-nums; }
+.property-input input::placeholder, .card-cell textarea::placeholder { color: #a0a2b1; }
+.property-input input[aria-invalid=true] { border-color: #d62757; }
+.property-input small { display: block; margin: 3px 0; }
+.property-input button { position: absolute; top: 3px; right: 3px; width: 28px; height: 28px; color: var(--muted); }
+.add-property { color: var(--accent); font-size: 13px; }
+.new-property { display: flex; align-items: center; gap: 5px; font-size: 13px; }
+.new-property select { background: #f5f5f8; border: 0; padding: 0 3px; flex-shrink: 0; }
+.new-property button { height: 34px; padding: 0 4px; }
+.new-property .primary { padding: 0 10px; border-radius: 8px; }
+
+.inspector {
+  position: absolute;
+  top: 82px;
+  right: 16px;
+  width: min(312px, 100vw - 32px);
+  max-height: calc(100dvh - 188px);
+  overflow: auto;
+  padding: 14px;
+  font-size: 13px;
+}
+.inspector details { width: 100%; min-width: 0; }
+.inspector summary, .inspector-section { display: flex; align-items: center; gap: 8px; }
+.inspector summary { cursor: pointer; }
+.inspector summary::-webkit-details-marker { display: none; }
+.inspector summary strong { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inspector summary svg { flex: none; color: var(--muted); }
+.inspector details:not([open]) summary svg { transform: rotate(-90deg); }
+.card-kind { padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; box-shadow: inset 0 0 0 1px #181b3610; }
+.inspector-section { margin-top: 8px; color: var(--muted); overflow-wrap: anywhere; }
+.inspector-section svg { flex: none; }
+.inspector-field, .inspector .new-property, .inspector .add-property { margin-top: 14px; }
+.inspector-field .row { margin-bottom: 6px; overflow-wrap: anywhere; }
+.inspector-field .muted { font-size: 12px; }
+.inspector-field input { padding-right: 34px; }
+.inspector .add-property { width: 100%; justify-content: start; background: #f7f5ff; }
+.inspector .add-property:hover { background: #eee9ff; }
+
+/* Card table */
+.table-view {
+  position: absolute;
+  inset: 82px 16px 16px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  box-shadow: var(--panel-shadow);
+  overflow: auto;
+  scroll-padding-top: 52px;
+}
+.table-view table { min-width: 100%; border-spacing: 0; text-align: left; font-size: 13px; }
+.table-view th, .table-view td { padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.table-view th { position: sticky; top: 0; z-index: 1; background: #fafaff; min-width: 180px; }
+.table-view th:first-child { min-width: 310px; width: 34%; }
+.table-view th:last-child { min-width: 150px; }
+.table-view th:not(:last-child), .table-view td:not(:last-child) { border-right: 1px solid #efeff5; }
+.table-view .new-property { min-width: 300px; }
+.column-label, .card-cell { display: flex; align-items: center; }
+.column-label { justify-content: space-between; }
+.column-label button { padding: 0 7px; }
+.column-label span { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.column-label b { color: var(--accent); }
+.column-label .danger { color: var(--muted); }
+.type-hint { color: var(--muted); font-size: 11px; background: #ededf6; padding: 2px 5px; border-radius: 5px; }
+.table-view tbody tr { cursor: pointer; }
+.table-view tbody tr:hover { background: #fafaff; }
+.table-view tr.selected { background: #f4f1ff; }
+.table-view tr.selected td:first-child { box-shadow: inset 3px 0 var(--accent); }
+.card-cell { gap: 8px; padding-left: 6px; }
+.card-dot { flex: none; width: 13px; height: 13px; border-radius: 50%; box-shadow: inset 0 0 0 1px #181b361c; }
+.card-cell .muted { font-size: 12px; min-width: 36px; }
+.section-cell { color: #67697b; max-width: 240px; overflow-wrap: anywhere; }
+.card-cell textarea {
+  width: 100%;
+  height: 34px;
+  padding: 7px 8px;
+  line-height: 18px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+}
+.card-cell textarea:focus { overflow: auto; box-shadow: 0 0 0 3px #6946ea18; }
+.table-view td input:not(:focus, [aria-invalid=true]), .card-cell textarea:not(:focus) { background: transparent; border-color: transparent; }
+.table-view td input:hover, .card-cell textarea:hover { background: #ffffffa0; }
+.table-view td input:focus, .card-cell textarea:focus { background: white; border-color: var(--accent); }
+.table-view .empty { position: sticky; left: 0; max-width: 100%; border: 0; min-height: 260px; }
+
+@media (max-width: 1000px) {
   .controls span:not(.divider) { display: none; }
   .controls .primary { min-width: 0; padding: 0 10px; }
+}
+@media (max-width: 860px) {
   .topbar { inset: 10px 10px auto; gap: 5px; }
   .topbar button { padding: 0 7px; }
   .identity { max-width: none; }
 }
-@media (max-width: 640px) {
-  .topbar { flex-direction: column; align-items: stretch; }
+@media (max-width: 720px) {
+  .topbar { flex-flow: row wrap; }
+  .identity { flex: 0 0 100%; }
   .identity .name { flex: 1; justify-content: start; }
-  .controls { align-self: end; }
+  .properties { gap: 0; top: clamp(174px, var(--anchor-y), 100vh - 76px); }
+  .inspector { top: 126px; right: 10px; max-height: calc(100dvh - 232px); }
+  .table-view { inset: 126px 10px 10px; }
+}
+@media (max-width: 640px) {
   .toolbar { gap: 1px; padding: 5px; bottom: 14px; }
   .toolbar button.tool, .toolbar .layout { width: clamp(29px, 9.2vw, 44px); height: 40px; padding: 0; }
   .toolbar .layout span, .toolbar kbd { display: none; }
@@ -321,5 +426,11 @@ dialog input { margin-top: 8px; }
   .heading { margin-top: 30px; }
   .search, .search input { width: 100%; }
   .properties .swatch { width: 21px; height: 21px; }
-  .properties { gap: 0; top: clamp(174px, var(--anchor-y), 100vh - 76px); }
+}
+@media (max-width: 390px) {
+  .topbar button { padding: 0 5px; }
+  .controls .primary { padding: 0 5px; }
+  .controls .divider { display: none; }
+  .controls, .view-switch { padding-inline: 3px; }
+  .percentage { width: 38px; }
 }

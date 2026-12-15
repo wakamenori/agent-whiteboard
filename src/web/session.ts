@@ -1,10 +1,12 @@
 import { createSignal, onCleanup, onMount } from 'solid-js';
+import { nanoid } from 'nanoid';
 import {
-  applyOperations, getAncestorSectionIds, getElement,
-  type BoardDocument, type BoardOperation, type BoardStateResponse, type ElementPatch,
+  applyOperations, getAncestorSectionIds, getBoardProperties, getElement, isCard,
+  type BoardDocument, type BoardOperation, type BoardStateResponse, type CardPropertiesPatch, type ElementPatch,
   type WsClientMessage, type WsServerMessage,
 } from '../shared';
 import { api, errorMessage, navigate } from './api';
+import { propertyValue } from './tableUtils';
 
 type Metadata = { title?: string; project?: string | null };
 type Change = BoardOperation[] | Metadata;
@@ -18,8 +20,15 @@ function metadataDiff(from: BoardDocument, to: Metadata): Metadata {
 }
 
 // Restore just the fields affected by this action, preserving unrelated live changes.
-function restore(from: BoardDocument, to: BoardDocument, current: BoardDocument): BoardOperation[] {
+export function restore(from: BoardDocument, to: BoardDocument, current: BoardDocument): BoardOperation[] {
   const operations: BoardOperation[] = [];
+  const before = getBoardProperties(from);
+  const after = getBoardProperties(to);
+  for (const property of after) {
+    if (before.find(p => p.id === property.id)?.name !== property.name) {
+      operations.push({ op: 'defineProperty', property });
+    }
+  }
   for (const id of Object.keys(from.elements)) {
     if (!getElement(to.elements, id) && getElement(current.elements, id)) operations.push({ op: 'delete', id });
   }
@@ -32,11 +41,25 @@ function restore(from: BoardDocument, to: BoardDocument, current: BoardDocument)
       operations.push({ op: 'upsert', element });
     } else if (getElement(current.elements, id) && old !== element) {
       const patch: ElementPatch = {};
+      if (isCard(old) && isCard(element) && old.properties !== element.properties) {
+        const values: CardPropertiesPatch = {};
+        for (const key of new Set([...Object.keys(old.properties ?? {}), ...Object.keys(element.properties ?? {})])) {
+          const toVal = propertyValue(element, key);
+          if (toVal !== propertyValue(old, key)) values[key] = toVal ?? null;
+        }
+        if (Object.keys(values).length) patch.properties = values;
+      }
       for (const field of new Set([...Object.keys(old), ...Object.keys(element)])) {
+        if (field === 'properties') continue;
         const key = field as keyof typeof element;
         if (old[key] !== element[key]) Object.assign(patch, { [field]: element[key] ?? (field === 'label' ? '' : null) });
       }
       if (Object.keys(patch).length) operations.push({ op: 'update', id, patch });
+    }
+  }
+  for (const { id } of before) {
+    if (!after.some(p => p.id === id) && getBoardProperties(current).some(p => p.id === id)) {
+      operations.push({ op: 'deleteProperty', id });
     }
   }
   return operations;
@@ -158,6 +181,11 @@ export function createSession(id: string) {
   function commit(change: Change, record = true) {
     const before = board()!;
     try {
+      // The optimistic board, undo history and server must agree on the new column's id.
+      if (Array.isArray(change)) {
+        change = change.map(op => op.op === 'defineProperty' && !op.property.id
+          ? { ...op, property: { ...op.property, id: 'prop_' + nanoid(8) } } : op);
+      }
       const after = Array.isArray(change)
         ? applyOperations(before, change).board
         : { ...before, title: change.title ?? before.title,

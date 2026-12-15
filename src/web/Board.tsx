@@ -2,13 +2,16 @@ import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { navigate } from './api';
 import { BoardForm } from './BoardForm';
 import { Canvas } from './canvas/Canvas';
+import { CardInspector } from './canvas/CardInspector';
 import { createViewport } from './canvas/viewport';
 import { Icon } from './icons';
 import { createSession } from './session';
+import { TableView } from './TableView';
 
 export function Board(props: { id: string }) {
   const session = createSession(props.id);
   const viewport = createViewport();
+  const [table, setTable] = createSignal(false);
   const [renaming, setRenaming] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   let timer: number;
@@ -39,7 +42,10 @@ export function Board(props: { id: string }) {
       <button onClick={() => navigate('/')}><Icon name="back" />Boards</button>
       {!session.error() && 'Loading board…'}
     </div>}>{doc => <>
-      <Canvas session={session} viewport={viewport} />
+      <Show when={!table()} fallback={<TableView session={session} />}>
+        <Canvas session={session} viewport={viewport} />
+        <CardInspector session={session} />
+      </Show>
       <header class="topbar">
         <div class="panel identity">
           <button aria-label="Back to boards" title="Back to boards" onClick={() => navigate('/')}><Icon name="back" size={20} /></button>
@@ -55,12 +61,18 @@ export function Board(props: { id: string }) {
           <button aria-label="Undo" title="Undo (⌘/Ctrl Z)" disabled={!session.canUndo()} onClick={() => session.travel()}><Icon name="undo" /></button>
           <button aria-label="Redo" title="Redo (⌘/Ctrl Shift Z)" disabled={!session.canRedo()} onClick={() => session.travel(true)}><Icon name="redo" /></button>
         </div>
+        <div class="panel view-switch" role="group" aria-label="Board view">
+          <button aria-pressed={!table()} onClick={() => setTable(false)}>Canvas</button>
+          <button aria-pressed={table()} onClick={() => setTable(true)}>Table</button>
+        </div>
         <div class="panel controls">
-          <button aria-label="Zoom out" title="Zoom out" onClick={() => viewport.zoomBy(1 / 1.2)}><Icon name="minus" /></button>
-          <button class="percentage" title="Reset zoom" onClick={() => viewport.zoomBy(1 / viewport.view().zoom)}>{Math.round(viewport.view().zoom * 100)}%</button>
-          <button aria-label="Zoom in" title="Zoom in" onClick={() => viewport.zoomBy(1.2)}><Icon name="plus" /></button>
-          <button aria-label="Fit View" title="Fit View" onClick={() => viewport.fit(doc().elements)}><Icon name="fit" /><span>Fit View</span></button>
-          <span class="divider" />
+          <Show when={!table()}>
+            <button aria-label="Zoom out" title="Zoom out" onClick={() => viewport.zoomBy(1 / 1.2)}><Icon name="minus" /></button>
+            <button class="percentage" title="Reset zoom" onClick={() => viewport.zoomBy(1 / viewport.view().zoom)}>{Math.round(viewport.view().zoom * 100)}%</button>
+            <button aria-label="Zoom in" title="Zoom in" onClick={() => viewport.zoomBy(1.2)}><Icon name="plus" /></button>
+            <button aria-label="Fit View" title="Fit View" onClick={() => viewport.fit(doc().elements)}><Icon name="fit" /><span>Fit View</span></button>
+            <span class="divider" />
+          </Show>
           <button class="primary" aria-label={copied() ? 'Copied' : 'Copy Board ID'} title="Copy Board ID" onClick={copy}>
             <Icon name={copied() ? 'check' : 'copy'} size={16} /><span>{copied() ? 'Copied' : 'Copy Board ID'}</span>
           </button>
