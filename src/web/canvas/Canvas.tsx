@@ -7,7 +7,7 @@ import {
 import type { Session } from '../session';
 import { arrange, duplicate, expanded, moveOperations, resize } from './actions';
 import { Box, content, Edge, position } from './Elements';
-import { bounds, center, connection, curve, sectionAt, type Rect } from './geometry';
+import { bounds, center, connection, curve, resolveEdgeLabelPositions, sectionAt, type Rect } from './geometry';
 import { Properties, shortcuts, Toolbar, type Tool } from './Toolbar';
 import type { Viewport } from './viewport';
 
@@ -316,6 +316,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
 
   const spacing = () => view().zoom * 24 * 2 ** Math.max(0, Math.ceil(Math.log2(0.5 / view().zoom)));
   const canManage = () => !editing() && !gesture() && tool() === 'select';
+  const labelPositions = createMemo(() => resolveEdgeLabelPositions(visible()));
   return <>
     <div class="surface dotted" ref={surface} tabIndex={-1} aria-label="Whiteboard canvas"
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onDblClick={edit}
@@ -331,7 +332,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
           const edge = () => { const item = e(); return item?.type === 'connector' ? item : undefined; };
           return <>
             <Show when={box()}>{item => <Box element={item()} selected={selection().includes(id)} editing={editing()?.id === id} finish={finish} />}</Show>
-            <Show when={edge()}>{item => <Edge element={item()} elements={visible()} selected={selection().includes(id)} editing={editing()?.id === id} finish={finish} />}</Show>
+            <Show when={edge()}>{item => <Edge element={item()} elements={visible()} labelPos={labelPositions()[id]} selected={selection().includes(id)} editing={editing()?.id === id} finish={finish} />}</Show>
           </>;
         }}</For>
         <Show when={wire()}><svg class="wire ghost"><path d={wire()} stroke="#6945ed" stroke-width="2" stroke-dasharray="6 4" /></svg></Show>

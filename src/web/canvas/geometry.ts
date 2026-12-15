@@ -1,8 +1,18 @@
 import {
-  getElement, isBox, type BoardElements, type BoxElement, type ColorToken, type ConnectorElement, type Point, type Size,
+  getElement, isBox, LABEL_FONT_PX, measureText,
+  type BoardElements, type BoxElement, type ColorToken, type ConnectorElement, type Point, type Size,
 } from '../../shared';
 
 export type Rect = Point & Size;
+export interface EdgeRoute {
+  path: string;
+  mid: Point;
+  start: Point;
+  end: Point;
+  c1: Point;
+  c2: Point;
+}
+
 export const palette: Record<ColorToken, { fill: string; ink: string }> = {
   yellow: { fill: '#ffea89', ink: '#a77009' },
   blue: { fill: '#bfdfff', ink: '#2361be' },
@@ -28,7 +38,25 @@ export function center(box: Rect): Point {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
-export function curve(from: Rect, to: Rect) {
+export function bezierPoint(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
+  const u = 1 - t;
+  const tt = t * t;
+  const uu = u * u;
+  return {
+    x: uu * u * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + tt * t * p3.x,
+    y: uu * u * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + tt * t * p3.y,
+  };
+}
+
+function bezierTangent(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
+  const u = 1 - t;
+  return {
+    x: 3 * u * u * (p1.x - p0.x) + 6 * u * t * (p2.x - p1.x) + 3 * t * t * (p3.x - p2.x),
+    y: 3 * u * u * (p1.y - p0.y) + 6 * u * t * (p2.y - p1.y) + 3 * t * t * (p3.y - p2.y),
+  };
+}
+
+export function curve(from: Rect, to: Rect): EdgeRoute {
   const a = center(from);
   const b = center(to);
   const dx = b.x - a.x;
@@ -38,16 +66,140 @@ export function curve(from: Rect, to: Rect) {
   const sy = horizontal ? 0 : Math.sign(dy || 1);
   const start = { x: a.x + sx * from.width / 2, y: a.y + sy * from.height / 2 };
   const end = { x: b.x - sx * to.width / 2, y: b.y - sy * to.height / 2 };
-  const mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
   const span = Math.max(24, Math.abs(horizontal ? end.x - start.x : end.y - start.y) / 2);
-  const path = `M${start.x},${start.y} C${start.x + sx * span},${start.y + sy * span} ${end.x - sx * span},${end.y - sy * span} ${end.x},${end.y}`;
-  return { path, mid, start, end };
+  const c1 = { x: start.x + sx * span, y: start.y + sy * span };
+  const c2 = { x: end.x - sx * span, y: end.y - sy * span };
+  const mid = bezierPoint(start, c1, c2, end, 0.5);
+  const path = `M${start.x},${start.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${end.x},${end.y}`;
+  return { path, mid, start, end, c1, c2 };
 }
 
-export function connection(elements: BoardElements, edge: ConnectorElement) {
+export function connection(elements: BoardElements, edge: ConnectorElement): EdgeRoute | undefined {
   const from = getElement(elements, edge.fromId);
   const to = getElement(elements, edge.toId);
   if (from && to && isBox(from) && isBox(to)) return curve(from, to);
+}
+
+const LABEL_PAD_X = 20;
+const LABEL_PAD_Y = 10;
+const LABEL_MARGIN = 8;
+const T_CANDIDATES = [0.5, 0.36, 0.64, 0.28, 0.72, 0.42, 0.58, 0.2, 0.8];
+const NORMAL_OFFSETS = [0, 26, -26, 48, -48];
+
+function overlapArea(a: Rect, b: Rect, margin = 0): number {
+  const ox = Math.min(a.x + a.width + margin, b.x + b.width + margin) - Math.max(a.x - margin, b.x - margin);
+  const oy = Math.min(a.y + a.height + margin, b.y + b.height + margin) - Math.max(a.y - margin, b.y - margin);
+  return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+function pointInRect(p: Point, r: Rect, margin = 4): boolean {
+  return p.x >= r.x - margin && p.x <= r.x + r.width + margin && p.y >= r.y - margin && p.y <= r.y + r.height + margin;
+}
+
+function estimateLabelSize(label: string): Size {
+  const measured = measureText(label, LABEL_FONT_PX, 260);
+  return {
+    width: Math.max(36, measured.width + LABEL_PAD_X),
+    height: Math.max(26, measured.height + LABEL_PAD_Y),
+  };
+}
+
+function sampleRoute(route: EdgeRoute, steps = 16): Point[] {
+  const points: Point[] = [];
+  for (let i = 1; i < steps; i++) {
+    points.push(bezierPoint(route.start, route.c1, route.c2, route.end, i / steps));
+  }
+  return points;
+}
+
+/**
+ * Computes non-overlapping label positions for all labeled connectors.
+ * Labels prefer t = 0.5 on their curve, and slide along the curve (or offset
+ * perpendicularly) when another label, box, or crossing wire occupies that spot.
+ */
+export function resolveEdgeLabelPositions(elements: BoardElements): Record<string, Point> {
+  const all = Object.values(elements);
+  const obstacles: Rect[] = all
+    .filter((e): e is BoxElement => isBox(e) && e.type !== 'section')
+    .map(e => ({ x: e.x, y: e.y, width: e.width, height: e.height }));
+
+  const edges = all
+    .filter((e): e is ConnectorElement => e.type === 'connector')
+    .sort((a, b) => a.zIndex - b.zIndex || a.id.localeCompare(b.id));
+
+  const routes = new Map<string, EdgeRoute>();
+  const samples = new Map<string, Point[]>();
+  for (const edge of edges) {
+    const route = connection(elements, edge);
+    if (!route) continue;
+    routes.set(edge.id, route);
+    samples.set(edge.id, sampleRoute(route));
+  }
+
+  const placed: Rect[] = [];
+  const positions: Record<string, Point> = {};
+
+  for (const edge of edges) {
+    if (!edge.label) continue;
+    const route = routes.get(edge.id);
+    if (!route) continue;
+    const size = estimateLabelSize(edge.label);
+
+    let bestPoint = route.mid;
+    let bestScore = Infinity;
+
+    for (const offset of NORMAL_OFFSETS) {
+      for (const t of T_CANDIDATES) {
+        const base = bezierPoint(route.start, route.c1, route.c2, route.end, t);
+        let candidate = base;
+        if (offset !== 0) {
+          const tan = bezierTangent(route.start, route.c1, route.c2, route.end, t);
+          const len = Math.hypot(tan.x, tan.y) || 1;
+          candidate = { x: base.x + (-tan.y / len) * offset, y: base.y + (tan.x / len) * offset };
+        }
+        const rect: Rect = {
+          x: candidate.x - size.width / 2,
+          y: candidate.y - size.height / 2,
+          width: size.width,
+          height: size.height,
+        };
+
+        let score = Math.abs(t - 0.5) * 20 + Math.abs(offset) * 1.5;
+
+        for (const other of placed) {
+          const area = overlapArea(rect, other, LABEL_MARGIN);
+          if (area > 0) score += 100_000 + area * 10;
+        }
+        for (const box of obstacles) {
+          const area = overlapArea(rect, box, 4);
+          if (area > 0) score += 10_000 + area;
+        }
+        for (const [otherId, pts] of samples) {
+          if (otherId === edge.id) continue;
+          for (const p of pts) {
+            if (pointInRect(p, rect, 4)) score += 2_000;
+          }
+        }
+
+        if (score < bestScore) {
+          bestScore = score;
+          bestPoint = candidate;
+        }
+        if (score === 0) break;
+      }
+      if (bestScore === 0) break;
+    }
+
+    positions[edge.id] = bestPoint;
+    placed.push({
+      x: bestPoint.x - size.width / 2,
+      y: bestPoint.y - size.height / 2,
+      width: size.width,
+      height: size.height,
+    });
+  }
+
+  return positions;
 }
 
 export function sectionAt(elements: BoardElements, point: Point, exclude = new Set<string>()) {
