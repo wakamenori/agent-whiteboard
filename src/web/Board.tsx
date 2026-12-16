@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, onSettled, Show } from 'solid-js';
 import { navigate } from './api';
 import { BoardForm } from './BoardForm';
 import { Canvas } from './canvas/Canvas';
@@ -16,15 +16,17 @@ export function Board(props: { id: string }) {
   const [copied, setCopied] = createSignal(false);
   let timer: number;
   let initial = true;
-  createEffect(() => {
-    const doc = session.board();
-    if (!doc) return;
-    document.title = (doc.project ? '[' + doc.project + '] ' : '') + doc.title + ' - agent-whiteboard';
-    if (initial) {
-      viewport.fit(doc.elements);
-      initial = false;
-    }
-  });
+  createEffect(
+    () => session.board(),
+    doc => {
+      if (!doc) return;
+      document.title = (doc.project ? '[' + doc.project + '] ' : '') + doc.title + ' - agent-whiteboard';
+      if (initial) {
+        viewport.fit(doc.elements);
+        initial = false;
+      }
+    },
+  );
   async function copy() {
     try {
       await navigator.clipboard.writeText(props.id);
@@ -35,7 +37,7 @@ export function Board(props: { id: string }) {
       window.prompt('Copy Board ID', props.id);
     }
   }
-  onCleanup(() => window.clearTimeout(timer));
+  onSettled(() => () => window.clearTimeout(timer));
 
   return <main class="board">
     <Show when={session.board()} fallback={<div class="empty">
@@ -55,15 +57,15 @@ export function Board(props: { id: string }) {
             <strong>{doc().title}</strong>
             <Icon name="down" size={14} />
           </button>
-          <span class="status" classList={{ live: session.online() }} role="status"
+          <span class={['status', { live: session.online() }]} role="status"
             title={session.online() ? 'Live' : 'Reconnecting'} aria-label={session.online() ? 'Live' : 'Reconnecting'} />
           <span class="divider" />
           <button aria-label="Undo" title="Undo (⌘/Ctrl Z)" disabled={!session.canUndo()} onClick={() => session.travel()}><Icon name="undo" /></button>
           <button aria-label="Redo" title="Redo (⌘/Ctrl Shift Z)" disabled={!session.canRedo()} onClick={() => session.travel(true)}><Icon name="redo" /></button>
         </div>
         <div class="panel view-switch" role="group" aria-label="Board view">
-          <button aria-pressed={!table()} onClick={() => setTable(false)}>Canvas</button>
-          <button aria-pressed={table()} onClick={() => setTable(true)}>Table</button>
+          <button aria-pressed={!table() ? 'true' : 'false'} onClick={() => setTable(false)}>Canvas</button>
+          <button aria-pressed={table() ? 'true' : 'false'} onClick={() => setTable(true)}>Table</button>
         </div>
         <div class="panel controls">
           <Show when={!table()}>

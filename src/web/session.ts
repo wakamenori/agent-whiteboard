@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from 'solid-js';
+import { createSignal, flush as flushSignals, onSettled } from 'solid-js';
 import { nanoid } from 'nanoid';
 import {
   applyOperations, getBoardLabels, getBoardProperties, getElement, inCreationOrder, isCard,
@@ -119,6 +119,7 @@ export function createSession(id: string) {
 
   function select(ids: string[]) {
     setSelection(ids);
+    flushSignals();
     selectionDirty = !send({ type: 'selection', boardId: id, selectedIds: ids });
   }
 
@@ -126,6 +127,7 @@ export function createSession(id: string) {
     setBoard(doc);
     const kept = selection().filter(key => getElement(doc.elements, key));
     if (kept.length !== selection().length) select(kept);
+    else flushSignals();
   }
 
   function accept(doc: BoardDocument) {
@@ -174,20 +176,20 @@ export function createSession(id: string) {
     };
   }
 
-  onMount(() => {
+  onSettled(() => {
     void refresh();
     connect();
     window.addEventListener('focus', focus);
-    onCleanup(() => {
+    return () => {
       closed = true;
       window.clearTimeout(timer);
       socket?.close();
       window.removeEventListener('focus', focus);
-    });
+    };
   });
 
   // Serialize writes, keeping optimistic edits visible through socket echoes and HTTP responses.
-  async function flush() {
+  async function drainPending() {
     while (pending.length) {
       const change = pending[0]!;
       try {
@@ -231,7 +233,7 @@ export function createSession(id: string) {
       }
       pending.push(change);
       display(after);
-      if (pending.length === 1) void flush();
+      if (pending.length === 1) void drainPending();
       return true;
     } catch (err) {
       setError(errorMessage(err));

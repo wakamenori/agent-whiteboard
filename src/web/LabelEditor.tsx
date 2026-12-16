@@ -7,8 +7,8 @@ import type { Session } from './session';
 
 export type Labels = ReadonlyMap<string, LabelDefinition>;
 
-export function createLabels(session: Session) {
-  return createMemo(() => new Map(getBoardLabels(session.board()!).map(label => [label.id, label])));
+export function createLabels(getSession: () => Session) {
+  return createMemo(() => new Map(getBoardLabels(getSession().board()!).map(label => [label.id, label])));
 }
 
 export function LabelPill(props: {
@@ -19,7 +19,7 @@ export function LabelPill(props: {
   onRemove?: () => void;
 }) {
   const color = () => palette[props.label.color];
-  const pill = () => <span class="label-pill" classList={{ bold: !!color().bold }} title={props.label.name}
+  const pill = () => <span class={['label-pill', { bold: !!color().bold }]} title={props.label.name}
     style={{ '--label-fill': color().fill, '--label-ink': color().ink, '--label-text': color().text }}>
     <span class="label-dot" />
     <span class="label-name">{props.label.name}</span>
@@ -30,7 +30,7 @@ export function LabelPill(props: {
     </Show>
   </span>;
   return props.onToggle
-    ? <button type="button" class="label-toggle" aria-pressed={props.active} onClick={props.onToggle}>{pill()}</button>
+    ? <button type="button" class="label-toggle" aria-pressed={props.active ? 'true' : 'false'} onClick={props.onToggle}>{pill()}</button>
     : pill();
 }
 
@@ -49,7 +49,7 @@ export function CardLabelPicker(props: { session: Session; card: CardElement; la
 function LabelColors(props: { name: string; color: ColorToken; choose: (color: ColorToken) => void }) {
   return <div class="label-colors" role="group" aria-label={props.name + ' color'}>
     <For each={COLOR_TOKENS}>{token =>
-      <button type="button" class="swatch" title={token} aria-label={token} aria-pressed={props.color === token}
+      <button type="button" class="swatch" title={token} aria-label={token} aria-pressed={props.color === token ? 'true' : 'false'}
         style={{ '--color': palette[token].fill }} onClick={() => props.choose(token)} />
     }</For>
   </div>;

@@ -416,7 +416,7 @@ describe('static files', () => {
     const { url } = await startTestServer(path.join(await makeTempDir(), 'none'));
     const response = await fetch(`${url}/b/board_x`);
     expect(response.status).toBe(404);
-    expect(await response.text()).toContain('npm run build:web');
+    expect(await response.text()).toContain('pnpm build');
   });
 });
 

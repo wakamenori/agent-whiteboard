@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import { isBox, type BoardDocument, type BoardSummary } from '../../shared';
 import { api } from '../api';
 import { bounds, connection, palette } from './geometry';
@@ -6,7 +6,7 @@ import { bounds, connection, palette } from './geometry';
 export function Thumbnail(props: { board: BoardSummary }) {
   let svg!: SVGSVGElement;
   const [board, setBoard] = createSignal<BoardDocument>();
-  onMount(() => {
+  onSettled(() => {
     if (!props.board.elementCount) return;
     const observer = new IntersectionObserver(([entry]) => {
       if (!entry?.isIntersecting) return;
@@ -15,7 +15,7 @@ export function Thumbnail(props: { board: BoardSummary }) {
         .then(result => setBoard(result.board)).catch(() => {});
     });
     observer.observe(svg);
-    onCleanup(() => observer.disconnect());
+    return () => observer.disconnect();
   });
   const items = createMemo(() => Object.values(board()?.elements ?? {}).sort((a, b) => a.zIndex - b.zIndex));
   const view = () => {

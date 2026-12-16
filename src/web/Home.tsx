@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import type { BoardDocument, BoardSummary } from '../shared';
 import { api, errorMessage, navigate } from './api';
 import { BoardForm } from './BoardForm';
@@ -25,8 +25,10 @@ export function Home() {
     try {
       const result = await api<{ boards: BoardSummary[] }>('/api/boards');
       if (request !== current) return;
-      setBoards(result.boards.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)));
-      if (!projects().includes(project())) setProject('');
+      const sorted = [...result.boards].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      const knownProjects = new Set(sorted.map(board => board.project ?? '').filter(Boolean));
+      setBoards(sorted);
+      if (project() && !knownProjects.has(project())) setProject('');
       setError('');
     } catch (err) {
       setError(errorMessage(err));
@@ -34,10 +36,10 @@ export function Home() {
       setLoading(false);
     }
   }
-  onMount(() => {
+  onSettled(() => {
     void refresh();
     window.addEventListener('focus', refresh);
-    onCleanup(() => window.removeEventListener('focus', refresh));
+    return () => window.removeEventListener('focus', refresh);
   });
 
   async function remove(board: BoardSummary) {
@@ -68,7 +70,7 @@ export function Home() {
       </div>
       <nav class="projects" aria-label="Filter by project">
         <For each={['', ...projects()]}>{name =>
-          <button aria-pressed={project() === name} onClick={() => setProject(name)}>{name || 'All'}</button>
+          <button aria-pressed={project() === name ? 'true' : 'false'} onClick={() => setProject(name)}>{name || 'All'}</button>
         }</For>
       </nav>
       <Show when={error()}><div role="alert">{error()} <button onClick={refresh}>Retry</button></div></Show>
