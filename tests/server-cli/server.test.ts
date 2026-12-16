@@ -745,4 +745,91 @@ describe('dataDir lifetime lock and revision compatibility', () => {
       }
     },
   );
+
+  it(
+    'prevents double ownership even when a contender holding boards.lock.evict is SIGSTOPped for > 5s mid-eviction',
+    { timeout: 30_000 },
+    async () => {
+      const dataDir = await makeTempDir();
+      await writeFile(
+        path.join(dataDir, 'boards.lock'),
+        JSON.stringify({ pid: 999_999_999, token: 'crashed_before', lockPort: 1, acquiredAt: 1 }),
+      );
+
+      // Spawn a child contender that starts its worker beacon, claims boards.lock.evict,
+      // announces readiness right before evicting stale boards.lock, and waits to be SIGSTOPped.
+      const childScript = `
+        import { mkdir, open, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
+        import { createServer } from 'node:net';
+        import path from 'node:path';
+        import { setTimeout as sleep } from 'node:timers/promises';
+
+        const dataDir = process.argv[1];
+        const token = 'paused_contender';
+        const beacon = createServer((sock) => {
+          sock.on('error', () => sock.destroy());
+          sock.end('wb-lock:' + token + '\\n');
+        });
+        await new Promise((resolve) => beacon.listen(0, '127.0.0.1', resolve));
+        const addr = beacon.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+        const payload = { pid: process.pid, token, lockPort: port, acquiredAt: Date.now() };
+        const staging = path.join(dataDir, '.boards.lock.evict.' + token + '.stg');
+        const evictDir = path.join(dataDir, 'boards.lock.evict');
+        await mkdir(staging, { recursive: true });
+        await writeFile(path.join(staging, token + '.owner'), JSON.stringify(payload));
+        await rename(staging, evictDir);
+
+        process.stdout.write('IN_EVICT\\n');
+        // Wait until parent SIGSTOPs and then SIGCONTs us (> 5.1s later)
+        await sleep(300);
+
+        await unlink(path.join(dataDir, 'boards.lock')).catch(() => undefined);
+        const h = await open(path.join(dataDir, 'boards.lock'), 'wx');
+        await h.writeFile(JSON.stringify(payload));
+        await h.close();
+        await unlink(path.join(evictDir, token + '.owner')).catch(() => undefined);
+        await rmdir(evictDir).catch(() => undefined);
+        process.stdout.write('CLAIMED\\n');
+        await sleep(30_000);
+      `;
+
+      const child = spawn(process.execPath, ['--input-type=module', '-e', childScript, dataDir], {
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      let childAlive = true;
+      onTestFinished(() => {
+        if (childAlive) {
+          try {
+            child.kill('SIGCONT');
+            child.kill('SIGKILL');
+          } catch {
+            // exited
+          }
+        }
+      });
+
+      await new Promise<void>((resolve, reject) => {
+        child.once('exit', (code) => reject(new Error(`child exited prematurely (${code})`)));
+        child.stdout.on('data', (chunk: Buffer) => {
+          if (chunk.toString().includes('IN_EVICT')) resolve();
+        });
+      });
+
+      // Suspend child mid-eviction for 5.2s (> EVICT_DIR_STALE_MS = 5_000ms)
+      process.kill(child.pid!, 'SIGSTOP');
+
+      const secondContender = acquireDataDirLock(dataDir);
+      await sleep(5_200);
+
+      // Resume first contender; it must remain sole owner while secondContender rejects
+      process.kill(child.pid!, 'SIGCONT');
+
+      await expect(secondContender).rejects.toThrow(/already locked by running server/);
+      child.kill('SIGKILL');
+      await new Promise((resolve) => child.once('exit', resolve));
+      childAlive = false;
+    },
+  );
 });

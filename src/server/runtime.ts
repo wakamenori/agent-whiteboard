@@ -89,6 +89,7 @@ async function startLockBeacon(
 ): Promise<{ close: () => Promise<void>; port: number }> {
   const worker = new Worker(BEACON_WORKER_SCRIPT, {
     eval: true,
+    execArgv: [],
     workerData: { token },
   });
   const port = await new Promise<number>((resolve, reject) => {
@@ -175,22 +176,41 @@ async function writeExclusiveLockFile(
   }
 }
 
+async function inspectLockPayload(parsed: Partial<DataDirLockPayload>): Promise<'alive' | 'stale'> {
+  if (typeof parsed.pid !== 'number') return 'stale';
+  if (typeof parsed.lockPort === 'number' && typeof parsed.token === 'string') {
+    const outcome = await probeLockBeacon(parsed.lockPort, parsed.token);
+    if (outcome === 'matched') return 'alive';
+    if (outcome === 'timeout' && isProcessAlive(parsed.pid)) {
+      if (await isProcessStopped(parsed.pid)) {
+        return 'alive';
+      }
+      // Handle SIGCONT arriving right after the first probe timed out.
+      if ((await probeLockBeacon(parsed.lockPort, parsed.token)) === 'matched') {
+        return 'alive';
+      }
+    }
+    return 'stale';
+  }
+  return isProcessAlive(parsed.pid) ? 'alive' : 'stale';
+}
+
 /**
  * Acquires the `boards.lock.evict` directory mutex by populating a private staging
- * directory with its `.owner` marker FIRST and atomically `rename`-ing it into place.
- * Because the directory is already non-empty at the instant it becomes visible at
- * `evictDir`, a concurrent cleaner's non-recursive `rmdir(evictDir)` fails with
- * `ENOTEMPTY` and can never delete an active mutex.
+ * directory with its beacon-backed `.owner` marker FIRST and atomically `rename`-ing
+ * it into place. Because the directory is already non-empty at the instant it becomes
+ * visible at `evictDir`, a concurrent cleaner's non-recursive `rmdir(evictDir)` fails
+ * with `ENOTEMPTY` and can never delete an active mutex.
  */
 async function tryAcquireEvictMutex(
   dataDir: string,
   evictDir: string,
-  token: string,
+  payload: DataDirLockPayload,
 ): Promise<(() => Promise<void>) | null> {
-  const stagingDir = path.join(dataDir, `.${DATA_DIR_EVICT_DIR}.${token}.${nanoid(6)}`);
-  const markerName = `${token}.owner`;
+  const stagingDir = path.join(dataDir, `.${DATA_DIR_EVICT_DIR}.${payload.token}.${nanoid(6)}`);
+  const markerName = `${payload.token}.owner`;
   await mkdir(stagingDir, { recursive: true });
-  await writeFile(path.join(stagingDir, markerName), String(process.pid));
+  await writeFile(path.join(stagingDir, markerName), JSON.stringify(payload));
 
   try {
     await rename(stagingDir, evictDir);
@@ -233,15 +253,32 @@ async function tryCleanStaleEvictDir(dataDir: string, evictDir: string): Promise
     const entries = await readdir(evictDir);
     for (const entry of entries) {
       const entryPath = path.join(evictDir, entry);
-      const [entryStat, rawPid] = await Promise.all([
+      const [entryStat, rawContent] = await Promise.all([
         stat(entryPath).catch(() => null),
         readFile(entryPath, 'utf8').catch(() => ''),
       ]);
       if (!entryStat) continue;
-      const ownerPid = Number(rawPid.trim());
-      const deadOwner = Number.isInteger(ownerPid) && ownerPid > 0 && !isProcessAlive(ownerPid);
-      if (!deadOwner && now - entryStat.mtimeMs <= EVICT_DIR_STALE_MS) {
-        return;
+
+      let parsedPayload: Partial<DataDirLockPayload> | null = null;
+      try {
+        const candidate: unknown = JSON.parse(rawContent);
+        if (candidate && typeof candidate === 'object') {
+          parsedPayload = candidate as Partial<DataDirLockPayload>;
+        }
+      } catch {
+        parsedPayload = null;
+      }
+
+      if (parsedPayload && typeof parsedPayload.pid === 'number') {
+        if ((await inspectLockPayload(parsedPayload)) === 'alive') {
+          return;
+        }
+      } else {
+        const ownerPid = Number(rawContent.trim());
+        const deadOwner = Number.isInteger(ownerPid) && ownerPid > 0 && !isProcessAlive(ownerPid);
+        if (!deadOwner && now - entryStat.mtimeMs <= EVICT_DIR_STALE_MS) {
+          return;
+        }
       }
       await unlink(entryPath).catch(() => undefined);
     }
@@ -256,93 +293,117 @@ async function tryCleanStaleEvictDir(dataDir: string, evictDir: string): Promise
 
 /**
  * Holds an exclusive lifetime lock on `dataDir` while a server instance is open.
- * Every creation and stale eviction of `boards.lock` runs inside the atomic `evictDir`
- * mutex, and release removes `boards.lock` BEFORE closing the worker beacon so restart
- * handoffs are strictly linearizable.
+ * Every creation and stale eviction of `boards.lock` runs inside the beacon-backed
+ * `evictDir` mutex, and release removes `boards.lock` BEFORE closing the worker beacon
+ * so restart handoffs and arbitrarily paused (`SIGSTOP`) contenders are linearizable.
  */
 export async function acquireDataDirLock(dataDir: string): Promise<() => Promise<void>> {
   await mkdir(dataDir, { recursive: true });
   const lockFile = dataDirLockPath(dataDir);
   const evictDir = dataDirEvictPath(dataDir);
   const token = nanoid(12);
+  const beacon = await startLockBeacon(token);
+  let ownershipTransferred = false;
 
-  const claimLock = async (): Promise<() => Promise<void>> => {
-    const beacon = await startLockBeacon(token);
-    const payload: DataDirLockPayload = {
-      pid: process.pid,
-      token,
-      lockPort: beacon.port,
-      acquiredAt: Date.now(),
-    };
+  const removeOwnLockIfPresent = async (): Promise<void> => {
     try {
-      await writeExclusiveLockFile(lockFile, payload);
-    } catch (error) {
-      await beacon.close();
-      throw error;
-    }
-    let released = false;
-    return async () => {
-      if (released) return;
-      released = true;
-      try {
-        // Remove `boards.lock` while `beacon` is still alive so no concurrent starter can
-        // classify our lock as stale and `rm` a successor's lock during shutdown handoff.
-        const raw = await readFile(lockFile, 'utf8');
-        const parsed = JSON.parse(raw) as { token?: unknown };
-        if (parsed.token === token) {
-          await rm(lockFile, { force: true });
-        }
-      } catch {
-        // Lock was already removed.
-      } finally {
-        await beacon.close();
+      const raw = await readFile(lockFile, 'utf8');
+      const parsed = JSON.parse(raw) as { token?: unknown };
+      if (parsed.token === token) {
+        await rm(lockFile, { force: true });
       }
-    };
+    } catch {
+      // Lock was already removed.
+    }
   };
 
-  for (let attempt = 0; attempt < 160; attempt++) {
-    const releaseMutex = await tryAcquireEvictMutex(dataDir, evictDir, token);
-    if (!releaseMutex) {
-      await tryCleanStaleEvictDir(dataDir, evictDir);
-      await sleep(LOCK_POLL_MS);
-      continue;
-    }
-
-    const stillHoldsMutex = () =>
-      stat(path.join(evictDir, `${token}.owner`))
-        .then(() => true)
-        .catch(() => false);
-
-    try {
-      const exists = await stat(lockFile)
-        .then(() => true)
-        .catch((error: unknown) => {
-          if (isErrorCode(error, 'ENOENT')) return false;
-          throw error;
-        });
-
-      if (!exists) {
-        if (await stillHoldsMutex()) return await claimLock();
+  try {
+    const deadline = Date.now() + STALE_LOCK_MS;
+    for (let attempt = 0; attempt < 600 && Date.now() < deadline; attempt++) {
+      const mutexPayload: DataDirLockPayload = {
+        pid: process.pid,
+        token,
+        lockPort: beacon.port,
+        acquiredAt: Date.now(),
+      };
+      const releaseMutex = await tryAcquireEvictMutex(dataDir, evictDir, mutexPayload);
+      if (!releaseMutex) {
+        await tryCleanStaleEvictDir(dataDir, evictDir);
+        await sleep(LOCK_POLL_MS);
         continue;
       }
 
-      const owner = await inspectDataDirLock(lockFile);
-      if (owner.state === 'alive') {
-        throw new Error(
-          `data directory "${dataDir}" is already locked by running server (pid ${owner.pid})`,
-        );
-      }
-      if (owner.state === 'stale' && (await stillHoldsMutex())) {
-        await rm(lockFile, { force: true });
-        return await claimLock();
-      }
-    } finally {
-      await releaseMutex();
-    }
+      const stillHoldsMutex = () =>
+        stat(path.join(evictDir, `${token}.owner`))
+          .then(() => true)
+          .catch(() => false);
 
-    await sleep(LOCK_POLL_MS);
+      const tryClaimLock = async (): Promise<(() => Promise<void>) | null> => {
+        const payload: DataDirLockPayload = {
+          pid: process.pid,
+          token,
+          lockPort: beacon.port,
+          acquiredAt: Date.now(),
+        };
+        await writeExclusiveLockFile(lockFile, payload);
+        if (!(await stillHoldsMutex())) {
+          await removeOwnLockIfPresent();
+          return null;
+        }
+        ownershipTransferred = true;
+        let released = false;
+        return async () => {
+          if (released) return;
+          released = true;
+          try {
+            // Remove `boards.lock` while `beacon` is still alive so no concurrent starter can
+            // classify our lock as stale and `rm` a successor's lock during shutdown handoff.
+            await removeOwnLockIfPresent();
+          } finally {
+            await beacon.close();
+          }
+        };
+      };
+
+      try {
+        const exists = await stat(lockFile)
+          .then(() => true)
+          .catch((error: unknown) => {
+            if (isErrorCode(error, 'ENOENT')) return false;
+            throw error;
+          });
+
+        if (!exists) {
+          if (await stillHoldsMutex()) {
+            const release = await tryClaimLock();
+            if (release) return release;
+          }
+          continue;
+        }
+
+        const owner = await inspectDataDirLock(lockFile);
+        if (owner.state === 'alive') {
+          throw new Error(
+            `data directory "${dataDir}" is already locked by running server (pid ${owner.pid})`,
+          );
+        }
+        if (owner.state === 'stale' && (await stillHoldsMutex())) {
+          await rm(lockFile, { force: true });
+          const release = await tryClaimLock();
+          if (release) return release;
+        }
+      } finally {
+        await releaseMutex();
+      }
+
+      await sleep(LOCK_POLL_MS);
+    }
+    throw new Error(`could not acquire data directory lock at ${lockFile}`);
+  } finally {
+    if (!ownershipTransferred) {
+      await beacon.close();
+    }
   }
-  throw new Error(`could not acquire data directory lock at ${lockFile}`);
 }
 
 async function inspectDataDirLock(
@@ -366,21 +427,8 @@ async function inspectDataDirLock(
   }
 
   if (parsed && typeof parsed.pid === 'number') {
-    if (typeof parsed.lockPort === 'number' && typeof parsed.token === 'string') {
-      const outcome = await probeLockBeacon(parsed.lockPort, parsed.token);
-      if (outcome === 'matched') return { state: 'alive', pid: parsed.pid };
-      if (outcome === 'timeout' && isProcessAlive(parsed.pid)) {
-        if (await isProcessStopped(parsed.pid)) {
-          return { state: 'alive', pid: parsed.pid };
-        }
-        // Handle SIGCONT arriving right after the first probe timed out.
-        if ((await probeLockBeacon(parsed.lockPort, parsed.token)) === 'matched') {
-          return { state: 'alive', pid: parsed.pid };
-        }
-      }
-      return { state: 'stale' };
-    }
-    return isProcessAlive(parsed.pid) ? { state: 'alive', pid: parsed.pid } : { state: 'stale' };
+    const state = await inspectLockPayload(parsed);
+    return state === 'alive' ? { state: 'alive', pid: parsed.pid } : { state: 'stale' };
   }
 
   return Date.now() - mtimeMs > DATA_DIR_LOCK_WRITE_GRACE_MS

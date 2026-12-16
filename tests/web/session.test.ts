@@ -900,4 +900,83 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     ]);
     expect(serverBoard.project).toBeUndefined();
   });
+
+  it('preserves a concurrent project update when undoing an entire chain while earlier title writes are pending', async () => {
+    for (const timing of ['before-undo', 'after-undo-queued'] as const) {
+      let serverBoard = createBoardDocument({ title: 'Initial' });
+      const patches: UpdateBoardMetaInput[] = [];
+      let pausedFirstTitlePatch = false;
+      let unblockTitlePatch: (() => void) | undefined;
+
+      const { sockets } = installBrowserEnv(async (_url, init) => {
+        if (init?.method === 'PATCH') {
+          const rawBody = typeof init.body === 'string' ? init.body : '{}';
+          const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+          if (patch.title === 'T1' && !pausedFirstTitlePatch) {
+            pausedFirstTitlePatch = true;
+            await new Promise<void>((resolve) => {
+              unblockTitlePatch = resolve;
+            });
+          }
+          patches.push(patch);
+          serverBoard = applyBoardMetaPatch(serverBoard, patch);
+          return new Response(JSON.stringify({ board: serverBoard }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), {
+          status: 200,
+        });
+      });
+
+      let dispose!: () => void;
+      const session = createRoot((d) => {
+        dispose = d;
+        return createSession(serverBoard.id);
+      });
+      onTestFinished(() => dispose());
+      flush();
+
+      for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+
+      // 1. User assigns project 'a' and lets that first PATCH settle on server
+      session.rename('Initial', 'a');
+      for (let i = 0; i < 50 && serverBoard.project !== 'a'; i++) await sleep(10);
+      await sleep(10);
+
+      // 2. User queues title edits T1 (held in flight) and T2
+      session.rename('T1', 'a');
+      for (let i = 0; i < 50 && !unblockTitlePatch; i++) await sleep(5);
+      session.rename('T2', 'a');
+
+      const applyConcurrentAgentProjectB = () => {
+        serverBoard = applyBoardMetaPatch(serverBoard, { project: 'b' });
+        sockets[0]?.onmessage?.({
+          data: JSON.stringify({ type: 'board:updated', board: serverBoard }),
+        });
+        flush();
+      };
+
+      if (timing === 'before-undo') {
+        applyConcurrentAgentProjectB();
+      }
+
+      // 3. Undo T2 -> T1 -> project 'a' while T1 is still pending
+      session.travel(false);
+      session.travel(false);
+      session.travel(false);
+
+      if (timing === 'after-undo-queued') {
+        applyConcurrentAgentProjectB();
+      }
+
+      unblockTitlePatch?.();
+      for (let i = 0; i < 80 && session.board()?.title !== 'Initial'; i++) await sleep(10);
+      await sleep(20);
+
+      expect(serverBoard.title).toBe('Initial');
+      expect(serverBoard.project).toBe('b');
+      expect(session.board()?.project).toBe('b');
+      expect(patches).not.toContainEqual({ project: null });
+      dispose();
+    }
+  });
 });

@@ -18,7 +18,34 @@ import { api, errorMessage, navigate } from '../ui/api';
 import { deepEqual, metadataDiff, restore } from './undo';
 
 type Change = BoardOperation[] | UpdateBoardMetaInput;
+type HistoryTravel = {
+  kind: 'travel';
+  origin: BoardDocument;
+  destination: BoardDocument;
+  metadata: boolean;
+};
+type PendingItem = Change | HistoryTravel;
 type Entry = { before: BoardDocument; after: BoardDocument; metadata: boolean };
+
+function isEmptyChange(change: Change): boolean {
+  return Array.isArray(change) ? change.length === 0 : Object.keys(change).length === 0;
+}
+
+function applyChangeToDoc(doc: BoardDocument, change: Change): BoardDocument {
+  if (isEmptyChange(change)) return doc;
+  return Array.isArray(change)
+    ? applyOperations(doc, change).board
+    : applyBoardMetaPatch(doc, change);
+}
+
+function resolvePendingChange(item: PendingItem, base: BoardDocument): Change {
+  if (!Array.isArray(item) && 'kind' in item) {
+    return item.metadata
+      ? metadataDiff(item.origin, item.destination, base)
+      : restore(item.origin, item.destination, base);
+  }
+  return item;
+}
 
 export function createSession(id: string) {
   const url = '/api/boards/' + id;
@@ -28,7 +55,7 @@ export function createSession(id: string) {
   const [error, setError] = createSignal('');
   const [past, setPast] = createSignal<Entry[]>([]);
   const [future, setFuture] = createSignal<Entry[]>([]);
-  const pending: Change[] = [];
+  const pending: PendingItem[] = [];
   let server: BoardDocument | undefined;
   let socket: WebSocket | undefined;
   let closed = false;
@@ -147,10 +174,28 @@ export function createSession(id: string) {
     };
   });
 
+  function projectPending(base: BoardDocument): BoardDocument {
+    let acc = base;
+    for (const item of pending) {
+      try {
+        acc = applyChangeToDoc(acc, resolvePendingChange(item, acc));
+      } catch {
+        // Keep `acc` intact if a concurrent server update invalidated a queued optimistic op;
+        // `drainPending` will surface the rejection and resync cleanly.
+      }
+    }
+    return acc;
+  }
+
   // Serialize writes, keeping optimistic edits visible through socket echoes and HTTP responses.
   async function drainPending() {
     while (pending.length) {
-      const change = pending[0]!;
+      const item = pending[0]!;
+      const change = resolvePendingChange(item, server ?? board()!);
+      if (isEmptyChange(change)) {
+        pending.shift();
+        continue;
+      }
       const epoch = wsEpoch;
       writeCount++;
       try {
@@ -192,9 +237,7 @@ export function createSession(id: string) {
           return op;
         });
       }
-      const after = Array.isArray(change)
-        ? applyOperations(before, change).board
-        : applyBoardMetaPatch(before, change);
+      const after = applyChangeToDoc(before, change);
       if (record) {
         setPast((entries) => [
           ...entries.slice(-99),
@@ -216,19 +259,30 @@ export function createSession(id: string) {
     const stack = redo ? future() : past();
     const entry = stack.at(-1);
     if (!entry) return;
-    // When no local write is in flight, `board()` equals `server`. When a write is in flight,
-    // use `board()` so queued optimistic states compose sequentially.
-    const current = !pending.length && server ? server : board()!;
+    const current = server ? projectPending(server) : board()!;
     const destination = redo ? entry.after : entry.before;
     const origin = redo ? entry.before : entry.after;
-    const change = entry.metadata
-      ? metadataDiff(origin, destination, current)
-      : restore(origin, destination, current);
-    const isNoOp = Array.isArray(change) ? change.length === 0 : Object.keys(change).length === 0;
-    if (isNoOp || commit(change, false)) {
+    const item: HistoryTravel = {
+      kind: 'travel',
+      origin,
+      destination,
+      metadata: entry.metadata,
+    };
+    try {
+      const change = resolvePendingChange(item, current);
+      const after = applyChangeToDoc(current, change);
+      // Enqueue whenever earlier writes are still in flight so `drainPending` revalidates
+      // the 3-way diff against the authoritative `server` after preceding writes complete.
+      if (pending.length > 0 || !isEmptyChange(change)) {
+        pending.push(item);
+        if (pending.length === 1) void drainPending();
+      }
+      display(after);
       (redo ? setFuture : setPast)(stack.slice(0, -1));
       (redo ? setPast : setFuture)((entries) => [...entries, entry]);
       flushSignals();
+    } catch (err) {
+      setError(errorMessage(err));
     }
   }
 
