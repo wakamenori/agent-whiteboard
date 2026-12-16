@@ -1,18 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardElements } from '../../src/shared';
+import type { BoardElements, ConnectorElement } from '../../src/shared';
 import { resize } from '../../src/web/canvas/actions';
 import { connection, resolveEdgeLabelPositions, snapTarget } from '../../src/web/canvas/geometry';
 
 describe('resolveEdgeLabelPositions', () => {
   it('keeps an unobstructed connector label at the curve midpoint', () => {
+    const c1: ConnectorElement = { id: 'c1', type: 'connector', fromId: 'a', toId: 'b', label: '通常ラベル', startHead: 'none', endHead: 'arrow', color: 'gray', sectionId: null, zIndex: 3 };
     const elements: BoardElements = {
       a: { id: 'a', type: 'shape', shape: 'rounded', x: 0, y: 0, width: 140, height: 60, text: 'A', color: 'white', sectionId: null, zIndex: 1 },
       b: { id: 'b', type: 'shape', shape: 'rounded', x: 360, y: 0, width: 140, height: 60, text: 'B', color: 'white', sectionId: null, zIndex: 2 },
-      c1: { id: 'c1', type: 'connector', fromId: 'a', toId: 'b', label: '通常ラベル', startHead: 'none', endHead: 'arrow', color: 'gray', sectionId: null, zIndex: 3 },
+      c1,
     };
     const positions = resolveEdgeLabelPositions(elements);
-    const route = connection(elements, elements.c1 as any)!;
+    const route = connection(elements, c1)!;
     expect(positions.c1).toEqual(route.mid);
+    expect(positions).toMatchInlineSnapshot(`
+      {
+        "c1": {
+          "x": 250,
+          "y": 30,
+        },
+      }
+    `);
   });
 
   it('separates labels of two crossing connectors so they do not overlap', () => {
@@ -29,6 +38,18 @@ describe('resolveEdgeLabelPositions', () => {
     const p2 = positions.c2!;
     const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
     expect(dist).toBeGreaterThan(60);
+    expect(positions).toMatchInlineSnapshot(`
+      {
+        "c1": {
+          "x": 250.81856,
+          "y": 81.73696000000001,
+        },
+        "c2": {
+          "x": 250.81856,
+          "y": 242.26304,
+        },
+      }
+    `);
   });
 
   it('separates labels on two parallel connectors between the same nodes', () => {
@@ -42,6 +63,18 @@ describe('resolveEdgeLabelPositions', () => {
     const p1 = positions.c1!;
     const p2 = positions.c2!;
     expect(Math.hypot(p1.x - p2.x, p1.y - p2.y)).toBeGreaterThan(24);
+    expect(positions).toMatchInlineSnapshot(`
+      {
+        "c1": {
+          "x": 250,
+          "y": 56,
+        },
+        "c2": {
+          "x": 250,
+          "y": 4,
+        },
+      }
+    `);
   });
 });
 
