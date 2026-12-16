@@ -1,4 +1,5 @@
 import { createWhiteboardServer, DEFAULT_PORT } from './app';
+import { removeServerInfoIfOwned, writeServerInfo } from './runtime';
 import { resolveDataDir } from './store';
 
 export interface RunServerFlags {
@@ -6,27 +7,43 @@ export interface RunServerFlags {
   'data-dir'?: string;
 }
 
+export interface PortConfig {
+  port: number;
+  /** True when the user explicitly set `--port` or `WB_PORT`. */
+  explicit: boolean;
+}
+
 /** `--port`, then `WB_PORT`, then the default. */
-export function resolvePort(flag?: string): number {
-  const value = flag ?? (process.env.WB_PORT || String(DEFAULT_PORT));
+export function resolvePortConfig(flag?: string): PortConfig {
+  const explicitValue = flag ?? (process.env.WB_PORT || undefined);
+  const value = explicitValue ?? String(DEFAULT_PORT);
   const port = Number(value);
   if (!/^\d+$/.test(value) || port > 65535) throw new Error(`invalid port "${value}"`);
-  return port;
+  return { port, explicit: explicitValue !== undefined };
 }
 
 /** Runs the server in this process until SIGINT or SIGTERM. */
 export async function runServer(flags: RunServerFlags): Promise<void> {
   const dataDir = resolveDataDir(flags['data-dir']);
-  const { url, close } = await createWhiteboardServer({ port: resolvePort(flags.port), dataDir });
+  const { port: preferredPort, explicit } = resolvePortConfig(flags.port);
+  const { port, url, close } = await createWhiteboardServer({
+    port: preferredPort,
+    allowPortFallback: !explicit,
+    dataDir,
+  });
+  await writeServerInfo(dataDir, { url, port, pid: process.pid });
   // The pid is how a user finds and stops a server that the CLI started in the background.
   console.log(JSON.stringify({ url, dataDir, pid: process.pid }));
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
-      close().catch((error: unknown) => {
-        console.error(error);
-        process.exitCode = 1;
-      });
+      void removeServerInfoIfOwned(dataDir, process.pid)
+        .catch(() => undefined)
+        .then(() => close())
+        .catch((error: unknown) => {
+          console.error(error);
+          process.exitCode = 1;
+        });
     });
   }
 }

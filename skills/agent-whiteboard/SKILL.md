@@ -5,7 +5,7 @@ description: Create, read, and update FigJam-like local whiteboards via the `wb`
 
 # agent-whiteboard (`wb`)
 
-Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (`http://127.0.0.1:4173`). Boards persist under `~/.agent-whiteboard/boards/` and never touch the current repository.
+Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (default `http://127.0.0.1:43817`, automatically falling back to a free port if busy). Boards persist under `~/.agent-whiteboard/boards/` and never touch the current repository.
 
 ## Core workflow
 
@@ -36,7 +36,7 @@ wb apply <boardId> [--file <path> | --ops '<json>']   # reads stdin if omitted
 wb layout <boardId> --mode <flow|grid> [--direction <LR|TB>] [--section <id>] [--gap <n>]
 wb open <boardId>
 wb delete <boardId>
-wb serve [--port 4173] [--data-dir <dir>]
+wb serve [--port 43817] [--data-dir <dir>]
 ```
 
 `wb` auto-starts the local server if it is not running. All output is JSON on stdout (errors as JSON on stderr).
@@ -116,4 +116,4 @@ EOF
 ## Notes
 
 - If you put elements into multiple sections, run `layout` inside each section first, then run a top-level `layout` (`mode: "grid"` or `"flow"`) so sections do not overlap.
-- Always share the board URL (`http://127.0.0.1:4173/b/<boardId>`) with the user after creating or updating a board.
+- Always share the exact board `url` returned by `wb create` or `wb open` (e.g. `http://127.0.0.1:43817/b/<boardId>`) with the user after creating or updating a board. Do not hardcode the port because the server may fall back to another free port.

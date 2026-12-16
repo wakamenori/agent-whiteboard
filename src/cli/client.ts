@@ -3,7 +3,8 @@ import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { resolvePort } from '../server/run';
+import { resolvePortConfig } from '../server/run';
+import { isProcessAlive, readServerInfo, withStartLock } from '../server/runtime';
 import { resolveDataDir } from '../server/store';
 import { CliError } from './errors';
 
@@ -13,20 +14,49 @@ const START_TIMEOUT_MS = 5000;
 const POLL_INTERVAL_MS = 100;
 const HEALTH_TIMEOUT_MS = 2000;
 
+type ProbeStatus = 'whiteboard' | 'other' | 'down';
+
 export class ApiClient {
   private constructor(readonly baseUrl: string) {}
 
   /** Starts a local server first if none is running, unless `WB_SERVER_URL` or `autostart: false` forbids it. */
   static async connect({ autostart }: { autostart: boolean }): Promise<ApiClient> {
     const serverUrl = process.env.WB_SERVER_URL;
-    const baseUrl = (serverUrl || `http://127.0.0.1:${resolvePort()}`).replace(/\/+$/, '');
-    if (!(await isServerUp(baseUrl))) {
-      if (serverUrl || !autostart) {
-        throw new CliError(`no whiteboard server at ${baseUrl}; start one with "wb serve"`);
+    const portConfig = serverUrl ? null : resolvePortConfig();
+    const fixedUrl = serverUrl
+      ? serverUrl.replace(/\/+$/, '')
+      : portConfig?.explicit
+        ? `http://127.0.0.1:${portConfig.port}`
+        : null;
+
+    if (fixedUrl) {
+      if (!(await isFixedServerUp(fixedUrl))) {
+        if (serverUrl || !autostart) {
+          throw new CliError(`no whiteboard server at ${fixedUrl}; start one with "wb serve"`);
+        }
+        await startServer(
+          resolveDataDir(),
+          async () => ((await isFixedServerUp(fixedUrl)) ? fixedUrl : null),
+          ` at ${fixedUrl}`,
+        );
       }
-      await startServer(baseUrl);
+      return new ApiClient(fixedUrl);
     }
-    return new ApiClient(baseUrl);
+
+    const dataDir = resolveDataDir();
+    const discovered = await discoverRunningServer(dataDir);
+    if (discovered) return new ApiClient(discovered);
+
+    if (!autostart) {
+      throw new CliError(`no whiteboard server running for ${dataDir}; start one with "wb serve"`);
+    }
+
+    const startedUrl = await withStartLock(dataDir, START_TIMEOUT_MS, async () => {
+      const existing = await discoverRunningServer(dataDir);
+      if (existing) return existing;
+      return startServer(dataDir, () => discoverRunningServer(dataDir));
+    });
+    return new ApiClient(startedUrl);
   }
 
   boardUrl(boardId: string): string {
@@ -58,21 +88,40 @@ function describeRequest(method: string, pathname: string): string {
   return `${method} ${pathname}`;
 }
 
-/** Throws if something other than a whiteboard server answers, because starting one there cannot work. */
-async function isServerUp(baseUrl: string): Promise<boolean> {
+async function probeServer(baseUrl: string): Promise<ProbeStatus> {
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
   } catch {
-    return false;
+    return 'down';
   }
   const health = (await response.json().catch(() => null)) as { ok?: unknown; version?: unknown } | null;
-  if (health?.ok === true && typeof health.version === 'string') return true;
-  throw new CliError(`${baseUrl} is in use by something else; choose another port with WB_PORT`);
+  if (health?.ok === true && typeof health.version === 'string') return 'whiteboard';
+  return 'other';
 }
 
-async function startServer(baseUrl: string): Promise<void> {
-  const dataDir = resolveDataDir();
+/** Throws if something other than a whiteboard server answers, because starting one there cannot work. */
+async function isFixedServerUp(baseUrl: string): Promise<boolean> {
+  const status = await probeServer(baseUrl);
+  if (status === 'whiteboard') return true;
+  if (status === 'other') {
+    throw new CliError(`${baseUrl} is in use by something else; choose another port with WB_PORT`);
+  }
+  return false;
+}
+
+async function discoverRunningServer(dataDir: string): Promise<string | null> {
+  const info = await readServerInfo(dataDir);
+  if (!info || !isProcessAlive(info.pid)) return null;
+  const baseUrl = info.url.replace(/\/+$/, '');
+  return (await probeServer(baseUrl)) === 'whiteboard' ? baseUrl : null;
+}
+
+async function startServer(
+  dataDir: string,
+  checkReady: () => Promise<string | null>,
+  location = '',
+): Promise<string> {
   const logFile = path.join(dataDir, 'server.log');
   const builtServer = path.join(PACKAGE_ROOT, 'dist/server/index.js');
   const args = existsSync(builtServer)
@@ -98,8 +147,9 @@ async function startServer(baseUrl: string): Promise<void> {
   // Keeps polling even if the child exits: a server started by another `wb` at the same moment may own the port.
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline && !spawnError) {
-    if (await isServerUp(baseUrl)) return;
+    const url = await checkReady();
+    if (url) return url;
     await sleep(POLL_INTERVAL_MS);
   }
-  throw new CliError(`the server did not start at ${baseUrl}: ${spawnError?.message ?? `see ${logFile}`}`);
+  throw new CliError(`the server did not start${location}: ${spawnError?.message ?? `see ${logFile}`}`);
 }

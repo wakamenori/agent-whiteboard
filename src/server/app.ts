@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
@@ -16,7 +16,9 @@ import { serveStatic } from './static';
 import { BoardStore } from './store';
 import { startBoardWatcher, type BoardWatcher } from './watcher';
 
-export const DEFAULT_PORT = 4173;
+export const DEFAULT_PORT = 43817;
+const MAX_PORT_FALLBACK_ATTEMPTS = 20;
+const MAX_REGISTERED_PORT = 49151;
 const VERSION = '0.1.0';
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]'];
@@ -26,6 +28,8 @@ const DEFAULT_WEB_DIST_DIR = fileURLToPath(new URL('../../dist/web', import.meta
 export interface WhiteboardServerOptions {
   /** 0 picks a free port. */
   port?: number;
+  /** When true, tries subsequent free ports (then an OS-assigned port) if `port` is already in use. */
+  allowPortFallback?: boolean;
   host?: string;
   dataDir?: string;
   webDistDir?: string;
@@ -53,7 +57,13 @@ class HttpError extends Error {
 
 /** Resolves once the server accepts connections and rejects if it cannot listen. */
 export async function createWhiteboardServer(options: WhiteboardServerOptions = {}): Promise<WhiteboardServer> {
-  const { port = DEFAULT_PORT, host = '127.0.0.1', dataDir, webDistDir = DEFAULT_WEB_DIST_DIR } = options;
+  const {
+    port = DEFAULT_PORT,
+    allowPortFallback = false,
+    host = '127.0.0.1',
+    dataDir,
+    webDistDir = DEFAULT_WEB_DIST_DIR,
+  } = options;
   const store = new BoardStore(dataDir);
   const hub = new SessionHub();
   let watcher: BoardWatcher | undefined;
@@ -147,13 +157,7 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
     return { board, selectedIds };
   }
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, host, () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
+  await listenWithFallback(server, host, port, allowPortFallback);
   const { port: boundPort } = server.address() as AddressInfo;
   url = `http://127.0.0.1:${boundPort}`;
   watcher = await startBoardWatcher(store, hub);
@@ -218,6 +222,45 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   } catch (error) {
     throw new HttpError(400, `request body is not valid JSON: ${(error as Error).message}`);
   }
+}
+
+function listenOnce(server: Server, host: string, port: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
+}
+
+async function listenWithFallback(server: Server, host: string, port: number, allowFallback: boolean): Promise<void> {
+  if (!allowFallback || port === 0) {
+    await listenOnce(server, host, port);
+    return;
+  }
+
+  for (let offset = 0; offset < MAX_PORT_FALLBACK_ATTEMPTS; offset++) {
+    const candidate = port + offset;
+    if (candidate > MAX_REGISTERED_PORT) break;
+    try {
+      await listenOnce(server, host, candidate);
+      return;
+    } catch (error) {
+      if (!isPortInUseError(error)) throw error;
+    }
+  }
+  await listenOnce(server, host, 0);
+}
+
+function isPortInUseError(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && (error.code === 'EADDRINUSE' || error.code === 'EACCES');
 }
 
 function ok(body: object): ApiResponse {
