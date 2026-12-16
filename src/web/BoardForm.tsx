@@ -1,4 +1,4 @@
-import { createSignal, onMount, Show } from 'solid-js';
+import { createSignal, onSettled, Show } from 'solid-js';
 import { errorMessage } from './api';
 import { Icon } from './icons';
 
@@ -13,7 +13,7 @@ export function BoardForm(props: {
   let project!: HTMLInputElement;
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
-  onMount(() => {
+  onSettled(() => {
     dialog.showModal();
     title.focus();
     title.select();

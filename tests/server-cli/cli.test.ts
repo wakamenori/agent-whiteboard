@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -290,6 +290,45 @@ describe('server start', () => {
     const info = await readServerInfo(dataDir);
     expect(info).not.toBeNull();
     expect(info!.pid).not.toBe(999_999);
+    expect(created.url).toBe(`${info!.url}/b/${created.board.id}`);
+  });
+
+  it('builds into an isolated out-dir where built cli autostarts its sibling built server and serves web assets', async () => {
+    const cacheRoot = path.join(PACKAGE_ROOT, '.cache');
+    await mkdir(cacheRoot, { recursive: true });
+    const outDir = await mkdtemp(path.join(cacheRoot, 'test-build-'));
+    onTestFinished(() => rm(outDir, { recursive: true, force: true }));
+
+    const buildProc = spawn(process.execPath, [path.join(PACKAGE_ROOT, 'scripts/build.mjs'), '--out-dir', outDir], {
+      cwd: PACKAGE_ROOT,
+    });
+    const [buildStderr, buildCode] = await Promise.all([
+      text(buildProc.stderr),
+      new Promise<number | null>((resolve, reject) => buildProc.once('close', resolve).once('error', reject)),
+    ]);
+    expect({ buildCode, buildStderr }).toEqual({ buildCode: 0, buildStderr: '' });
+
+    const dataDir = await makeTempDir();
+    stopSpawnedServers(dataDir);
+    const { WB_SERVER_URL: _url, WB_PORT: _port, WB_DATA_DIR: _dir, ...inherited } = process.env;
+    const cliProc = spawn(process.execPath, [path.join(outDir, 'cli/index.js'), 'create', '--title', 'Built'], {
+      cwd: PACKAGE_ROOT,
+      env: { ...inherited, WB_DATA_DIR: dataDir },
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      text(cliProc.stdout),
+      text(cliProc.stderr),
+      new Promise<number | null>((resolve, reject) => cliProc.once('close', resolve).once('error', reject)),
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: '' });
+    const created = JSON.parse(stdout) as { board: { id: string }; url: string };
+
+    const info = await readServerInfo(dataDir);
+    expect(info).not.toBeNull();
+    const htmlRes = await fetch(info!.url);
+    expect(htmlRes.status).toBe(200);
+    const html = await htmlRes.text();
+    expect(html).toContain('<div id="root"></div>');
     expect(created.url).toBe(`${info!.url}/b/${created.board.id}`);
   });
 });

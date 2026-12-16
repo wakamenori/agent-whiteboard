@@ -1,4 +1,5 @@
-import { createMemo, createUniqueId, For, onMount, Show, type JSX } from 'solid-js';
+import { createMemo, createUniqueId, For, onSettled, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import {
   BODY_FONT_PX, LABEL_FONT_PX, LINE_HEIGHT, SECTION_HEADER_HEIGHT, SECTION_PADDING, SHAPE_INSCRIBE_FACTOR, TEXT_FONT_PX,
   isCard, type BoardElement, type BoardElements, type BoxElement, type ConnectorElement, type Point,
@@ -14,35 +15,45 @@ export function content(element: BoardElement) {
   return element.type === 'section' ? element.title : element.type === 'connector' ? element.label ?? '' : element.text;
 }
 
+function InlineEditor(props: {
+  element: BoardElement;
+  finish: (text?: string) => void;
+}) {
+  let composing = false;
+  let input!: HTMLTextAreaElement;
+  onSettled(() => {
+    input.focus({ preventScroll: true });
+    input.select();
+  });
+  return <textarea
+    ref={el => {
+      input = el;
+      el.value = content(props.element);
+    }}
+    aria-label={props.element.type === 'section' ? 'Section title' : 'Edit ' + props.element.type}
+    placeholder={props.element.type === 'connector' ? 'Label' : 'Type here…'}
+    onCompositionStart={() => { composing = true; }}
+    onCompositionEnd={() => { composing = false; }}
+    onBlur={event => props.finish(event.currentTarget.value)}
+    onKeyDown={event => {
+      if (event.isComposing || composing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        props.finish();
+      } else if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        event.currentTarget.blur();
+      }
+    }} />;
+}
+
 function InlineText(props: {
   element: BoardElement;
   editing: boolean;
   finish: (text?: string) => void;
 }) {
-  let composing = false;
-  function editor(input: HTMLTextAreaElement) {
-    input.value = content(props.element);
-    onMount(() => {
-      input.focus({ preventScroll: true });
-      input.select();
-    });
-  }
   return <Show when={props.editing} fallback={content(props.element)}>
-    <textarea ref={editor} aria-label={props.element.type === 'section' ? 'Section title' : 'Edit ' + props.element.type}
-      placeholder={props.element.type === 'connector' ? 'Label' : 'Type here…'}
-      onCompositionStart={() => { composing = true; }}
-      onCompositionEnd={() => { composing = false; }}
-      onBlur={event => props.finish(event.currentTarget.value)}
-      onKeyDown={event => {
-        if (event.isComposing || composing || event.keyCode === 229) return;
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          props.finish();
-        } else if (event.key === 'Enter' && !event.shiftKey) {
-          event.preventDefault();
-          event.currentTarget.blur();
-        }
-      }} />
+    <InlineEditor element={props.element} finish={props.finish} />
   </Show>;
 }
 
@@ -74,10 +85,10 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
       '--header': SECTION_HEADER_HEIGHT + 'px', '--gutter': SECTION_PADDING + 'px',
     };
   });
-  return <div data-id={item().id} class="box" style={style()} classList={{
-    [item().type]: true, [shape()]: !!shape(),
-    selected: props.selected, editing: props.editing, 'has-labels': !!cardLabels().length,
-  }}>
+  return <div data-id={item().id} style={style()} class={[
+    'box', item().type, shape() || false,
+    { selected: props.selected, editing: props.editing, 'has-labels': !!cardLabels().length },
+  ]}>
     <Show when={shape() === 'diamond'}>
       <svg class="rhombus" viewBox="0 0 100 100" preserveAspectRatio="none">
         <polygon points="50,0 100,50 50,100 0,50" fill="var(--fill)" stroke="var(--ink)" vector-effect="non-scaling-stroke" stroke-width="2" />
@@ -114,7 +125,7 @@ export function Edge(props: ItemProps & { element: ConnectorElement; elements: B
       <path class="hit" d={line().path} stroke="transparent" stroke-width="16" vector-effect="non-scaling-stroke" />
     </svg>
     <Show when={edge().label || props.editing}>
-      <div data-id={edge().id} class="edge-label" classList={{ editing: props.editing, selected: props.selected }}
+      <div data-id={edge().id} class={['edge-label', { editing: props.editing, selected: props.selected }]}
         style={{
           left: (props.labelPos ?? line().mid).x + 'px',
           top: (props.labelPos ?? line().mid).y + 'px',

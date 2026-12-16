@@ -22,8 +22,10 @@ const MAX_REGISTERED_PORT = 49151;
 const VERSION = '0.1.0';
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]'];
-// `src/server/` and `dist/server/` are both two levels below the package root.
-const DEFAULT_WEB_DIST_DIR = fileURLToPath(new URL('../../dist/web', import.meta.url));
+const IS_BUILT_MODULE = fileURLToPath(import.meta.url).endsWith('.js');
+const DEFAULT_WEB_DIST_DIR = fileURLToPath(
+  new URL(IS_BUILT_MODULE ? '../web' : '../../dist/web', import.meta.url),
+);
 
 export interface WhiteboardServerOptions {
   /** 0 picks a free port. */

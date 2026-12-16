@@ -22,7 +22,7 @@ export function Toolbar(props: {
     <For each={TOOLS}>{tool => {
       const label = tool[0]!.toUpperCase() + tool.slice(1) + ' (' + TOOL_KEYS[tool] + ')';
       return <>
-        <button title={label} aria-label={label} aria-pressed={props.active === tool} class={'tool tool-' + tool}
+        <button title={label} aria-label={label} aria-pressed={props.active === tool ? 'true' : 'false'} class={'tool tool-' + tool}
           onClick={() => { setPicker(false); props.choose(tool); }}>
           <Icon name={tool === 'shape' ? props.kind : tool} size={24}
             fill={tool === 'sticky' ? palette.yellow.fill : tool === 'shape' ? palette.blue.fill : tool === 'select' ? 'currentColor' : 'none'} />
@@ -30,13 +30,13 @@ export function Toolbar(props: {
         </button>
         <Show when={tool === 'shape'}>
           <div class="picker">
-            <button class="toggle" aria-label="Choose shape" title="Choose shape" aria-expanded={picker()} onClick={() => setPicker(!picker())}>
+            <button class="toggle" aria-label="Choose shape" title="Choose shape" aria-expanded={picker() ? 'true' : 'false'} onClick={() => setPicker(!picker())}>
               <Icon name="down" size={14} />
             </button>
             <Show when={picker()}>
               <div class="panel options">
                 <For each={ShapeKindSchema.options}>{kind =>
-                  <button title={SHAPE_KEYS[kind] ? `${kind} (${SHAPE_KEYS[kind]})` : kind} aria-label={kind} aria-pressed={kind === props.kind}
+                  <button title={SHAPE_KEYS[kind] ? `${kind} (${SHAPE_KEYS[kind]})` : kind} aria-label={kind} aria-pressed={kind === props.kind ? 'true' : 'false'}
                     onClick={() => { props.setKind(kind); props.choose('shape'); setPicker(false); }}>
                     <Icon name={kind} size={22} />
                   </button>
@@ -69,7 +69,7 @@ export function Properties(props: {
     style={{ '--anchor-x': props.x + 'px', '--anchor-y': props.y + 'px' }}>
     <div class="swatch-grid">
       <For each={COLOR_TOKENS}>{token =>
-        <button class="swatch" title={token} aria-label={token} aria-pressed={props.items.every(item => item.color === token)}
+        <button class="swatch" title={token} aria-label={token} aria-pressed={props.items.every(item => item.color === token) ? 'true' : 'false'}
           style={{ '--color': palette[token].fill }} onClick={() => props.update({ color: token })} />
       }</For>
     </div>

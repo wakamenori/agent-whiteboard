@@ -1,4 +1,4 @@
-import { batch, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, flush, For, onSettled, Show } from 'solid-js';
 import { nanoid } from 'nanoid';
 import {
   estimateElementSize, getElement, isBox, type BoardElement, type BoardElements, type BoxElement, type ElementPatch,
@@ -25,11 +25,14 @@ const hitId = (target: EventTarget | null) => target instanceof Element ? target
 const editingInput = (target: EventTarget | null) => target instanceof Element && !!target.closest('textarea,input,select,dialog,[contenteditable]');
 
 export function Canvas(props: { session: Session; viewport: Viewport }) {
-  const { session, viewport } = props;
-  const { view, world, screen } = viewport;
-  const { select, selection, commit } = session;
-  const elements = () => session.board()!.elements;
-  const labels = createLabels(session);
+  const view = () => props.viewport.view();
+  const world = (p: Point) => props.viewport.world(p);
+  const screen = (p: Point) => props.viewport.screen(p);
+  const select = (ids: string[]) => props.session.select(ids);
+  const selection = () => props.session.selection();
+  const commit: Session['commit'] = (change, record) => props.session.commit(change, record);
+  const elements = () => props.session.board()!.elements;
+  const labels = createLabels(() => props.session);
   const [tool, setTool] = createSignal<Tool>('select');
   const [kind, setKind] = createSignal<ShapeKind>('rounded');
   const [space, setSpace] = createSignal(false);
@@ -106,7 +109,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     setEditing(undefined);
     if (value === undefined || content(draft) === value) return;
     if (!getElement(elements(), draft.id)) {
-      session.setError('This item was deleted during editing.');
+      props.session.setError('This item was deleted during editing.');
       return;
     }
     const field = draft.type === 'section' ? 'title' : draft.type === 'connector' ? 'label' : 'text';
@@ -221,10 +224,9 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       touches.set(event.pointerId, current);
       const after = pinch();
       if (before && after && before.distance) {
-        batch(() => {
-          viewport.zoomBy(after.distance / before.distance, before);
-          viewport.setView(v => ({ ...v, x: v.x + after.x - before.x, y: v.y + after.y - before.y }));
-        });
+        props.viewport.zoomBy(after.distance / before.distance, before);
+        flush();
+        props.viewport.setView(v => ({ ...v, x: v.x + after.x - before.x, y: v.y + after.y - before.y }));
         return;
       }
     }
@@ -234,7 +236,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     const dx = current.x - action.start.x;
     const dy = current.y - action.start.y;
     if (action.type === 'pan') {
-      viewport.setView({ ...action.initial, x: action.initial.x + dx, y: action.initial.y + dy });
+      props.viewport.setView({ ...action.initial, x: action.initial.x + dx, y: action.initial.y + dy });
       return;
     }
     if (!preview() && !marquee() && Math.hypot(dx, dy) < 3) return;
@@ -276,11 +278,9 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     if (!nudging) return;
     const { x, y } = nudging;
     nudging = undefined;
-    batch(() => {
-      const operations = x || y ? moveOperations(elements(), preview() ?? {}, false) : [];
-      if (operations.length) commit(operations);
-      setPreview(undefined);
-    });
+    const operations = x || y ? moveOperations(elements(), preview() ?? {}, false) : [];
+    if (operations.length) commit(operations);
+    setPreview(undefined);
   }
 
   function zoomToSelection() {
@@ -292,7 +292,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
         if (box) targets[id] = box;
       }
     }
-    if (Object.keys(targets).length) viewport.fit(targets, Infinity);
+    if (Object.keys(targets).length) props.viewport.fit(targets, Infinity);
   }
 
   function run(shortcut: Shortcut) {
@@ -301,14 +301,14 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
         if (shortcut.kind) setKind(shortcut.kind);
         return choose(shortcut.tool);
       case 'zoom':
-        if (shortcut.to === 'fit') return viewport.fit(elements());
+        if (shortcut.to === 'fit') return props.viewport.fit(elements());
         if (shortcut.to === 'selection') return zoomToSelection();
-        return viewport.zoomBy(shortcut.to === 'in' ? 1.2 : shortcut.to === 'out' ? 1 / 1.2 : 1 / view().zoom);
+        return props.viewport.zoomBy(shortcut.to === 'in' ? 1.2 : shortcut.to === 'out' ? 1 / 1.2 : 1 / view().zoom);
       case 'nudge':
         return nudge(shortcut.x, shortcut.y);
       case 'undo':
       case 'redo':
-        return session.travel(shortcut.type === 'redo');
+        return props.session.travel(shortcut.type === 'redo');
       case 'selectAll':
         choose('select');
         return select(Object.keys(elements()));
@@ -334,25 +334,23 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     touches.delete(event.pointerId);
     const action = gesture();
     if (!action || action.pointer !== event.pointerId) return;
-    batch(() => {
-      if (action.type === 'link') {
-        const dragged = Math.hypot(event.clientX - action.start.x, event.clientY - action.start.y) >= 8;
-        const target = snappedTarget()
-          ?? getBox(elements(), hitId(document.elementFromPoint(event.clientX, event.clientY)));
-        if (target && target.id !== action.box.id) {
-          connect(action.box.id, target.id);
-        } else if (tool() === 'connector' && !dragged) {
-          // Click-to-click connector mode: keep source active for the second click.
-          if (surface.hasPointerCapture(action.pointer)) surface.releasePointerCapture(action.pointer);
-          setGesture(undefined);
-          return;
-        }
-      } else if (preview()) {
-        const ops = moveOperations(elements(), preview()!, action.type === 'resize');
-        if (ops.length) commit(ops);
+    if (action.type === 'link') {
+      const dragged = Math.hypot(event.clientX - action.start.x, event.clientY - action.start.y) >= 8;
+      const target = snappedTarget()
+        ?? getBox(elements(), hitId(document.elementFromPoint(event.clientX, event.clientY)));
+      if (target && target.id !== action.box.id) {
+        connect(action.box.id, target.id);
+      } else if (tool() === 'connector' && !dragged) {
+        // Click-to-click connector mode: keep source active for the second click.
+        if (surface.hasPointerCapture(action.pointer)) surface.releasePointerCapture(action.pointer);
+        setGesture(undefined);
+        return;
       }
-      cancel();
-    });
+    } else if (preview()) {
+      const ops = moveOperations(elements(), preview()!, action.type === 'resize');
+      if (ops.length) commit(ops);
+    }
+    cancel();
   }
 
   function edit(event: MouseEvent) {
@@ -368,8 +366,8 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     if (editingInput(event.target) && !event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
-    if (event.ctrlKey || event.metaKey) viewport.zoomBy(Math.exp(-event.deltaY * factor * 0.008), point(event));
-    else viewport.setView(v => ({ ...v, x: v.x - event.deltaX * factor, y: v.y - event.deltaY * factor }));
+    if (event.ctrlKey || event.metaKey) props.viewport.zoomBy(Math.exp(-event.deltaY * factor * 0.008), point(event));
+    else props.viewport.setView(v => ({ ...v, x: v.x - event.deltaX * factor, y: v.y - event.deltaY * factor }));
   }
 
   function keyDown(event: KeyboardEvent) {
@@ -397,7 +395,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     event.preventDefault();
   }
 
-  onMount(() => {
+  onSettled(() => {
     const keyUp = (event: KeyboardEvent) => {
       if (event.key === ' ') setSpace(false);
       if (heldArrows.delete(event.key.toLowerCase()) && !heldArrows.size) finishNudge();
@@ -407,20 +405,20 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     window.addEventListener('keydown', keyDown);
     window.addEventListener('keyup', keyUp);
     window.addEventListener('blur', blur);
-    onCleanup(() => {
+    return () => {
       finishNudge();
       surface.removeEventListener('wheel', wheel);
       window.removeEventListener('keydown', keyDown);
       window.removeEventListener('keyup', keyUp);
       window.removeEventListener('blur', blur);
-    });
+    };
   });
 
   const spacing = () => view().zoom * 24 * 2 ** Math.max(0, Math.ceil(Math.log2(0.5 / view().zoom)));
   const canManage = () => !editing() && !gesture() && tool() === 'select';
   const labelPositions = createMemo(() => resolveEdgeLabelPositions(visible()));
   return <>
-    <div class="surface dotted" ref={surface} tabIndex={-1} aria-label="Whiteboard canvas"
+    <div class="surface dotted" ref={surface} tabindex={-1} aria-label="Whiteboard canvas"
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onDblClick={edit}
       onPointerCancel={event => { touches.delete(event.pointerId); cancel(); }}
       style={{
@@ -471,7 +469,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     <Show when={tool() === 'connector'}><div class="panel linking">{source() ? 'Choose the target' : 'Choose the source'}</div></Show>
     <Toolbar active={tool()} choose={choose} kind={kind()} setKind={setKind} layout={mode => {
       const ops = arrange(elements(), selected(), mode);
-      if (ops.length && commit(ops)) viewport.fit(elements());
+      if (ops.length && commit(ops)) props.viewport.fit(elements());
     }} />
   </>;
 }

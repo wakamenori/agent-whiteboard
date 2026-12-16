@@ -4,8 +4,9 @@
   "private": true,
   "description": "Local FigJam-like whiteboard that AI agents drive from a CLI while you edit live in the browser",
   "type": "module",
+  "packageManager": "pnpm@12.23.0",
   "engines": {
-    "node": ">=20.19"
+    "node": ">=24.0.0"
   },
   "bin": {
     "wb": "./dist/cli/index.js"
@@ -13,28 +14,27 @@
   "scripts": {
     "dev:web": "vite",
     "dev:server": "tsx watch src/server/cli-entry.ts",
-    "build:web": "vite build",
-    "build:server": "esbuild src/server/cli-entry.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server/index.js",
-    "build:cli": "esbuild src/cli/index.ts --bundle --platform=node --format=esm --packages=external --banner:js='#!/usr/bin/env node' --outfile=dist/cli/index.js && chmod +x dist/cli/index.js",
-    "build": "npm run build:web && npm run build:server && npm run build:cli",
+    "build": "node scripts/build.mjs",
+    "build:check": "node scripts/build.mjs --check",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --allowOnly=false"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.5",
-    "nanoid": "^5.1.16",
-    "solid-js": "^1.9.10",
-    "ws": "^8.23.2",
+    "@solidjs/web": "^2.0.5",
+    "nanoid": "^6.0.2",
+    "solid-js": "^2.0.5",
+    "ws": "^8.23.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
+    "@solidjs/vite-plugin": "^3.0.1",
+    "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
-    "vite-plugin-solid": "^2.11.10",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   }
 }

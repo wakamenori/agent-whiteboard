@@ -1,15 +1,16 @@
-import { createMemo, createSignal, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, onSettled, Show } from 'solid-js';
 import { getBoardProperties, PropertyTypeSchema, type CardElement, type PropertyDefinition } from '../shared';
 import { Icon } from './icons';
 import type { Session } from './session';
 import { parsePropertyInput, propertyValue } from './tableUtils';
 
 // Keep editors mounted when a server echo replaces the board with equivalent definitions.
-export function createDefinitions(session: Session) {
-  return createMemo((previous: PropertyDefinition[]) => {
-    const definitions = getBoardProperties(session.board()!);
-    return definitions.map(p => previous.find(old => old.id === p.id && old.name === p.name && old.type === p.type) ?? p);
-  }, []);
+export function createDefinitions(getSession: () => Session) {
+  return createMemo((previous: PropertyDefinition[] | undefined) => {
+    const prev = previous ?? [];
+    const definitions = getBoardProperties(getSession().board()!);
+    return definitions.map(p => prev.find(old => old.id === p.id && old.name === p.name && old.type === p.type) ?? p);
+  });
 }
 
 export function editKey(event: KeyboardEvent, cancel: () => void) {
@@ -26,8 +27,7 @@ export function PropertyInput(props: {
   property: PropertyDefinition;
   clearable?: boolean;
 }) {
-  const property = props.property;
-  const value = () => propertyValue(props.card, property.id);
+  const value = () => propertyValue(props.card, props.property.id);
   const [draft, setDraft] = createSignal<string>();
   const [error, setError] = createSignal('');
 
@@ -37,21 +37,24 @@ export function PropertyInput(props: {
   }
   function save(raw: string | undefined) {
     if (raw === undefined) return;
-    const parsed = parsePropertyInput(property.type, raw);
-    if (!parsed.ok) return setError(parsed.error);
+    const parsed = parsePropertyInput(props.property.type, raw);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
     if (parsed.value !== (value() ?? null)) {
-      props.session.commit([{ op: 'update', id: props.card.id, patch: { properties: { [property.id]: parsed.value } } }]);
+      props.session.commit([{ op: 'update', id: props.card.id, patch: { properties: { [props.property.id]: parsed.value } } }]);
     }
     reset();
   }
 
   return <div class="property-input">
-    <input type="text" inputMode={property.type === 'number' ? 'decimal' : 'text'} aria-label={property.name}
-      placeholder="—" value={draft() ?? String(value() ?? '')} aria-invalid={!!error()}
+    <input type="text" inputmode={props.property.type === 'number' ? 'decimal' : 'text'} aria-label={props.property.name}
+      placeholder="—" value={draft() ?? String(value() ?? '')} aria-invalid={error() ? 'true' : undefined}
       onInput={event => { setDraft(event.currentTarget.value); setError(''); }}
       onBlur={() => save(draft())} onKeyDown={event => editKey(event, reset)} />
     <Show when={props.clearable && value() !== undefined}>
-      <button aria-label={'Clear ' + property.name} title="Clear value"
+      <button aria-label={'Clear ' + props.property.name} title="Clear value"
         onMouseDown={event => event.preventDefault()} onClick={() => save('')}><Icon name="close" size={14} /></button>
     </Show>
     <Show when={error()}><small role="alert">{error()}</small></Show>
@@ -70,7 +73,7 @@ export function AddProperty(props: { session: Session }) {
   return <Show when={open()} fallback={
     <button class="add-property" onClick={() => setOpen(true)}><Icon name="plus" size={16} />Add property</button>
   }>{_open => {
-    onMount(() => name.focus());
+    onSettled(() => name.focus());
     return <form class="new-property" onSubmit={save} onKeyDown={event => {
       if (event.key === 'Escape' && !event.isComposing) { event.stopPropagation(); setOpen(false); }
     }}>

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import { getBoardLabels, getElement, isCard, type CardElement, type PropertyDefinition } from '../shared';
 import { palette } from './canvas/geometry';
 import { Icon } from './icons';
@@ -36,7 +36,7 @@ function LabelCell(props: { session: Session; card: CardElement; labels: Labels 
           ])} />
         }</Show>
       }</For>
-      <button class="add-label" aria-label="Add labels" title="Add labels" aria-expanded={open()}
+      <button class="add-label" aria-label="Add labels" title="Add labels" aria-expanded={open() ? 'true' : 'false'}
         onClick={() => setOpen(!open())}><Icon name={open() ? 'minus' : 'plus'} size={15} /></button>
     </div>
     <Show when={open()}>
@@ -46,10 +46,9 @@ function LabelCell(props: { session: Session; card: CardElement; labels: Labels 
 }
 
 export function TableView(props: { session: Session }) {
-  const { session } = props;
-  const elements = () => session.board()!.elements;
-  const definitions = createDefinitions(session);
-  const labels = createLabels(session);
+  const elements = () => props.session.board()!.elements;
+  const definitions = createDefinitions(() => props.session);
+  const labels = createLabels(() => props.session);
   const cards = createMemo(() => Object.values(elements()).filter(isCard));
   const counts = createMemo(() => {
     const byId = new Map<string, number>();
@@ -60,12 +59,10 @@ export function TableView(props: { session: Session }) {
     }
     return { byId, unlabeled };
   });
-  const [filter, setFilter] = createSignal<LabelFilter>([]);
-  createEffect(() => {
-    const selected = filter();
-    if (selected === 'unlabeled') return;
-    const remaining = selected.filter(id => labels().has(id));
-    if (remaining.length !== selected.length) setFilter(remaining);
+  const [rawFilter, setFilter] = createSignal<LabelFilter>([]);
+  const filter = createMemo<LabelFilter>(() => {
+    const selected = rawFilter();
+    return selected === 'unlabeled' ? selected : selected.filter(id => labels().has(id));
   });
   function toggle(id: string) {
     const selected = filter();
@@ -74,17 +71,17 @@ export function TableView(props: { session: Session }) {
   }
   const [sort, setSort] = createSignal<CardSort | null>(null);
   const ids = createMemo(() => sortCards(filterCardsByLabels(cards(), filter()), elements(), definitions(), sort(),
-    getBoardLabels(session.board()!)).map(card => card.id));
+    getBoardLabels(props.session.board()!)).map(card => card.id));
 
-  onMount(() => {
+  onSettled(() => {
     function undo(event: KeyboardEvent) {
       if (event.isComposing || event.altKey || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return;
       if (event.target instanceof Element && event.target.closest('input,textarea,select,dialog')) return;
       event.preventDefault();
-      session.travel(event.shiftKey);
+      props.session.travel(event.shiftKey);
     }
     window.addEventListener('keydown', undo);
-    onCleanup(() => window.removeEventListener('keydown', undo));
+    return () => window.removeEventListener('keydown', undo);
   });
 
   function Header(column: { field: SortKey; label: string; property?: PropertyDefinition }) {
@@ -105,7 +102,7 @@ export function TableView(props: { session: Session }) {
           <button class="danger" title="Delete property and its values" aria-label={'Delete ' + column.label}
             onClick={() => {
               if (direction()) setSort(null);
-              session.commit([{ op: 'deleteProperty', id: property().id }]);
+              props.session.commit([{ op: 'deleteProperty', id: property().id }]);
             }}><Icon name="close" size={15} /></button>
         }</Show>
       </div>
@@ -114,12 +111,12 @@ export function TableView(props: { session: Session }) {
 
   return <div class="table-view">
     <div class="label-filters" role="group" aria-label="Filter by label">
-      <button aria-pressed={!filter().length} onClick={() => setFilter([])}>All <span>{cards().length}</span></button>
+      <button aria-pressed={!filter().length ? 'true' : 'false'} onClick={() => setFilter([])}>All <span>{cards().length}</span></button>
       <For each={[...labels().keys()]}>{id =>
         <LabelPill label={labels().get(id)!} count={counts().byId.get(id) ?? 0}
           active={filter() !== 'unlabeled' && filter().includes(id)} onToggle={() => toggle(id)} />
       }</For>
-      <button aria-pressed={filter() === 'unlabeled'} onClick={() => setFilter(filter() === 'unlabeled' ? [] : 'unlabeled')}>
+      <button aria-pressed={filter() === 'unlabeled' ? 'true' : 'false'} onClick={() => setFilter(filter() === 'unlabeled' ? [] : 'unlabeled')}>
         No label <span>{counts().unlabeled}</span>
       </button>
       <button class="manage-labels" popovertarget="board-labels" title="Manage labels">Labels <Icon name="down" size={14} /></button>
@@ -129,7 +126,7 @@ export function TableView(props: { session: Session }) {
         <strong>Manage labels</strong>
         <button popovertarget="board-labels" popovertargetaction="hide" aria-label="Close"><Icon name="close" size={16} /></button>
       </div>
-      <LabelManager session={session} labels={labels()} />
+      <LabelManager session={props.session} labels={labels()} />
     </div>
     <table aria-label="Board cards">
       <thead><tr>
@@ -139,7 +136,7 @@ export function TableView(props: { session: Session }) {
         <For each={definitions()}>{property =>
           <Header field={`prop:${property.id}`} label={property.name} property={property} />
         }</For>
-        <th><AddProperty session={session} /></th>
+        <th><AddProperty session={props.session} /></th>
       </tr></thead>
       <tbody>
         <For each={ids()}>{id => {
@@ -148,15 +145,15 @@ export function TableView(props: { session: Session }) {
             return el && isCard(el) ? el : undefined;
           });
           const select = () => {
-            if (session.selection().length !== 1 || session.selection()[0] !== id) session.select([id]);
+            if (props.session.selection().length !== 1 || props.session.selection()[0] !== id) props.session.select([id]);
           };
           return <Show when={item()}>{card =>
-            <tr classList={{ selected: session.selection().includes(id) }} onClick={select} onFocusIn={select}>
-              <td><CardText session={session} card={card()} /></td>
+            <tr class={{ selected: props.session.selection().includes(id) }} onClick={select} onFocusIn={select}>
+              <td><CardText session={props.session} card={card()} /></td>
               <td class="section-cell">{sectionTitle(card(), elements()) || '—'}</td>
-              <LabelCell session={session} card={card()} labels={labels()} />
+              <LabelCell session={props.session} card={card()} labels={labels()} />
               <For each={definitions()}>{property =>
-                <td><PropertyInput session={session} card={card()} property={property} /></td>
+                <td><PropertyInput session={props.session} card={card()} property={property} /></td>
               }</For>
               <td />
             </tr>

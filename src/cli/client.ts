@@ -8,6 +8,7 @@ import { isProcessAlive, readServerInfo, withStartLock } from '../server/runtime
 import { resolveDataDir } from '../server/store';
 import { CliError } from './errors';
 
+const MODULE_PATH = fileURLToPath(import.meta.url);
 // `src/cli/` and `dist/cli/` are both two levels below the package root.
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const START_TIMEOUT_MS = 5000;
@@ -123,9 +124,10 @@ async function startServer(
   location = '',
 ): Promise<string> {
   const logFile = path.join(dataDir, 'server.log');
-  const builtServer = path.join(PACKAGE_ROOT, 'dist/server/index.js');
-  const args = existsSync(builtServer)
-    ? [builtServer]
+  const siblingBuiltServer = fileURLToPath(new URL('../server/index.js', import.meta.url));
+  const useBuiltServer = MODULE_PATH.endsWith('.js') && existsSync(siblingBuiltServer);
+  const args = useBuiltServer
+    ? [siblingBuiltServer]
     : ['--import', 'tsx', path.join(PACKAGE_ROOT, 'src/server/cli-entry.ts')];
 
   mkdirSync(dataDir, { recursive: true });

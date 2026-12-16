@@ -8,13 +8,12 @@ import { sectionTitle } from '../tableUtils';
 import { palette } from './geometry';
 
 export function CardInspector(props: { session: Session }) {
-  const { session } = props;
-  const elements = () => session.board()!.elements;
-  const definitions = createDefinitions(session);
-  const labels = createLabels(session);
+  const elements = () => props.session.board()!.elements;
+  const definitions = createDefinitions(() => props.session);
+  const labels = createLabels(() => props.session);
   const selected = createMemo(() => {
-    const [id] = session.selection();
-    const item = id && session.selection().length === 1 && getElement(elements(), id);
+    const [id] = props.session.selection();
+    const item = id && props.session.selection().length === 1 && getElement(elements(), id);
     return item && isCard(item) ? item : undefined;
   });
 
@@ -36,20 +35,20 @@ export function CardInspector(props: { session: Session }) {
         <div class="inspector-field">
           <div class="row">
             <strong>Labels</strong>
-            <button class="manage-labels" aria-expanded={managing()} onClick={() => setManaging(!managing())}>
+            <button class="manage-labels" aria-expanded={managing() ? 'true' : 'false'} onClick={() => setManaging(!managing())}>
               Manage labels <Icon name="down" size={14} />
             </button>
           </div>
-          <CardLabelPicker session={session} card={card()} labels={labels()} />
-          <Show when={managing()}><LabelManager session={session} labels={labels()} /></Show>
+          <CardLabelPicker session={props.session} card={card()} labels={labels()} />
+          <Show when={managing()}><LabelManager session={props.session} labels={labels()} /></Show>
         </div>
         <For each={definitions()}>{property =>
           <div class="inspector-field">
             <div class="row"><strong>{property.name}</strong><span class="muted">{property.type}</span></div>
-            <PropertyInput session={session} card={card()} property={property} clearable />
+            <PropertyInput session={props.session} card={card()} property={property} clearable />
           </div>
         }</For>
-        <AddProperty session={session} />
+        <AddProperty session={props.session} />
       </details>
     </aside>;
   }}</Show>;
