@@ -690,11 +690,6 @@ export function createSession(id: string) {
       // while rejecting stale in-flight GETs that raced with a live WS update or write.
       if (!server || (wsEpoch === epoch && writeCount === writes)) {
         applyServerState(state.board);
-      } else if (
-        lastWsResetEpoch <= epoch &&
-        getBoardRevision(state.board) > getBoardRevision(server)
-      ) {
-        applyServerState(state.board);
       }
     } catch (err) {
       setError(errorMessage(err));
@@ -731,7 +726,12 @@ export function createSession(id: string) {
       if (message.type === 'board:updated') {
         if (message.board.id === id) {
           wsEpoch++;
-          if (server && getBoardRevision(message.board) <= getBoardRevision(server)) {
+          if (
+            server &&
+            (getBoardRevision(message.board) < getBoardRevision(server) ||
+              (getBoardRevision(message.board) === getBoardRevision(server) &&
+                !deepEqual(message.board, server)))
+          ) {
             lastWsResetEpoch = wsEpoch;
           }
           applyServerState(message.board);

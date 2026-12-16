@@ -691,34 +691,54 @@ describe('dataDir lifetime lock and revision compatibility', () => {
     child.kill('SIGTERM');
     await new Promise((resolve) => child.once('exit', resolve));
     childAlive = false;
-
-    // 4. Leftover stale boards.lock.evict + stale boards.lock under 10 concurrent starters yields 1 winner & 9 clean errors
-    const evictDir = path.join(dataDir, 'boards.lock.evict');
-    await mkdir(evictDir, { recursive: true });
-    const oldMarker = path.join(evictDir, 'crashed.owner');
-    await writeFile(oldMarker, '1');
-    const pastTime = new Date(Date.now() - 20_000);
-    await utimes(oldMarker, pastTime, pastTime);
-    await utimes(evictDir, pastTime, pastTime);
-    await writeFile(
-      path.join(dataDir, 'boards.lock'),
-      JSON.stringify({ pid: 999_999_999, token: 'dead', lockPort: 1, acquiredAt: 1 }),
-    );
-
-    const results = await Promise.allSettled(
-      Array.from({ length: 10 }, () => acquireDataDirLock(dataDir)),
-    );
-    const winners = results.filter(
-      (r): r is PromiseFulfilledResult<() => Promise<void>> => r.status === 'fulfilled',
-    );
-    const losers = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-    onTestFinished(async () => {
-      for (const w of winners) await w.value();
-    });
-    expect(winners).toHaveLength(1);
-    expect(losers).toHaveLength(9);
-    for (const loser of losers) {
-      expect(String(loser.reason)).toMatch(/already locked by running server/);
-    }
   });
+
+  it(
+    'guarantees single ownership across leftover evict directories and concurrent shutdown handoffs',
+    { timeout: 15_000 },
+    async () => {
+      const dataDir = await makeTempDir();
+      const evictDir = path.join(dataDir, 'boards.lock.evict');
+      const pastTime = new Date(Date.now() - 20_000);
+      for (let round = 0; round < 10; round++) {
+        await mkdir(evictDir, { recursive: true });
+        const oldMarker = path.join(evictDir, 'crashed.owner');
+        await writeFile(oldMarker, '1');
+        await utimes(oldMarker, pastTime, pastTime);
+        await utimes(evictDir, pastTime, pastTime);
+        await writeFile(
+          path.join(dataDir, 'boards.lock'),
+          JSON.stringify({ pid: 999_999_999, token: `dead_${round}`, lockPort: 1, acquiredAt: 1 }),
+        );
+
+        const results = await Promise.allSettled(
+          Array.from({ length: 12 }, () => acquireDataDirLock(dataDir)),
+        );
+        const winners = results.filter(
+          (r): r is PromiseFulfilledResult<() => Promise<void>> => r.status === 'fulfilled',
+        );
+        const losers = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+        expect(winners).toHaveLength(1);
+        expect(losers).toHaveLength(11);
+        for (const loser of losers) {
+          expect(String(loser.reason)).toMatch(/already locked by running server/);
+        }
+
+        const handoff = await Promise.allSettled([
+          winners[0]!.value(),
+          acquireDataDirLock(dataDir),
+          acquireDataDirLock(dataDir),
+          acquireDataDirLock(dataDir),
+          acquireDataDirLock(dataDir),
+        ]);
+        const nextWinners = handoff
+          .slice(1)
+          .filter(
+            (r): r is PromiseFulfilledResult<() => Promise<void>> => r.status === 'fulfilled',
+          );
+        expect(nextWinners.length).toBeLessThanOrEqual(1);
+        for (const w of nextWinners) await w.value();
+      }
+    },
+  );
 });

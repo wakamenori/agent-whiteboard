@@ -21,7 +21,7 @@ const SERVER_INFO_FILE = 'server.json';
 const START_LOCK_FILE = 'server.lock';
 const DATA_DIR_LOCK_FILE = 'boards.lock';
 const DATA_DIR_EVICT_DIR = 'boards.lock.evict';
-const LOCK_POLL_MS = 30;
+const LOCK_POLL_MS = 25;
 const STALE_LOCK_MS = 15_000;
 const EVICT_DIR_STALE_MS = 5_000;
 const DATA_DIR_LOCK_WRITE_GRACE_MS = 2_000;
@@ -139,7 +139,6 @@ function probeLockBeacon(port: number, token: string): Promise<ProbeOutcome> {
       connected = true;
     });
     socket.setTimeout(LOCK_PROBE_TIMEOUT_MS, () => {
-      // If TCP handshake succeeded without a reply, the owner process may be SIGSTOPped (Ctrl-Z).
       finish(connected && received.length === 0 ? 'timeout' : 'stale');
     });
     socket.on('data', (chunk: string) => {
@@ -148,7 +147,10 @@ function probeLockBeacon(port: number, token: string): Promise<ProbeOutcome> {
       else if (received.length > 128 || received.includes('\n')) finish('stale');
     });
     socket.on('end', () => finish(received.trim() === `wb-lock:${token}` ? 'matched' : 'stale'));
-    socket.on('error', () => finish('stale'));
+    socket.on('error', (error) => {
+      // A full kernel listen backlog on a SIGSTOPped server yields ECONNRESET with 0 bytes.
+      finish(isErrorCode(error, 'ECONNRESET') && received.length === 0 ? 'timeout' : 'stale');
+    });
   });
 }
 
@@ -177,6 +179,44 @@ async function writeExclusiveLockFile(
   }
 }
 
+/**
+ * Acquires the `boards.lock.evict` directory mutex by populating a private staging
+ * directory with its `.owner` marker FIRST and atomically `rename`-ing it into place.
+ * Because the directory is already non-empty at the instant it becomes visible at
+ * `evictDir`, a concurrent cleaner's non-recursive `rmdir(evictDir)` fails with
+ * `ENOTEMPTY` and can never delete an active mutex.
+ */
+async function tryAcquireEvictMutex(
+  dataDir: string,
+  evictDir: string,
+  token: string,
+): Promise<(() => Promise<void>) | null> {
+  const stagingDir = path.join(dataDir, `.${DATA_DIR_EVICT_DIR}.${token}.${nanoid(6)}`);
+  const markerName = `${token}.owner`;
+  await mkdir(stagingDir, { recursive: true });
+  await writeFile(path.join(stagingDir, markerName), String(process.pid));
+
+  try {
+    await rename(stagingDir, evictDir);
+  } catch (error) {
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    if (
+      isErrorCode(error, 'EEXIST') ||
+      isErrorCode(error, 'ENOTEMPTY') ||
+      isErrorCode(error, 'EBUSY') ||
+      isErrorCode(error, 'EPERM')
+    ) {
+      return null;
+    }
+    throw error;
+  }
+
+  return async () => {
+    await unlink(path.join(evictDir, markerName)).catch(() => undefined);
+    await rmdir(evictDir).catch(() => undefined);
+  };
+}
+
 async function tryCleanStaleEvictDir(evictDir: string): Promise<void> {
   try {
     const entries = await readdir(evictDir);
@@ -186,14 +226,12 @@ async function tryCleanStaleEvictDir(evictDir: string): Promise<void> {
       const entryStat = await stat(entryPath).catch(() => null);
       if (!entryStat) continue;
       if (now - entryStat.mtimeMs <= EVICT_DIR_STALE_MS) {
-        // An active evictor owns this directory right now; leave it untouched.
         return;
       }
       await unlink(entryPath).catch(() => undefined);
     }
     const dirStat = await stat(evictDir).catch(() => null);
     if (dirStat && (entries.length > 0 || now - dirStat.mtimeMs > EVICT_DIR_STALE_MS)) {
-      // Non-recursive `rmdir` fails with ENOTEMPTY if a new owner added its marker concurrently.
       await rmdir(evictDir).catch(() => undefined);
     }
   } catch {
@@ -203,30 +241,37 @@ async function tryCleanStaleEvictDir(evictDir: string): Promise<void> {
 
 /**
  * Holds an exclusive lifetime lock on `dataDir` while a server instance is open.
- * Runs a worker-thread loopback beacon (so heavy main-thread layouts still respond immediately,
- * crashed PIDs cannot wedge via PID reuse, and Ctrl-Z stopped servers are not stolen) and
- * serializes stale-lock eviction safely with non-recursive `rmdir` protection.
+ * Every creation and stale eviction of `boards.lock` runs inside the atomic `evictDir`
+ * mutex, and release removes `boards.lock` BEFORE closing the worker beacon so restart
+ * handoffs are strictly linearizable.
  */
 export async function acquireDataDirLock(dataDir: string): Promise<() => Promise<void>> {
   await mkdir(dataDir, { recursive: true });
   const lockFile = dataDirLockPath(dataDir);
   const evictDir = dataDirEvictPath(dataDir);
   const token = nanoid(12);
-  const beacon = await startLockBeacon(token);
-  const payload: DataDirLockPayload = {
-    pid: process.pid,
-    token,
-    lockPort: beacon.port,
-    acquiredAt: Date.now(),
-  };
 
-  const makeReleaser = () => {
+  const claimLock = async (): Promise<() => Promise<void>> => {
+    const beacon = await startLockBeacon(token);
+    const payload: DataDirLockPayload = {
+      pid: process.pid,
+      token,
+      lockPort: beacon.port,
+      acquiredAt: Date.now(),
+    };
+    try {
+      await writeExclusiveLockFile(lockFile, payload);
+    } catch (error) {
+      await beacon.close();
+      throw error;
+    }
     let released = false;
     return async () => {
       if (released) return;
       released = true;
-      await beacon.close();
       try {
+        // Remove `boards.lock` while `beacon` is still alive so no concurrent starter can
+        // classify our lock as stale and `rm` a successor's lock during shutdown handoff.
         const raw = await readFile(lockFile, 'utf8');
         const parsed = JSON.parse(raw) as { token?: unknown };
         if (parsed.token === token) {
@@ -234,65 +279,49 @@ export async function acquireDataDirLock(dataDir: string): Promise<() => Promise
         }
       } catch {
         // Lock was already removed.
+      } finally {
+        await beacon.close();
       }
     };
   };
 
-  try {
-    for (let attempt = 0; attempt < 60; attempt++) {
-      try {
-        await writeExclusiveLockFile(lockFile, payload);
-        return makeReleaser();
-      } catch (error) {
-        if (!isErrorCode(error, 'EEXIST')) throw error;
-      }
-
-      const evictMarker = path.join(evictDir, `${token}.owner`);
-      let holdsEvict = false;
-      try {
-        await mkdir(evictDir);
-        holdsEvict = true;
-        await writeFile(evictMarker, String(process.pid));
-      } catch (error) {
-        if (!holdsEvict && !isErrorCode(error, 'EEXIST')) throw error;
-        if (!holdsEvict) {
-          await tryCleanStaleEvictDir(evictDir);
-          await sleep(LOCK_POLL_MS);
-          continue;
-        }
-      }
-
-      try {
-        const owner = await inspectDataDirLock(lockFile);
-        if (owner.state === 'alive') {
-          throw new Error(
-            `data directory "${dataDir}" is already locked by running server (pid ${owner.pid})`,
-          );
-        }
-        if (owner.state === 'stale') {
-          await rm(lockFile, { force: true });
-          try {
-            await writeExclusiveLockFile(lockFile, payload);
-            return makeReleaser();
-          } catch (error) {
-            // Another starter won top-of-loop `wx` right after `rm`; loop around to inspect it cleanly.
-            if (!isErrorCode(error, 'EEXIST')) throw error;
-          }
-        }
-      } finally {
-        if (holdsEvict) {
-          await unlink(evictMarker).catch(() => undefined);
-          await rmdir(evictDir).catch(() => undefined);
-        }
-      }
-
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const releaseMutex = await tryAcquireEvictMutex(dataDir, evictDir, token);
+    if (!releaseMutex) {
+      await tryCleanStaleEvictDir(evictDir);
       await sleep(LOCK_POLL_MS);
+      continue;
     }
-    throw new Error(`could not acquire data directory lock at ${lockFile}`);
-  } catch (error) {
-    await beacon.close();
-    throw error;
+
+    try {
+      const exists = await stat(lockFile)
+        .then(() => true)
+        .catch((error: unknown) => {
+          if (isErrorCode(error, 'ENOENT')) return false;
+          throw error;
+        });
+
+      if (!exists) {
+        return await claimLock();
+      }
+
+      const owner = await inspectDataDirLock(lockFile);
+      if (owner.state === 'alive') {
+        throw new Error(
+          `data directory "${dataDir}" is already locked by running server (pid ${owner.pid})`,
+        );
+      }
+      if (owner.state === 'stale') {
+        await rm(lockFile, { force: true });
+        return await claimLock();
+      }
+    } finally {
+      await releaseMutex();
+    }
+
+    await sleep(LOCK_POLL_MS);
   }
+  throw new Error(`could not acquire data directory lock at ${lockFile}`);
 }
 
 async function inspectDataDirLock(
@@ -319,12 +348,14 @@ async function inspectDataDirLock(
     if (typeof parsed.lockPort === 'number' && typeof parsed.token === 'string') {
       const outcome = await probeLockBeacon(parsed.lockPort, parsed.token);
       if (outcome === 'matched') return { state: 'alive', pid: parsed.pid };
-      if (
-        outcome === 'timeout' &&
-        isProcessAlive(parsed.pid) &&
-        (await isProcessStopped(parsed.pid))
-      ) {
-        return { state: 'alive', pid: parsed.pid };
+      if (outcome === 'timeout' && isProcessAlive(parsed.pid)) {
+        if (await isProcessStopped(parsed.pid)) {
+          return { state: 'alive', pid: parsed.pid };
+        }
+        // Handle SIGCONT arriving right after the first probe timed out.
+        if ((await probeLockBeacon(parsed.lockPort, parsed.token)) === 'matched') {
+          return { state: 'alive', pid: parsed.pid };
+        }
       }
       return { state: 'stale' };
     }
