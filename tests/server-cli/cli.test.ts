@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { text } from 'node:stream/consumers';
@@ -14,7 +15,7 @@ import { boxes, sticky } from '../shared/helpers';
 import { makeTempDir, startTestServer } from './helpers';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const CURRENT_PROJECT_NAME = path.basename(PACKAGE_ROOT);
+const TSX_LOADER = createRequire(import.meta.url).resolve('tsx');
 const CLI_ENTRY = path.join(PACKAGE_ROOT, 'src/cli/index.ts');
 const flow = [
   sticky('a'),
@@ -27,12 +28,13 @@ vi.setConfig({ testTimeout: 30_000 });
 interface CliOptions {
   env: Record<string, string>;
   stdin?: string;
+  cwd?: string;
 }
 
-async function runCli(args: string[], { env, stdin = '' }: CliOptions) {
+async function runCli(args: string[], { env, stdin = '', cwd = PACKAGE_ROOT }: CliOptions) {
   const { WB_SERVER_URL: _url, WB_PORT: _port, WB_DATA_DIR: _dir, ...inherited } = process.env;
-  const child = spawn(process.execPath, ['--import', 'tsx', CLI_ENTRY, ...args], {
-    cwd: PACKAGE_ROOT,
+  const child = spawn(process.execPath, ['--import', TSX_LOADER, CLI_ENTRY, ...args], {
+    cwd,
     env: { ...inherited, ...env },
   });
   child.stdin.on('error', () => undefined).end(stdin);
@@ -223,22 +225,31 @@ describe('wb', () => {
   it('auto-tags current project, filters with --here, and summarizes projects', async () => {
     const { url } = await startTestServer();
     const env = { WB_SERVER_URL: url };
+    const projectDir = path.join(await makeTempDir(), 'sample-repo');
+    await mkdir(projectDir);
+    execFileSync('git', ['init', '-q'], { cwd: projectDir });
 
-    const auto = await wb(['create', '--title', 'Current Repo'], { env });
-    expect(auto.board.project).toBe(CURRENT_PROJECT_NAME);
+    const auto = await wb(['create', '--title', 'Current Repo'], { env, cwd: projectDir });
+    expect(auto.board.project).toBe('sample-repo');
 
-    const other = await wb(['create', '--title', 'Other Repo', '--project', 'other-app'], { env });
-    const bare = await wb(['create', '--title', 'Unassigned', '--no-project'], { env });
+    const other = await wb(['create', '--title', 'Other Repo', '--project', 'other-app'], {
+      env,
+      cwd: projectDir,
+    });
+    const bare = await wb(['create', '--title', 'Unassigned', '--no-project'], {
+      env,
+      cwd: projectDir,
+    });
     expect(bare.board.project).toBeUndefined();
 
-    const hereList = await wb(['list', '--here'], { env });
-    expect(hereList.boards).toMatchObject([{ id: auto.board.id, project: CURRENT_PROJECT_NAME }]);
+    const hereList = await wb(['list', '--here'], { env, cwd: projectDir });
+    expect(hereList.boards).toMatchObject([{ id: auto.board.id, project: 'sample-repo' }]);
 
-    const summary = await wb(['projects'], { env });
+    const summary = await wb(['projects'], { env, cwd: projectDir });
     expect(summary.unassignedCount).toBe(1);
     expect(summary.projects).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ project: 'agent-whiteboard', boardCount: 1 }),
+        expect.objectContaining({ project: 'sample-repo', boardCount: 1 }),
         expect.objectContaining({ project: 'other-app', boardCount: 1 }),
       ]),
     );
