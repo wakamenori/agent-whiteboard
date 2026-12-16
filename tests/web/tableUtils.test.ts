@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyOperations, createBoardDocument, getBoardProperties, isCard } from '../../src/shared';
-import { parsePropertyInput, sortCards, type SortKey } from '../../src/web/tableUtils';
+import { filterCardsByLabels, parsePropertyInput, sortCards, type SortKey } from '../../src/web/tableUtils';
 
 describe('parsePropertyInput', () => {
   it('clears blank values and preserves non-blank text verbatim', () => {
@@ -58,5 +58,39 @@ describe('sortCards', () => {
     expect(sortCards(cards, board.elements, definitions, null).map(card => card.id)).toEqual(['d', 'b', 'c', 'e', 'a']);
     ids('prop:size', 'desc');
     expect({ cards, elements: board.elements }).toEqual(original);
+  });
+});
+
+describe('table labels', () => {
+  const { board } = applyOperations(createBoardDocument({ title: 'Test' }), [
+    { op: 'defineLabel', label: { id: 'z', name: 'Apple', color: 'blue' } },
+    { op: 'defineLabel', label: { id: 'a', name: 'Pear', color: 'green' } },
+    { op: 'defineLabel', label: { id: 'b', name: 'Kiwi', color: 'pink' } },
+    { op: 'upsert', element: { type: 'shape', id: 'none' } },
+    { op: 'upsert', element: { type: 'sticky', id: 'pear', text: '', labelIds: ['a'] } },
+    { op: 'upsert', element: { type: 'shape', id: 'both', labelIds: ['z', 'a'] } },
+    { op: 'upsert', element: { type: 'shape', id: 'apple', labelIds: ['z'] } },
+    { op: 'upsert', element: { type: 'shape', id: 'kiwi', labelIds: ['b'] } },
+  ]);
+  const cards = Object.values(board.elements).filter(isCard);
+
+  it('shows all cards or only unlabeled cards, including on empty boards', () => {
+    expect(filterCardsByLabels(cards, [])).toEqual(cards);
+    expect(filterCardsByLabels(cards, 'unlabeled').map(card => card.id)).toEqual(['none']);
+    expect(filterCardsByLabels([], [])).toEqual([]);
+    expect(filterCardsByLabels([], 'unlabeled')).toEqual([]);
+    expect(filterCardsByLabels([], ['z'])).toEqual([]);
+  });
+
+  it('matches any selected label once and keeps the original order', () => {
+    expect(filterCardsByLabels(cards, ['z']).map(card => card.id)).toEqual(['both', 'apple']);
+    expect(filterCardsByLabels(cards, ['a', 'z']).map(card => card.id)).toEqual(['pear', 'both', 'apple']);
+  });
+
+  it('sorts by joined display names with unlabeled cards last in either direction', () => {
+    const ids = (direction: 'asc' | 'desc') =>
+      sortCards(cards, board.elements, [], { key: 'labels', direction }, board.labels).map(card => card.id);
+    expect(ids('asc')).toEqual(['apple', 'both', 'kiwi', 'pear', 'none']);
+    expect(ids('desc')).toEqual(['pear', 'kiwi', 'both', 'apple', 'none']);
   });
 });

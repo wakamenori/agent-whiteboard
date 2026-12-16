@@ -1,6 +1,7 @@
-import { createMemo, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { getElement, isCard } from '../../shared';
 import { Icon } from '../icons';
+import { CardLabelPicker, createLabels, LabelManager } from '../LabelEditor';
 import { AddProperty, createDefinitions, PropertyInput } from '../PropertyEditor';
 import type { Session } from '../session';
 import { sectionTitle } from '../tableUtils';
@@ -10,6 +11,7 @@ export function CardInspector(props: { session: Session }) {
   const { session } = props;
   const elements = () => session.board()!.elements;
   const definitions = createDefinitions(session);
+  const labels = createLabels(session);
   const selected = createMemo(() => {
     const [id] = session.selection();
     const item = id && session.selection().length === 1 && getElement(elements(), id);
@@ -18,6 +20,7 @@ export function CardInspector(props: { session: Session }) {
 
   return <Show when={selected()?.id} keyed>{_id => {
     const card = () => selected()!;
+    const [managing, setManaging] = createSignal(false);
     return <aside class="panel inspector" aria-label="Card properties">
       <details open>
         <summary>
@@ -30,6 +33,16 @@ export function CardInspector(props: { session: Session }) {
         <Show when={sectionTitle(card(), elements())}>{title =>
           <div class="inspector-section"><Icon name="section" size={15} />{title()}</div>
         }</Show>
+        <div class="inspector-field">
+          <div class="row">
+            <strong>Labels</strong>
+            <button class="manage-labels" aria-expanded={managing()} onClick={() => setManaging(!managing())}>
+              Manage labels <Icon name="down" size={14} />
+            </button>
+          </div>
+          <CardLabelPicker session={session} card={card()} labels={labels()} />
+          <Show when={managing()}><LabelManager session={session} labels={labels()} /></Show>
+        </div>
         <For each={definitions()}>{property =>
           <div class="inspector-field">
             <div class="row"><strong>{property.name}</strong><span class="muted">{property.type}</span></div>

@@ -1,7 +1,7 @@
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import { nanoid } from 'nanoid';
 import {
-  applyOperations, getBoardProperties, getElement, inCreationOrder, isCard,
+  applyOperations, getBoardLabels, getBoardProperties, getElement, inCreationOrder, isCard,
   type BoardDocument, type BoardOperation, type BoardStateResponse, type CardPropertiesPatch, type ElementPatch,
   type UpdateBoardMetaInput, type WsClientMessage, type WsServerMessage,
 } from '../shared';
@@ -28,6 +28,23 @@ export function restore(from: BoardDocument, to: BoardDocument, current: BoardDo
       operations.push({ op: 'defineProperty', property });
     }
   }
+  const fromLabels = new Map(getBoardLabels(from).map(label => [label.id, label]));
+  const toLabels = new Map(getBoardLabels(to).map(label => [label.id, label]));
+  const liveLabels = new Map(getBoardLabels(current).map(label => [label.id, label]));
+  for (const [id, label] of toLabels) {
+    const old = fromLabels.get(id);
+    const live = liveLabels.get(id);
+    if (!old || old.name !== label.name || old.color !== label.color) {
+      const restored = {
+        id,
+        name: live && old?.name === label.name ? live.name : label.name,
+        color: live && old?.color === label.color ? live.color : label.color,
+      };
+      operations.push({ op: 'defineLabel', label: restored });
+      liveLabels.set(id, restored);
+    }
+  }
+  const deleting = [...fromLabels.keys()].filter(id => !toLabels.has(id) && liveLabels.has(id));
   for (const id of Object.keys(from.elements)) {
     if (!getElement(to.elements, id) && getElement(current.elements, id)) operations.push({ op: 'delete', id });
   }
@@ -35,7 +52,9 @@ export function restore(from: BoardDocument, to: BoardDocument, current: BoardDo
     const { id } = element;
     const old = getElement(from.elements, id);
     if (!old) {
-      operations.push({ op: 'upsert', element });
+      const restored = isCard(element) && element.labelIds
+        ? { ...element, labelIds: element.labelIds.filter(key => liveLabels.has(key)) } : element;
+      operations.push({ op: 'upsert', element: restored });
     } else if (getElement(current.elements, id) && old !== element) {
       const patch: ElementPatch = {};
       if (isCard(old) && isCard(element) && old.properties !== element.properties) {
@@ -46,8 +65,19 @@ export function restore(from: BoardDocument, to: BoardDocument, current: BoardDo
         }
         if (Object.keys(values).length) patch.properties = values;
       }
+      if (isCard(old) && isCard(element) && old.labelIds !== element.labelIds) {
+        const fromIds = old.labelIds ?? [];
+        const toIds = element.labelIds ?? [];
+        const fromSet = new Set(fromIds);
+        const toSet = new Set(toIds);
+        // Both patch lists must reference live definitions. Deletions run after these updates.
+        const added = toIds.filter(key => !fromSet.has(key) && liveLabels.has(key) && toLabels.has(key));
+        const removed = fromIds.filter(key => !toSet.has(key) && liveLabels.has(key));
+        if (added.length) patch.addLabelIds = added;
+        if (removed.length) patch.removeLabelIds = removed;
+      }
       for (const field of new Set([...Object.keys(old), ...Object.keys(element)])) {
-        if (field === 'properties') continue;
+        if (field === 'properties' || field === 'labelIds') continue;
         const key = field as keyof typeof element;
         if (old[key] !== element[key]) Object.assign(patch, { [field]: element[key] ?? (field === 'label' ? '' : null) });
       }
@@ -59,6 +89,7 @@ export function restore(from: BoardDocument, to: BoardDocument, current: BoardDo
       operations.push({ op: 'deleteProperty', id });
     }
   }
+  for (const id of deleting) operations.push({ op: 'deleteLabel', id });
   return operations;
 }
 
@@ -178,10 +209,17 @@ export function createSession(id: string) {
   function commit(change: Change, record = true) {
     const before = board()!;
     try {
-      // The optimistic board, undo history and server must agree on the new column's id.
+      // The optimistic board, undo history and server must agree on new definition ids.
       if (Array.isArray(change)) {
-        change = change.map(op => op.op === 'defineProperty' && !op.property.id
-          ? { ...op, property: { ...op.property, id: 'prop_' + nanoid(8) } } : op);
+        change = change.map(op => {
+          if (op.op === 'defineProperty' && !op.property.id) {
+            return { ...op, property: { ...op.property, id: 'prop_' + nanoid(8) } };
+          }
+          if (op.op === 'defineLabel' && !op.label.id) {
+            return { ...op, label: { ...op.label, id: 'lbl_' + nanoid(8) } };
+          }
+          return op;
+        });
       }
       const after = Array.isArray(change)
         ? applyOperations(before, change).board

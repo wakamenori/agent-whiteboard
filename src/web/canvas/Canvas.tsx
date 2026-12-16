@@ -4,6 +4,7 @@ import {
   estimateElementSize, getElement, isBox, type BoardElement, type BoardElements, type BoxElement, type ElementPatch,
   type Point, type ShapeKind, type UpsertElementInput,
 } from '../../shared';
+import { createLabels } from '../LabelEditor';
 import type { Session } from '../session';
 import { arrange, duplicate, expanded, moveOperations, resize } from './actions';
 import { Box, content, Edge, position } from './Elements';
@@ -27,6 +28,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
   const { view, world, screen } = viewport;
   const { select, selection, commit } = session;
   const elements = () => session.board()!.elements;
+  const labels = createLabels(session);
   const [tool, setTool] = createSignal<Tool>('select');
   const [kind, setKind] = createSignal<ShapeKind>('rounded');
   const [space, setSpace] = createSignal(false);
@@ -307,6 +309,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
   function keyDown(event: KeyboardEvent) {
     if (event.isComposing || editingInput(event.target) || event.altKey) return;
     const key = event.key.toLowerCase();
+    if ((key === 'enter' || key === ' ') && event.target instanceof Element && event.target.closest('.inspector button, .inspector summary')) return;
     if (key === 'escape') {
       cancel();
       choose('select');
@@ -359,7 +362,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
           const box = () => { const item = e(); return item && isBox(item) ? item : undefined; };
           const edge = () => { const item = e(); return item?.type === 'connector' ? item : undefined; };
           return <>
-            <Show when={box()}>{item => <Box element={item()} selected={selection().includes(id)} editing={editing()?.id === id} finish={finish} />}</Show>
+            <Show when={box()}>{item => <Box element={item()} labels={labels()} selected={selection().includes(id)} editing={editing()?.id === id} finish={finish} />}</Show>
             <Show when={edge()}>{item => <Edge element={item()} elements={visible()} labelPos={labelPositions()[id]} selected={selection().includes(id)} editing={editing()?.id === id} finish={finish} />}</Show>
           </>;
         }}</For>

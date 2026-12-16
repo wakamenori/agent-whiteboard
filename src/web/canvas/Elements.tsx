@@ -1,8 +1,9 @@
-import { createMemo, createUniqueId, onMount, Show, type JSX } from 'solid-js';
+import { createMemo, createUniqueId, For, onMount, Show, type JSX } from 'solid-js';
 import {
   BODY_FONT_PX, LABEL_FONT_PX, LINE_HEIGHT, SECTION_HEADER_HEIGHT, SECTION_PADDING, SHAPE_INSCRIBE_FACTOR, TEXT_FONT_PX,
-  type BoardElement, type BoardElements, type BoxElement, type ConnectorElement, type Point,
+  isCard, type BoardElement, type BoardElements, type BoxElement, type ConnectorElement, type Point,
 } from '../../shared';
+import { LabelPill, type Labels } from '../LabelEditor';
 import { connection, palette, type Rect } from './geometry';
 
 export function position(rect: Rect): JSX.CSSProperties {
@@ -51,8 +52,12 @@ interface ItemProps {
   finish: (text?: string) => void;
 }
 
-export function Box(props: ItemProps & { element: BoxElement }) {
+export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) {
   const item = () => props.element;
+  const cardLabels = createMemo(() => {
+    const e = item();
+    return isCard(e) && e.labelIds ? e.labelIds.flatMap(id => props.labels.get(id) ?? []) : [];
+  });
   const shape = () => {
     const e = item();
     return e.type === 'shape' ? e.shape : '';
@@ -69,12 +74,19 @@ export function Box(props: ItemProps & { element: BoxElement }) {
       '--header': SECTION_HEADER_HEIGHT + 'px', '--gutter': SECTION_PADDING + 'px',
     };
   });
-  return <div data-id={item().id} class={`box ${item().type} ${shape()}`} style={style()}
-    classList={{ selected: props.selected, editing: props.editing }}>
+  return <div data-id={item().id} class="box" style={style()} classList={{
+    [item().type]: true, [shape()]: !!shape(),
+    selected: props.selected, editing: props.editing, 'has-labels': !!cardLabels().length,
+  }}>
     <Show when={shape() === 'diamond'}>
       <svg class="rhombus" viewBox="0 0 100 100" preserveAspectRatio="none">
         <polygon points="50,0 100,50 50,100 0,50" fill="var(--fill)" stroke="var(--ink)" vector-effect="non-scaling-stroke" stroke-width="2" />
       </svg>
+    </Show>
+    <Show when={cardLabels().length}>
+      <div class="card-labels">
+        <For each={cardLabels()}>{label => <LabelPill label={label} />}</For>
+      </div>
     </Show>
     <div class="content">
       <InlineText element={item()} editing={props.editing} finish={props.finish} />

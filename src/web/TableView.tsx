@@ -1,10 +1,11 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
-import { getElement, isCard, type CardElement, type PropertyDefinition } from '../shared';
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { getBoardLabels, getElement, isCard, type CardElement, type PropertyDefinition } from '../shared';
 import { palette } from './canvas/geometry';
 import { Icon } from './icons';
+import { CardLabelPicker, createLabels, LabelManager, LabelPill, type Labels } from './LabelEditor';
 import { AddProperty, createDefinitions, editKey, PropertyInput } from './PropertyEditor';
 import type { Session } from './session';
-import { sectionTitle, sortCards, type CardSort, type SortKey } from './tableUtils';
+import { filterCardsByLabels, sectionTitle, sortCards, type CardSort, type LabelFilter, type SortKey } from './tableUtils';
 
 function CardText(props: { session: Session; card: CardElement }) {
   const [draft, setDraft] = createSignal<string>();
@@ -24,13 +25,56 @@ function CardText(props: { session: Session; card: CardElement }) {
   </div>;
 }
 
+function LabelCell(props: { session: Session; card: CardElement; labels: Labels }) {
+  const [open, setOpen] = createSignal(false);
+  return <td class="label-cell" onKeyDown={event => { if (event.key === 'Escape') setOpen(false); }}>
+    <div class="cell-labels">
+      <For each={props.card.labelIds}>{id =>
+        <Show when={props.labels.get(id)}>{label =>
+          <LabelPill label={label()} onRemove={() => props.session.commit([
+            { op: 'update', id: props.card.id, patch: { removeLabelIds: [id] } },
+          ])} />
+        }</Show>
+      }</For>
+      <button class="add-label" aria-label="Add labels" title="Add labels" aria-expanded={open()}
+        onClick={() => setOpen(!open())}><Icon name={open() ? 'minus' : 'plus'} size={15} /></button>
+    </div>
+    <Show when={open()}>
+      <CardLabelPicker session={props.session} card={props.card} labels={props.labels} />
+    </Show>
+  </td>;
+}
+
 export function TableView(props: { session: Session }) {
   const { session } = props;
   const elements = () => session.board()!.elements;
   const definitions = createDefinitions(session);
+  const labels = createLabels(session);
+  const cards = createMemo(() => Object.values(elements()).filter(isCard));
+  const counts = createMemo(() => {
+    const byId = new Map<string, number>();
+    let unlabeled = 0;
+    for (const card of cards()) {
+      if (!card.labelIds?.length) unlabeled++;
+      for (const id of card.labelIds ?? []) byId.set(id, (byId.get(id) ?? 0) + 1);
+    }
+    return { byId, unlabeled };
+  });
+  const [filter, setFilter] = createSignal<LabelFilter>([]);
+  createEffect(() => {
+    const selected = filter();
+    if (selected === 'unlabeled') return;
+    const remaining = selected.filter(id => labels().has(id));
+    if (remaining.length !== selected.length) setFilter(remaining);
+  });
+  function toggle(id: string) {
+    const selected = filter();
+    if (selected === 'unlabeled') setFilter([id]);
+    else setFilter(selected.includes(id) ? selected.filter(key => key !== id) : [...selected, id]);
+  }
   const [sort, setSort] = createSignal<CardSort | null>(null);
-  const ids = createMemo(() => sortCards(Object.values(elements()).filter(isCard), elements(), definitions(), sort())
-    .map(card => card.id));
+  const ids = createMemo(() => sortCards(filterCardsByLabels(cards(), filter()), elements(), definitions(), sort(),
+    getBoardLabels(session.board()!)).map(card => card.id));
 
   onMount(() => {
     function undo(event: KeyboardEvent) {
@@ -69,10 +113,29 @@ export function TableView(props: { session: Session }) {
   }
 
   return <div class="table-view">
+    <div class="label-filters" role="group" aria-label="Filter by label">
+      <button aria-pressed={!filter().length} onClick={() => setFilter([])}>All <span>{cards().length}</span></button>
+      <For each={[...labels().keys()]}>{id =>
+        <LabelPill label={labels().get(id)!} count={counts().byId.get(id) ?? 0}
+          active={filter() !== 'unlabeled' && filter().includes(id)} onToggle={() => toggle(id)} />
+      }</For>
+      <button aria-pressed={filter() === 'unlabeled'} onClick={() => setFilter(filter() === 'unlabeled' ? [] : 'unlabeled')}>
+        No label <span>{counts().unlabeled}</span>
+      </button>
+      <button class="manage-labels" popovertarget="board-labels" title="Manage labels">Labels <Icon name="down" size={14} /></button>
+    </div>
+    <div id="board-labels" popover="auto" class="label-popover">
+      <div class="row">
+        <strong>Manage labels</strong>
+        <button popovertarget="board-labels" popovertargetaction="hide" aria-label="Close"><Icon name="close" size={16} /></button>
+      </div>
+      <LabelManager session={session} labels={labels()} />
+    </div>
     <table aria-label="Board cards">
       <thead><tr>
         <Header field="text" label="Card" />
         <Header field="section" label="Section" />
+        <Header field="labels" label="Labels" />
         <For each={definitions()}>{property =>
           <Header field={`prop:${property.id}`} label={property.name} property={property} />
         }</For>
@@ -91,6 +154,7 @@ export function TableView(props: { session: Session }) {
             <tr classList={{ selected: session.selection().includes(id) }} onClick={select} onFocusIn={select}>
               <td><CardText session={session} card={card()} /></td>
               <td class="section-cell">{sectionTitle(card(), elements()) || '—'}</td>
+              <LabelCell session={session} card={card()} labels={labels()} />
               <For each={definitions()}>{property =>
                 <td><PropertyInput session={session} card={card()} property={property} /></td>
               }</For>
@@ -101,8 +165,11 @@ export function TableView(props: { session: Session }) {
       </tbody>
     </table>
     <Show when={!ids().length}>
-      <div class="empty"><Icon name="sticky" size={28} /><h2>No cards yet</h2>
-        <p>Add a sticky note or shape on the canvas to see it here.</p>
+      <div class="empty"><Icon name="sticky" size={28} />
+        <Show when={cards().length} fallback={<><h2>No cards yet</h2><p>Add a sticky note or shape on the canvas to see it here.</p></>}>
+          <h2>No matching cards</h2>
+          <button onClick={() => setFilter([])}>Clear filter</button>
+        </Show>
       </div>
     </Show>
   </div>;
