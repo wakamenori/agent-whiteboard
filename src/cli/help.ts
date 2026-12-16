@@ -1,3 +1,4 @@
+import { DEFAULT_PORT } from '../server/app';
 import { COLOR_TOKENS, ConnectorHeadSchema, FontSizeSchema, ShapeKindSchema } from '../shared/index';
 
 const OPERATIONS_HELP = `Operations (JSON):
@@ -42,8 +43,9 @@ Labels, any number per sticky or shape:
   A batch applies completely or not at all.`;
 
 const COMMAND_HELP: Record<string, string> = {
-  serve: `wb serve [--port 4173] [--data-dir <dir>]
+  serve: `wb serve [--port ${DEFAULT_PORT}] [--data-dir <dir>]
   Run the server in the foreground until Ctrl+C.
+  If --port and WB_PORT are omitted and ${DEFAULT_PORT} is busy, falls back to the next free port.
   Prints {"url","dataDir","pid"}`,
   list: `wb list [--project <name> | --here]
   List boards, most recently updated first. --here filters by the current git repo (or cwd).
@@ -77,7 +79,7 @@ wb get --focused
 const GLOBAL_HELP = `Every command but "serve" starts a background server if none is running. It logs to
 <data-dir>/server.log, including the pid to stop it with.
   --no-autostart  fail instead of starting a server
-  WB_PORT         server port (default 4173)
+  WB_PORT         server port (default ${DEFAULT_PORT}; falls back to a free port when unset)
   WB_DATA_DIR     where boards are stored (default ~/.agent-whiteboard)
   WB_SERVER_URL   use the server at this URL and never start one
 

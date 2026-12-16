@@ -7,6 +7,8 @@ import { text } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { DEFAULT_PORT } from '../../src/server/app';
+import { readServerInfo, writeServerInfo } from '../../src/server/runtime';
 import { sticky } from '../shared/helpers';
 import { makeTempDir, startTestServer } from './helpers';
 
@@ -192,24 +194,35 @@ describe('wb', () => {
   });
 });
 
+async function readServerPids(dataDir: string): Promise<number[]> {
+  return (await readFile(path.join(dataDir, 'server.log'), 'utf8'))
+    .split('\n')
+    .filter((line) => line.startsWith('{"url"'))
+    .map((line) => (JSON.parse(line) as { pid: number }).pid);
+}
+
+function stopSpawnedServers(dataDir: string): void {
+  onTestFinished(async () => {
+    for (const pid of await readServerPids(dataDir).catch(() => [])) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // already exited
+      }
+    }
+  });
+}
+
 describe('server start', () => {
   it('starts a background server once and reuses it', async () => {
     const dataDir = await makeTempDir();
     const env = { WB_PORT: String(await getFreePort()), WB_DATA_DIR: dataDir };
     expect((await wbError(['list', '--no-autostart'], { env })).error).toContain('wb serve');
-
-    const readPids = async () =>
-      (await readFile(path.join(dataDir, 'server.log'), 'utf8'))
-        .split('\n')
-        .filter((line) => line.startsWith('{"url"'))
-        .map((line) => (JSON.parse(line) as { pid: number }).pid);
-    onTestFinished(async () => {
-      for (const pid of await readPids()) process.kill(pid, 'SIGTERM');
-    });
+    stopSpawnedServers(dataDir);
 
     const { board } = await wb(['create', '--title', 'Auto'], { env });
     expect((await wb(['list'], { env })).boards).toMatchObject([{ id: board.id }]);
-    expect(await readPids()).toHaveLength(1);
+    expect(await readServerPids(dataDir)).toHaveLength(1);
   });
 
   it('reports a port that something else is using', async () => {
@@ -237,5 +250,46 @@ describe('server start', () => {
     await new Promise((resolve) => socket.addEventListener('open', resolve));
     child.kill('SIGTERM');
     expect(await Promise.race([exited, sleep(5000, 'still running')])).toEqual({ code: 0, signal: null });
+    expect(await readServerInfo(dataDir)).toBeNull();
+  });
+
+  it('falls back when the default port is busy and starts only one server under concurrent CLI calls', async () => {
+    const blocker = createServer((_req, res) => res.end('occupied'));
+    const blockedByTest = await new Promise<boolean>((resolve) => {
+      blocker.once('error', () => resolve(false));
+      blocker.listen(DEFAULT_PORT, '127.0.0.1', () => resolve(true));
+    });
+    if (blockedByTest) onTestFinished(() => void blocker.close());
+
+    const dataDir = await makeTempDir();
+    const env = { WB_DATA_DIR: dataDir };
+    stopSpawnedServers(dataDir);
+
+    const [first, second] = await Promise.all([
+      wb(['create', '--title', 'First'], { env }),
+      wb(['create', '--title', 'Second'], { env }),
+    ]);
+    const info = await readServerInfo(dataDir);
+    expect(info).not.toBeNull();
+    expect(info!.port).not.toBe(DEFAULT_PORT);
+    expect(first.url).toBe(`${info!.url}/b/${first.board.id}`);
+    expect(second.url).toBe(`${info!.url}/b/${second.board.id}`);
+    expect((await wb(['list'], { env })).boards).toHaveLength(2);
+    expect(await readServerPids(dataDir)).toHaveLength(1);
+  });
+
+  it('recovers automatically when server.json points to a dead server', async () => {
+    const dataDir = await makeTempDir();
+    const deadPort = await getFreePort();
+    await writeServerInfo(dataDir, { url: `http://127.0.0.1:${deadPort}`, port: deadPort, pid: 999_999 });
+
+    const env = { WB_DATA_DIR: dataDir };
+    stopSpawnedServers(dataDir);
+
+    const created = await wb(['create', '--title', 'Recovered'], { env });
+    const info = await readServerInfo(dataDir);
+    expect(info).not.toBeNull();
+    expect(info!.pid).not.toBe(999_999);
+    expect(created.url).toBe(`${info!.url}/b/${created.board.id}`);
   });
 });

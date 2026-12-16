@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
@@ -416,5 +417,27 @@ describe('static files', () => {
     const response = await fetch(`${url}/b/board_x`);
     expect(response.status).toBe(404);
     expect(await response.text()).toContain('npm run build:web');
+  });
+});
+
+describe('port fallback', () => {
+  it('falls back to a free port when allowPortFallback is enabled', async () => {
+    const occupied = createServer((_req, res) => res.end('busy'));
+    await new Promise<void>((resolve) => occupied.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void occupied.close());
+    const busyPort = (occupied.address() as AddressInfo).port;
+
+    await expect(
+      createWhiteboardServer({ port: busyPort, dataDir: await makeTempDir() }),
+    ).rejects.toMatchObject({ code: 'EADDRINUSE' });
+
+    const server = await createWhiteboardServer({
+      port: busyPort,
+      allowPortFallback: true,
+      dataDir: await makeTempDir(),
+    });
+    onTestFinished(() => server.close());
+    expect(server.port).not.toBe(busyPort);
+    expect((await call(server.url, 'GET', '/api/health')).status).toBe(200);
   });
 });
