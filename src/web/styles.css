@@ -289,16 +289,40 @@ dialog input { margin-top: 8px; }
   border-radius: 3px;
   background: white;
 }
-.handles .nw { left: 0; top: 0; cursor: nwse-resize; }
-.handles .ne { left: 100%; top: 0; cursor: nesw-resize; }
-.handles .se { left: 100%; top: 100%; cursor: nwse-resize; }
-.handles .sw { left: 0; top: 100%; cursor: nesw-resize; }
-.handles [data-handle=link] { width: 15px; height: 15px; border-radius: 50%; background: var(--accent); border: 2.5px solid white; cursor: crosshair; box-shadow: 0 1px 5px #41218344; transition: scale .1s ease, box-shadow .1s ease; }
+.handles .edge {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  transform: none;
+}
+.handles .edge::after {
+  content: "";
+  position: absolute;
+  background: white;
+  border: 2px solid var(--accent);
+  border-radius: 99px;
+  transition: transform .1s ease, background-color .1s ease;
+}
+.handles .edge:hover::after { background: var(--accent); }
+.handles .edge-n, .handles .edge-s { left: 8px; right: 8px; width: auto; height: 12px; cursor: ns-resize; }
+.handles .edge-n { top: -6px; }
+.handles .edge-s { bottom: -6px; }
+.handles .edge-n::after, .handles .edge-s::after { left: 50%; top: 50%; width: 22px; height: 6px; transform: translate(-50%, -50%); }
+.handles .edge-e, .handles .edge-w { top: 8px; bottom: 8px; height: auto; width: 12px; cursor: ew-resize; }
+.handles .edge-e { right: -6px; }
+.handles .edge-w { left: -6px; }
+.handles .edge-e::after, .handles .edge-w::after { left: 50%; top: 50%; width: 6px; height: 22px; transform: translate(-50%, -50%); }
+.handles .edge:hover { scale: 1; }
+.handles .nw { left: 0; top: 0; cursor: nwse-resize; z-index: 1; }
+.handles .ne { left: 100%; top: 0; cursor: nesw-resize; z-index: 1; }
+.handles .se { left: 100%; top: 100%; cursor: nwse-resize; z-index: 1; }
+.handles .sw { left: 0; top: 100%; cursor: nesw-resize; z-index: 1; }
+.handles [data-handle=link] { width: 15px; height: 15px; border-radius: 50%; background: var(--accent); border: 2.5px solid white; cursor: crosshair; box-shadow: 0 1px 5px #41218344; transition: scale .1s ease, box-shadow .1s ease; z-index: 2; }
 .handles [data-handle=link]:hover { scale: 1.3; box-shadow: 0 0 0 4px #7044ee2e, 0 2px 6px #41218355; }
-.handles .n { top: -10px; left: 50%; }
-.handles .e { top: 50%; left: calc(100% + 10px); }
-.handles .s { top: calc(100% + 10px); left: 50%; }
-.handles .w { top: 50%; left: -10px; }
+.handles .link-n { top: -20px; left: 50%; }
+.handles .link-e { top: 50%; left: calc(100% + 20px); }
+.handles .link-s { top: calc(100% + 20px); left: 50%; }
+.handles .link-w { top: 50%; left: -20px; }
 .handles span:hover { scale: 1.2; }
 .snap-ring { position: absolute; pointer-events: none; border-radius: 10px; outline: 2.5px solid var(--accent); box-shadow: 0 0 0 6px #7044ee24; }
 

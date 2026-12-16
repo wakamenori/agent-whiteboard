@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardElements } from '../../src/shared';
+import { resize } from '../../src/web/canvas/actions';
 import { connection, resolveEdgeLabelPositions, snapTarget } from '../../src/web/canvas/geometry';
 
 describe('resolveEdgeLabelPositions', () => {
@@ -62,5 +63,21 @@ describe('snapTarget', () => {
 
   it('returns undefined when outside snap radius of all boxes', () => {
     expect(snapTarget(elements, { x: 900, y: 900 }, 'a', 32)).toBeUndefined();
+  });
+});
+
+describe('resize', () => {
+  const box = { id: 'b', type: 'shape' as const, shape: 'rounded' as const, x: 100, y: 100, width: 200, height: 100, text: 'B', color: 'white' as const, sectionId: null, zIndex: 1 };
+
+  it('resizes single edges along one axis only', () => {
+    expect(resize(box, 'e', { x: 40, y: 99 })).toMatchObject({ x: 100, y: 100, width: 240, height: 100 });
+    expect(resize(box, 'w', { x: 40, y: 99 })).toMatchObject({ x: 140, y: 100, width: 160, height: 100 });
+    expect(resize(box, 's', { x: 99, y: 30 })).toMatchObject({ x: 100, y: 100, width: 200, height: 130 });
+    expect(resize(box, 'n', { x: 99, y: 30 })).toMatchObject({ x: 100, y: 130, width: 200, height: 70 });
+  });
+
+  it('resizes corners along both axes', () => {
+    expect(resize(box, 'se', { x: 20, y: 10 })).toMatchObject({ x: 100, y: 100, width: 220, height: 110 });
+    expect(resize(box, 'nw', { x: 20, y: 10 })).toMatchObject({ x: 120, y: 110, width: 180, height: 90 });
   });
 });

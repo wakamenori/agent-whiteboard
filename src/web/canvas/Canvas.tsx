@@ -384,8 +384,9 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       <Show when={snapRect()}>{rect => <div class="snap-ring" style={position(rect())} />}</Show>
       <Show when={canManage() && single() && selectionRect()}>{rect =>
         <div class="handles" style={position(rect())}>
+          <For each={['n', 'e', 's', 'w']}>{edge => <span class={`edge edge-${edge}`} data-handle={edge} />}</For>
           <For each={['nw', 'ne', 'se', 'sw']}>{corner => <span class={corner} data-handle={corner} />}</For>
-          <For each={['n', 'e', 's', 'w']}>{side => <span class={side} data-handle="link" title="Drag to connect" />}</For>
+          <For each={['n', 'e', 's', 'w']}>{side => <span class={`link-${side}`} data-handle="link" title="Drag to connect" />}</For>
         </div>
       }</Show>
       <Show when={marquee()}>{rect => <div class="marquee" style={position(rect())} />}</Show>

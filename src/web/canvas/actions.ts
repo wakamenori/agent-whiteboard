@@ -47,12 +47,20 @@ export function arrange(elements: BoardElements, items: BoardElement[], mode: La
   return Array.from(groups.values(), elementIds => ({ ...op, elementIds }));
 }
 
-export function resize(box: BoxElement, corner: string, delta: Point): BoxElement {
-  const west = corner.includes('w');
-  const north = corner.includes('n');
-  const width = Math.max(32, box.width + (west ? -delta.x : delta.x));
-  const height = Math.max(28, box.height + (north ? -delta.y : delta.y));
-  return { ...box, width, height, x: box.x + (west ? box.width - width : 0), y: box.y + (north ? box.height - height : 0) };
+export function resize(box: BoxElement, handle: string, delta: Point): BoxElement {
+  const west = handle.includes('w');
+  const east = handle.includes('e');
+  const north = handle.includes('n');
+  const south = handle.includes('s');
+  const width = west || east ? Math.max(32, box.width + (west ? -delta.x : delta.x)) : box.width;
+  const height = north || south ? Math.max(28, box.height + (north ? -delta.y : delta.y)) : box.height;
+  return {
+    ...box,
+    width,
+    height,
+    x: box.x + (west ? box.width - width : 0),
+    y: box.y + (north ? box.height - height : 0),
+  };
 }
 
 export function moveOperations(elements: BoardElements, moved: BoardElements, resizing: boolean): BoardOperation[] {
