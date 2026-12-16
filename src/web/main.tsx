@@ -12,7 +12,11 @@ function App() {
     window.addEventListener('popstate', route);
     return () => window.removeEventListener('popstate', route);
   });
-  return <Show when={id()} keyed fallback={<Home />}>{boardId => <Board id={boardId} />}</Show>;
+  return (
+    <Show when={id()} keyed fallback={<Home />}>
+      {(boardId) => <Board id={boardId} />}
+    </Show>
+  );
 }
 
 render(() => <App />, document.getElementById('root')!);

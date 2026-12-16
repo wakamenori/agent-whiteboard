@@ -25,8 +25,20 @@ interface BoxMetrics {
   maxWidth: number;
 }
 
-const STICKY_METRICS: BoxMetrics = { fontPx: BODY_FONT_PX, padding: 16, minWidth: 160, minHeight: 120, maxWidth: 280 };
-const SHAPE_METRICS: BoxMetrics = { fontPx: BODY_FONT_PX, padding: 16, minWidth: 140, minHeight: 64, maxWidth: 280 };
+const STICKY_METRICS: BoxMetrics = {
+  fontPx: BODY_FONT_PX,
+  padding: 16,
+  minWidth: 160,
+  minHeight: 120,
+  maxWidth: 280,
+};
+const SHAPE_METRICS: BoxMetrics = {
+  fontPx: BODY_FONT_PX,
+  padding: 16,
+  minWidth: 140,
+  minHeight: 64,
+  maxWidth: 280,
+};
 
 /** How much larger than its text area a shape must be for the text to stay inside the outline. */
 export const SHAPE_INSCRIBE_FACTOR: Record<ShapeKind, number> = {
@@ -36,7 +48,7 @@ export const SHAPE_INSCRIBE_FACTOR: Record<ShapeKind, number> = {
   diamond: 2,
 };
 
-const ZERO_WIDTH = /[\p{M}\u200B-\u200D\u2060\uFE00-\uFE0F]/u;
+const COMBINING_MARK = /^\p{M}$/u;
 // Half-width katakana (U+FF61-FF9F) is deliberately outside these ranges.
 const FULL_WIDTH =
   /[\u1100-\u115F\u2190-\u27BF\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF01-\uFF60\uFFE0-\uFFE6\u{1F000}-\u{1FAFF}\u{20000}-\u{3FFFD}]/u;
@@ -45,10 +57,19 @@ const FULL_WIDTH =
 const FULL_WIDTH_EM = 1.1;
 const NARROW_EM = FULL_WIDTH_EM / 2;
 
+function isZeroWidthCodePoint(char: string): boolean {
+  const code = char.codePointAt(0);
+  if (code === undefined) return false;
+  if ((code >= 0x200b && code <= 0x200d) || code === 0x2060 || (code >= 0xfe00 && code <= 0xfe0f)) {
+    return true;
+  }
+  return COMBINING_MARK.test(char);
+}
+
 function measureEm(text: string): number {
   let em = 0;
   for (const char of text) {
-    if (ZERO_WIDTH.test(char)) continue;
+    if (isZeroWidthCodePoint(char)) continue;
     em += FULL_WIDTH.test(char) ? FULL_WIDTH_EM : NARROW_EM;
   }
   return em;
@@ -104,7 +125,11 @@ function wrapLine(line: string, maxEm: number): number[] {
 }
 
 /** Estimated size of `text` without padding, honouring `\n` and wrapping at `maxWidth`. */
-export function measureText(text: string, fontPx: number, maxWidth = Number.POSITIVE_INFINITY): Size {
+export function measureText(
+  text: string,
+  fontPx: number,
+  maxWidth = Number.POSITIVE_INFINITY,
+): Size {
   const maxEm = Math.max(maxWidth / fontPx, FULL_WIDTH_EM);
   const lines = text.split(/\r\n|\r|\n/).flatMap((line) => wrapLine(line, maxEm));
   return {
@@ -138,7 +163,8 @@ export function estimateElementSize(
 
   const metrics = boxMetrics(type, options.fontSize ?? 'md');
   const factor = type === 'shape' ? SHAPE_INSCRIBE_FACTOR[options.shape ?? 'rectangle'] : 1;
-  const innerMaxWidth = (options.width === undefined ? metrics.maxWidth : options.width / factor) - metrics.padding * 2;
+  const innerMaxWidth =
+    (options.width === undefined ? metrics.maxWidth : options.width / factor) - metrics.padding * 2;
   const content = measureText(text, metrics.fontPx, innerMaxWidth);
   const outer = (inner: number) => Math.ceil((inner + metrics.padding * 2) * factor);
   return {
@@ -154,6 +180,12 @@ function boxMetrics(type: 'sticky' | 'shape' | 'text', fontSize: FontSize): BoxM
     case 'shape':
       return SHAPE_METRICS;
     case 'text':
-      return { fontPx: TEXT_FONT_PX[fontSize], padding: 4, minWidth: 24, minHeight: 0, maxWidth: 640 };
+      return {
+        fontPx: TEXT_FONT_PX[fontSize],
+        padding: 4,
+        minWidth: 24,
+        minHeight: 0,
+        maxWidth: 640,
+      };
   }
 }

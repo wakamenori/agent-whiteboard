@@ -28,19 +28,38 @@ const paths = {
 };
 
 export function Icon(props: { name: keyof typeof paths; size?: number; fill?: string }) {
-  return <svg aria-hidden="true" width={props.size ?? 18} height={props.size ?? 18} viewBox="0 0 24 24"
-    fill={props.fill ?? 'none'} stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d={paths[props.name]} />
-  </svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      width={props.size ?? 18}
+      height={props.size ?? 18}
+      viewBox="0 0 24 24"
+      fill={props.fill ?? 'none'}
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d={paths[props.name]} />
+    </svg>
+  );
 }
 
 export function Logo() {
-  return <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
-    <rect x="2" y="5" width="24" height="24" rx="6" fill="#30265c" transform="rotate(-9 14 17)" />
-    <g transform="rotate(7 19 16)">
-      <path d="M6 9Q6 3 12 3H26Q32 3 32 9V22L25 29H12Q6 29 6 23Z" fill="#7054f4"/>
-      <path d="M25 29V24Q25 22 27 22H32Z" fill="#c9c1ff"/>
-      <path d="M12 18Q16 7 17 15T26 11" fill="none" stroke="white" stroke-width="2.7" stroke-linecap="round"/>
-    </g>
-  </svg>;
+  return (
+    <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+      <rect x="2" y="5" width="24" height="24" rx="6" fill="#30265c" transform="rotate(-9 14 17)" />
+      <g transform="rotate(7 19 16)">
+        <path d="M6 9Q6 3 12 3H26Q32 3 32 9V22L25 29H12Q6 29 6 23Z" fill="#7054f4" />
+        <path d="M25 29V24Q25 22 27 22H32Z" fill="#c9c1ff" />
+        <path
+          d="M12 18Q16 7 17 15T26 11"
+          fill="none"
+          stroke="white"
+          stroke-width="2.7"
+          stroke-linecap="round"
+        />
+      </g>
+    </svg>
+  );
 }

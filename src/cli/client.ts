@@ -75,11 +75,16 @@ export class ApiClient {
     try {
       payload = JSON.parse(text);
     } catch {
-      throw new CliError(`unexpected response from ${describeRequest(method, pathname)}`, { status: response.status });
+      throw new CliError(`unexpected response from ${describeRequest(method, pathname)}`, {
+        status: response.status,
+      });
     }
     if (!response.ok) {
       const { error, ...details } = payload as { error?: string };
-      throw new CliError(error ?? `${describeRequest(method, pathname)} failed`, { status: response.status, ...details });
+      throw new CliError(error ?? `${describeRequest(method, pathname)} failed`, {
+        status: response.status,
+        ...details,
+      });
     }
     return payload;
   }
@@ -92,11 +97,16 @@ function describeRequest(method: string, pathname: string): string {
 async function probeServer(baseUrl: string): Promise<ProbeStatus> {
   let response: Response;
   try {
-    response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
+    response = await fetch(`${baseUrl}/api/health`, {
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+    });
   } catch {
     return 'down';
   }
-  const health = (await response.json().catch(() => null)) as { ok?: unknown; version?: unknown } | null;
+  const health = (await response.json().catch(() => null)) as {
+    ok?: unknown;
+    version?: unknown;
+  } | null;
   if (health?.ok === true && typeof health.version === 'string') return 'whiteboard';
   return 'other';
 }
@@ -153,5 +163,7 @@ async function startServer(
     if (url) return url;
     await sleep(POLL_INTERVAL_MS);
   }
-  throw new CliError(`the server did not start${location}: ${spawnError?.message ?? `see ${logFile}`}`);
+  throw new CliError(
+    `the server did not start${location}: ${spawnError?.message ?? `see ${logFile}`}`,
+  );
 }

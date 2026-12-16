@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
+import { ZodError } from 'zod';
 import { createWhiteboardServer } from '../../src/server/app';
 import { BoardStore } from '../../src/server/store';
 import {
@@ -11,6 +12,7 @@ import {
   BoardStateResponseSchema,
   WsServerMessageSchema,
   type BoardDocument,
+  type BoardSummary,
   type WsClientMessage,
   type WsServerMessage,
 } from '../../src/shared';
@@ -19,12 +21,32 @@ import { makeTempDir, startTestServer } from './helpers';
 
 const MISSING_ID = 'board_missing';
 
-async function call(url: string, method: string, pathname: string, body?: unknown) {
+interface TestApiBody {
+  ok?: boolean;
+  version?: string;
+  focusedBoardId?: string | null;
+  board: BoardDocument;
+  boards?: BoardSummary[];
+  selectedIds?: string[];
+  createdIds?: string[];
+  deletedIds?: string[];
+  deleted?: boolean;
+  error?: string;
+  code?: string;
+  operationIndex?: number;
+}
+
+async function call<T = TestApiBody>(
+  url: string,
+  method: string,
+  pathname: string,
+  body?: unknown,
+) {
   const response = await fetch(`${url}${pathname}`, {
     method,
     body: body === undefined || typeof body === 'string' ? body : JSON.stringify(body),
   });
-  return { status: response.status, body: (await response.json()) as any };
+  return { status: response.status, body: (await response.json()) as T };
 }
 
 async function createBoard(url: string, input: object = { title: 'Test' }): Promise<BoardDocument> {
@@ -34,7 +56,10 @@ async function createBoard(url: string, input: object = { title: 'Test' }): Prom
 }
 
 /** `fetch` does not allow setting `Host`. */
-function statusWithHeaders(url: string, headers: Record<string, string>): Promise<number | undefined> {
+function statusWithHeaders(
+  url: string,
+  headers: Record<string, string>,
+): Promise<number | undefined> {
   return new Promise((resolve, reject) => {
     request(`${url}/api/boards`, { headers }, (res) => {
       res.resume();
@@ -48,7 +73,14 @@ function statusWithHeaders(url: string, headers: Record<string, string>): Promis
 async function connectClient(url: string) {
   const socket = new WebSocket(`${url.replace('http', 'ws')}/ws`);
   const messages: WsServerMessage[] = [];
-  socket.on('message', (data) => messages.push(WsServerMessageSchema.parse(JSON.parse(data.toString()))));
+  socket.on('message', (data) => {
+    const raw = Buffer.isBuffer(data)
+      ? data.toString('utf8')
+      : Array.isArray(data)
+        ? Buffer.concat(data).toString('utf8')
+        : Buffer.from(data).toString('utf8');
+    messages.push(WsServerMessageSchema.parse(JSON.parse(raw)));
+  });
   await new Promise((resolve, reject) => socket.once('open', resolve).once('error', reject));
   onTestFinished(() => socket.terminate());
   return {
@@ -72,7 +104,9 @@ describe('BoardStore', () => {
     const result = await store.applyOperations(board.id, [sticky('a')]);
 
     expect(await readdir(path.join(dataDir, 'boards'))).toEqual([`${board.id}.json`]);
-    const stored = JSON.parse(await readFile(path.join(dataDir, 'boards', `${board.id}.json`), 'utf8'));
+    const stored: unknown = JSON.parse(
+      await readFile(path.join(dataDir, 'boards', `${board.id}.json`), 'utf8'),
+    );
     expect(BoardDocumentSchema.parse(stored)).toEqual(result?.board);
     expect(await new BoardStore(dataDir).get(board.id)).toEqual(result?.board);
   });
@@ -112,20 +146,23 @@ describe('BoardStore', () => {
       { op: 'layout', mode: 'grid' },
     ]);
 
-    await expect(overflow).rejects.toThrow();
+    await expect(overflow).rejects.toThrow(ZodError);
     expect((await store.get(id))?.elements).toEqual({});
   });
 
-  it.each(['../escape', '..', 'a/b', 'a\\b', 'a.b', '', '.hidden'])('rejects the unsafe id %j', async (id) => {
-    const dataDir = await makeTempDir();
-    await writeFile(path.join(dataDir, 'escape.json'), '{}');
-    const store = new BoardStore(dataDir);
+  it.each(['../escape', '..', 'a/b', 'a\\b', 'a.b', '', '.hidden'])(
+    'rejects the unsafe id %j',
+    async (id) => {
+      const dataDir = await makeTempDir();
+      await writeFile(path.join(dataDir, 'escape.json'), '{}');
+      const store = new BoardStore(dataDir);
 
-    await expect(store.get(id)).rejects.toThrow('invalid board id');
-    await expect(store.applyOperations(id, [sticky('a')])).rejects.toThrow('invalid board id');
-    await expect(store.delete(id)).rejects.toThrow('invalid board id');
-    expect(await readdir(dataDir)).toEqual(['escape.json']);
-  });
+      await expect(store.get(id)).rejects.toThrow('invalid board id');
+      await expect(store.applyOperations(id, [sticky('a')])).rejects.toThrow('invalid board id');
+      await expect(store.delete(id)).rejects.toThrow('invalid board id');
+      expect(await readdir(dataDir)).toEqual(['escape.json']);
+    },
+  );
 
   it('does not treat an id that differs only in case as the same board', async () => {
     const store = new BoardStore(await makeTempDir());
@@ -158,7 +195,10 @@ describe('REST API', () => {
       status: 200,
       body: { ok: true, version: '0.1.0', focusedBoardId: null },
     });
-    expect((await call(url, 'GET', '/api/boards')).body).toEqual({ boards: [], focusedBoardId: null });
+    expect((await call(url, 'GET', '/api/boards')).body).toEqual({
+      boards: [],
+      focusedBoardId: null,
+    });
 
     const created = await call(url, 'POST', '/api/boards', { title: 'Plan', project: 'alpha' });
     const { id } = created.body.board;
@@ -167,16 +207,24 @@ describe('REST API', () => {
 
     expect((await call(url, 'GET', '/api/boards')).body.boards).toHaveLength(2);
     const filtered = await call(url, 'GET', '/api/boards?project=alpha');
-    expect(filtered.body.boards).toMatchObject([{ id, title: 'Plan', project: 'alpha', elementCount: 0 }]);
+    expect(filtered.body.boards).toMatchObject([
+      { id, title: 'Plan', project: 'alpha', elementCount: 0 },
+    ]);
 
     expect(await call(url, 'PATCH', `/api/boards/${id}`, { title: 'Plan B' })).toMatchObject({
       status: 200,
       body: { board: { id, title: 'Plan B', project: 'alpha' } },
     });
     const read = await call(url, 'GET', `/api/boards/${id}`);
-    expect(BoardStateResponseSchema.parse(read.body)).toMatchObject({ board: { title: 'Plan B' }, selectedIds: [] });
+    expect(BoardStateResponseSchema.parse(read.body)).toMatchObject({
+      board: { title: 'Plan B' },
+      selectedIds: [],
+    });
 
-    expect(await call(url, 'DELETE', `/api/boards/${id}`)).toEqual({ status: 200, body: { deleted: true, id } });
+    expect(await call(url, 'DELETE', `/api/boards/${id}`)).toEqual({
+      status: 200,
+      body: { deleted: true, id },
+    });
     expect((await call(url, 'GET', `/api/boards/${id}`)).status).toBe(404);
   });
 
@@ -188,8 +236,13 @@ describe('REST API', () => {
     const added = await call(url, 'POST', operations, {
       operations: [sticky('a'), sticky('b'), connector('c', 'a', 'b')],
     });
-    expect(added).toMatchObject({ status: 200, body: { createdIds: ['a', 'b', 'c'], deletedIds: [] } });
-    const removed = await call(url, 'POST', operations, { operations: [{ op: 'delete', id: 'a' }] });
+    expect(added).toMatchObject({
+      status: 200,
+      body: { createdIds: ['a', 'b', 'c'], deletedIds: [] },
+    });
+    const removed = await call(url, 'POST', operations, {
+      operations: [{ op: 'delete', id: 'a' }],
+    });
     expect(removed.body.deletedIds).toEqual(['a', 'c']);
     expect(Object.keys(removed.body.board.elements)).toEqual(['b']);
   });
@@ -199,10 +252,16 @@ describe('REST API', () => {
     const { id } = await createBoard(url);
     const operations = `/api/boards/${id}/operations`;
 
-    const missing = await call(url, 'POST', operations, { operations: [sticky('a'), { op: 'delete', id: 'zzz' }] });
+    const missing = await call(url, 'POST', operations, {
+      operations: [sticky('a'), { op: 'delete', id: 'zzz' }],
+    });
     expect(missing).toEqual({
       status: 404,
-      body: { error: expect.stringContaining('"zzz" does not exist'), code: 'NOT_FOUND', operationIndex: 1 },
+      body: {
+        error: expect.stringContaining('"zzz" does not exist'),
+        code: 'NOT_FOUND',
+        operationIndex: 1,
+      },
     });
     const invalid = await call(url, 'POST', operations, {
       operations: [sticky('a'), { op: 'update', id: 'a', patch: { title: 'no' } }],
@@ -250,13 +309,18 @@ describe('REST API', () => {
     ];
     for (const [method, pathname, body] of missing) {
       const response = await call(url, method, pathname, body);
-      expect({ method, pathname, ...response }).toMatchObject({ status: 404, body: { error: expect.any(String) } });
+      expect({ method, pathname, ...response }).toMatchObject({
+        status: 404,
+        body: { error: expect.any(String) },
+      });
     }
   });
 
   it('answers an oversized body with 413', async () => {
     const { url } = await startTestServer();
-    const response = await call(url, 'POST', '/api/boards', { title: 'x'.repeat(11 * 1024 * 1024) });
+    const response = await call(url, 'POST', '/api/boards', {
+      title: 'x'.repeat(11 * 1024 * 1024),
+    });
     expect(response.status).toBe(413);
   });
 
@@ -267,15 +331,19 @@ describe('REST API', () => {
     expect(await statusWithHeaders(url, { host: `evil.example:${port}` })).toBe(403);
     expect(await statusWithHeaders(url, { origin: 'http://localhost:5173' })).toBe(200);
 
-    const socket = new WebSocket(`${url.replace('http', 'ws')}/ws`, { origin: 'https://evil.example' });
-    await expect(new Promise((resolve, reject) => socket.once('open', resolve).once('error', reject))).rejects.toThrow(
-      '403',
-    );
+    const socket = new WebSocket(`${url.replace('http', 'ws')}/ws`, {
+      origin: 'https://evil.example',
+    });
+    await expect(
+      new Promise((resolve, reject) => socket.once('open', resolve).once('error', reject)),
+    ).rejects.toThrow('403');
   });
 
   it('rejects when the port is already in use', async () => {
     const { port } = await startTestServer();
-    await expect(createWhiteboardServer({ port, dataDir: await makeTempDir() })).rejects.toMatchObject({
+    await expect(
+      createWhiteboardServer({ port, dataDir: await makeTempDir() }),
+    ).rejects.toMatchObject({
       code: 'EADDRINUSE',
     });
   });
@@ -292,7 +360,9 @@ describe('WebSocket', () => {
     bystander.send({ type: 'subscribe', boardId: other.id });
     await Promise.all([subscriber.sync(), bystander.sync()]);
 
-    const applied = await call(url, 'POST', `/api/boards/${board.id}/operations`, { operations: [sticky('a')] });
+    const applied = await call(url, 'POST', `/api/boards/${board.id}/operations`, {
+      operations: [sticky('a')],
+    });
     const renamed = await call(url, 'PATCH', `/api/boards/${board.id}`, { title: 'New' });
     await call(url, 'DELETE', `/api/boards/${board.id}`);
     await Promise.all([subscriber.sync(), bystander.sync()]);
@@ -308,7 +378,9 @@ describe('WebSocket', () => {
   it('shares the selection with other clients, later subscribers and the API', async () => {
     const { url } = await startTestServer();
     const { id } = await createBoard(url);
-    await call(url, 'POST', `/api/boards/${id}/operations`, { operations: [sticky('a'), sticky('b')] });
+    await call(url, 'POST', `/api/boards/${id}/operations`, {
+      operations: [sticky('a'), sticky('b')],
+    });
     const selecting = await connectClient(url);
     const watching = await connectClient(url);
     for (const client of [selecting, watching]) {
@@ -328,7 +400,9 @@ describe('WebSocket', () => {
     expect(selecting.messages).toEqual([]);
     expect((await call(url, 'GET', `/api/boards/${id}`)).body.selectedIds).toEqual(['a', 'b']);
 
-    await call(url, 'POST', `/api/boards/${id}/operations`, { operations: [{ op: 'delete', id: 'a' }] });
+    await call(url, 'POST', `/api/boards/${id}/operations`, {
+      operations: [{ op: 'delete', id: 'a' }],
+    });
     expect((await call(url, 'GET', `/api/boards/${id}`)).body.selectedIds).toEqual(['b']);
   });
 

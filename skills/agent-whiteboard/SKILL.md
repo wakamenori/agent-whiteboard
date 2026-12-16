@@ -44,6 +44,7 @@ wb serve [--port 43817] [--data-dir <dir>]
 ## Operation schema
 
 Allowed `color` tokens:
+
 - Light (pastel): `white`, `gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`
 - Bold (vivid): `black`, `gray-bold`, `red-bold`, `orange-bold`, `yellow-bold`, `green-bold`, `teal-bold`, `blue-bold`, `purple-bold`, `pink-bold`
 
@@ -68,7 +69,15 @@ Use properties to attach typed columns (estimates, scores, rationale) to `sticky
 [
   { "op": "defineProperty", "property": { "id": "effort", "name": "Effort", "type": "number" } },
   { "op": "defineProperty", "property": { "id": "reason", "name": "Reason", "type": "text" } },
-  { "op": "upsert", "element": { "id": "s1", "type": "sticky", "text": "Cache results", "properties": { "effort": 0.5, "reason": "Small change" } } },
+  {
+    "op": "upsert",
+    "element": {
+      "id": "s1",
+      "type": "sticky",
+      "text": "Cache results",
+      "properties": { "effort": 0.5, "reason": "Small change" }
+    }
+  },
   { "op": "update", "id": "n1", "patch": { "properties": { "effort": 0, "reason": null } } }
 ]
 ```
@@ -86,7 +95,15 @@ Use labels to categorize `sticky` and `shape` elements. A card can have any numb
 [
   { "op": "defineLabel", "label": { "id": "bug", "name": "Bug", "color": "pink" } },
   { "op": "defineLabel", "label": { "id": "urgent", "name": "Urgent", "color": "orange" } },
-  { "op": "upsert", "element": { "id": "s1", "type": "sticky", "text": "Login fails", "labelIds": ["bug", "urgent"] } },
+  {
+    "op": "upsert",
+    "element": {
+      "id": "s1",
+      "type": "sticky",
+      "text": "Login fails",
+      "labelIds": ["bug", "urgent"]
+    }
+  },
   { "op": "update", "id": "n1", "patch": { "addLabelIds": ["urgent"], "removeLabelIds": ["bug"] } }
 ]
 ```

@@ -15,7 +15,18 @@ import {
   type BoardDocument,
   type BoardOperation,
 } from '../../src/shared';
-import { boardWith, boxes, connector, element, expectInside, expectNoOverlap, section, sticky, T0, T1 } from './helpers';
+import {
+  boardWith,
+  boxes,
+  connector,
+  element,
+  expectInside,
+  expectNoOverlap,
+  section,
+  sticky,
+  T0,
+  T1,
+} from './helpers';
 
 function failure(board: BoardDocument, ...operations: BoardOperation[]): BoardOperationError {
   try {
@@ -30,10 +41,18 @@ function failure(board: BoardDocument, ...operations: BoardOperation[]): BoardOp
 describe('upsert', () => {
   it('fills in defaults and reports the generated id', () => {
     const empty = createBoardDocument({ title: 'Test' }, T0);
-    const { board, createdIds } = applyOperations(empty, [{ op: 'upsert', element: { type: 'sticky', text: 'Hi' } }], T1);
+    const { board, createdIds } = applyOperations(
+      empty,
+      [{ op: 'upsert', element: { type: 'sticky', text: 'Hi' } }],
+      T1,
+    );
 
     expect(createdIds).toHaveLength(1);
-    expect(element(board, createdIds[0]!, 'sticky')).toMatchObject({ text: 'Hi', color: 'yellow', sectionId: null });
+    expect(element(board, createdIds[0]!, 'sticky')).toMatchObject({
+      text: 'Hi',
+      color: 'yellow',
+      sectionId: null,
+    });
     expect(board).toMatchObject({ createdAt: T0, updatedAt: T1 });
     expect(empty.elements).toEqual({});
     expect(() => BoardDocumentSchema.parse(board)).not.toThrow();
@@ -41,7 +60,9 @@ describe('upsert', () => {
 
   it('sizes Japanese text larger than the same number of ASCII characters', () => {
     const board = boardWith(
-      sticky('ja', { text: '認証サーバーはトークンを検証してからリクエストを後段へ転送します。'.repeat(4) }),
+      sticky('ja', {
+        text: '認証サーバーはトークンを検証してからリクエストを後段へ転送します。'.repeat(4),
+      }),
       sticky('en', { text: 'a'.repeat(33 * 4) }),
     );
     const [ja, en] = boxes(board, ['ja', 'en']);
@@ -71,7 +92,12 @@ describe('upsert', () => {
   });
 
   it('keeps sections behind nodes regardless of creation order', () => {
-    const board = boardWith(sticky('a'), section('s1'), sticky('b'), section('s2', { sectionId: 's1' }));
+    const board = boardWith(
+      sticky('a'),
+      section('s1'),
+      sticky('b'),
+      section('s2', { sectionId: 's1' }),
+    );
     const z = (id: string) => board.elements[id]!.zIndex;
     expect(z('s1')).toBeLessThan(z('s2'));
     expect(z('s2')).toBeLessThan(z('a'));
@@ -87,7 +113,10 @@ describe('upsert', () => {
 
   it('rejects references that would dangle', () => {
     const board = boardWith(sticky('a'), sticky('b'), connector('c', 'a', 'b'));
-    expect(failure(board, connector('d', 'a', 'missing'))).toMatchObject({ code: 'NOT_FOUND', operationIndex: 0 });
+    expect(failure(board, connector('d', 'a', 'missing'))).toMatchObject({
+      code: 'NOT_FOUND',
+      operationIndex: 0,
+    });
     expect(failure(board, connector('d', 'a', 'c')).code).toBe('INVALID');
     expect(failure(board, sticky('e', { sectionId: 'missing' })).code).toBe('NOT_FOUND');
     expect(failure(board, sticky('e', { sectionId: 'a' })).code).toBe('INVALID');
@@ -98,7 +127,11 @@ describe('upsert', () => {
 describe('update', () => {
   it('changes only the patched fields', () => {
     const before = boardWith(sticky('a', { x: 0, y: 0 }));
-    const { board } = applyOperations(before, [{ op: 'update', id: 'a', patch: { x: 50, color: 'green' } }], T1);
+    const { board } = applyOperations(
+      before,
+      [{ op: 'update', id: 'a', patch: { x: 50, color: 'green' } }],
+      T1,
+    );
     expect(board.elements.a).toEqual({ ...before.elements.a, x: 50, color: 'green' });
     expect(board.updatedAt).toBe(T1);
   });
@@ -108,25 +141,41 @@ describe('update', () => {
     const text = '長い日本語の説明文です。'.repeat(20);
     const grown = applyOperations(before, [{ op: 'update', id: 'a', patch: { text } }]).board;
     expect(element(grown, 'a', 'sticky').width).toBe(200);
-    expect(element(grown, 'a', 'sticky').height).toBe(estimateElementSize('sticky', text, { width: 200 }).height);
+    expect(element(grown, 'a', 'sticky').height).toBe(
+      estimateElementSize('sticky', text, { width: 200 }).height,
+    );
 
-    const fixed = applyOperations(before, [{ op: 'update', id: 'a', patch: { text, height: 90 } }]).board;
+    const fixed = applyOperations(before, [
+      { op: 'update', id: 'a', patch: { text, height: 90 } },
+    ]).board;
     expect(element(fixed, 'a', 'sticky').height).toBe(90);
   });
 
   it('raises a section above the newer section it is moved into', () => {
-    const before = boardWith(section('old'), section('nested', { sectionId: 'old' }), section('new'));
-    const { board } = applyOperations(before, [{ op: 'update', id: 'old', patch: { sectionId: 'new' } }]);
+    const before = boardWith(
+      section('old'),
+      section('nested', { sectionId: 'old' }),
+      section('new'),
+    );
+    const { board } = applyOperations(before, [
+      { op: 'update', id: 'old', patch: { sectionId: 'new' } },
+    ]);
     const z = (id: string) => board.elements[id]!.zIndex;
     expect(z('new')).toBeLessThan(z('old'));
     expect(z('old')).toBeLessThan(z('nested'));
   });
 
   it('rejects unknown elements, foreign fields and section cycles', () => {
-    const board = boardWith(sticky('a'), section('outer'), section('inner', { sectionId: 'outer' }));
+    const board = boardWith(
+      sticky('a'),
+      section('outer'),
+      section('inner', { sectionId: 'outer' }),
+    );
     expect(failure(board, { op: 'update', id: 'nope', patch: { x: 1 } }).code).toBe('NOT_FOUND');
     expect(failure(board, { op: 'update', id: 'a', patch: { title: 'x' } }).code).toBe('INVALID');
-    expect(failure(board, { op: 'update', id: 'outer', patch: { sectionId: 'inner' } }).code).toBe('INVALID');
+    expect(failure(board, { op: 'update', id: 'outer', patch: { sectionId: 'inner' } }).code).toBe(
+      'INVALID',
+    );
   });
 });
 
@@ -147,7 +196,10 @@ describe('delete', () => {
   });
 
   it('accepts a batch that also lists a cascaded connector, but not an unknown id', () => {
-    const { board } = applyOperations(before, [{ op: 'delete', id: 'a' }, { op: 'delete', id: 'ab' }]);
+    const { board } = applyOperations(before, [
+      { op: 'delete', id: 'a' },
+      { op: 'delete', id: 'ab' },
+    ]);
     expect(Object.keys(board.elements)).toEqual(['b', 'c', 'bc']);
     expect(failure(before, { op: 'delete', id: 'nope' }).code).toBe('NOT_FOUND');
   });
@@ -168,13 +220,21 @@ describe('batches', () => {
   it('reports the failing operation and leaves the input untouched', () => {
     const board = boardWith(sticky('a'));
     const snapshot = structuredClone(board);
-    const error = failure(board, sticky('b'), { op: 'delete', id: 'a' }, { op: 'update', id: 'a', patch: { x: 1 } });
+    const error = failure(
+      board,
+      sticky('b'),
+      { op: 'delete', id: 'a' },
+      { op: 'update', id: 'a', patch: { x: 1 } },
+    );
     expect(error.operationIndex).toBe(2);
     expect(board).toEqual(snapshot);
   });
 
   it('summarizes a board', () => {
-    expect(toBoardSummary(boardWith(sticky('a'), sticky('b')))).toMatchObject({ id: 'board_test', elementCount: 2 });
+    expect(toBoardSummary(boardWith(sticky('a'), sticky('b')))).toMatchObject({
+      id: 'board_test',
+      elementCount: 2,
+    });
   });
 });
 
@@ -196,14 +256,16 @@ describe('estimateElementSize', () => {
   });
 
   it('gives a diamond more room than a rectangle for the same text', () => {
-    const size = (shape: 'diamond' | 'rectangle') => estimateElementSize('shape', '承認されましたか？', { shape });
+    const size = (shape: 'diamond' | 'rectangle') =>
+      estimateElementSize('shape', '承認されましたか？', { shape });
     expect(size('diamond').width).toBeGreaterThan(size('rectangle').width);
     expect(size('diamond').height).toBeGreaterThan(size('rectangle').height);
   });
 });
 
 describe('input schemas', () => {
-  const accepts = (operation: unknown) => ApplyOperationsInputSchema.safeParse({ operations: [operation] }).success;
+  const accepts = (operation: unknown) =>
+    ApplyOperationsInputSchema.safeParse({ operations: [operation] }).success;
 
   it('accepts minimal valid operations', () => {
     expect(accepts({ op: 'upsert', element: { type: 'sticky', text: '' } })).toBe(true);
@@ -214,7 +276,10 @@ describe('input schemas', () => {
   it.each([
     ['unknown op', { op: 'explode', id: 'a' }],
     ['unknown element type', { op: 'upsert', element: { type: 'image', text: 'x' } }],
-    ['unknown color', { op: 'upsert', element: { type: 'sticky', text: 'x', color: 'chartreuse' } }],
+    [
+      'unknown color',
+      { op: 'upsert', element: { type: 'sticky', text: 'x', color: 'chartreuse' } },
+    ],
     ['connector without endpoints', { op: 'upsert', element: { type: 'connector', fromId: 'a' } }],
     ['misspelled field', { op: 'upsert', element: { type: 'sticky', text: 'x', sectionID: 's' } }],
     ['non-positive size', { op: 'update', id: 'a', patch: { width: 0 } }],
@@ -234,9 +299,19 @@ describe('input schemas', () => {
 
   it('validates board creation and WebSocket messages', () => {
     expect(CreateBoardInputSchema.safeParse({ title: ' ' }).success).toBe(false);
-    expect(WsClientMessageSchema.safeParse({ type: 'subscribe', boardId: '../etc' }).success).toBe(false);
-    expect(WsClientMessageSchema.safeParse({ type: 'selection', boardId: 'b', selectedIds: ['a'] }).success).toBe(true);
-    expect(WsServerMessageSchema.safeParse({ type: 'board:updated', board: boardWith(sticky('a')) }).success).toBe(true);
-    expect(WsServerMessageSchema.safeParse({ type: 'board:updated', board: {} }).success).toBe(false);
+    expect(WsClientMessageSchema.safeParse({ type: 'subscribe', boardId: '../etc' }).success).toBe(
+      false,
+    );
+    expect(
+      WsClientMessageSchema.safeParse({ type: 'selection', boardId: 'b', selectedIds: ['a'] })
+        .success,
+    ).toBe(true);
+    expect(
+      WsServerMessageSchema.safeParse({ type: 'board:updated', board: boardWith(sticky('a')) })
+        .success,
+    ).toBe(true);
+    expect(WsServerMessageSchema.safeParse({ type: 'board:updated', board: {} }).success).toBe(
+      false,
+    );
   });
 });

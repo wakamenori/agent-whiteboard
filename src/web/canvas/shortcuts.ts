@@ -1,11 +1,17 @@
 import type { ShapeKind } from '../../shared';
 
 export const TOOLS = ['select', 'hand', 'sticky', 'shape', 'text', 'section', 'connector'] as const;
-export type Tool = typeof TOOLS[number];
+export type Tool = (typeof TOOLS)[number];
 
 /** Keys shown in the toolbar. `resolveShortcut` also accepts the aliases. */
 export const TOOL_KEYS: Record<Tool, string> = {
-  select: 'V', hand: 'H', sticky: 'S', shape: 'R', text: 'T', section: '⇧S', connector: 'X',
+  select: 'V',
+  hand: 'H',
+  sticky: 'S',
+  shape: 'R',
+  text: 'T',
+  section: '⇧S',
+  connector: 'X',
 };
 export const SHAPE_KEYS: Partial<Record<ShapeKind, string>> = { rectangle: 'R', ellipse: 'O' };
 
@@ -38,13 +44,23 @@ const SHIFTED_DIGITS: Record<string, Shortcut> = {
   Digit2: { type: 'zoom', to: 'selection' },
 };
 const ARROWS: Record<string, readonly [number, number]> = {
-  arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1],
+  arrowleft: [-1, 0],
+  arrowright: [1, 0],
+  arrowup: [0, -1],
+  arrowdown: [0, 1],
 };
 
-type Keys = Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'>;
+export interface ShortcutKeyEvent {
+  key: string;
+  code: string;
+  shiftKey: boolean;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+}
 
 /** FigJam's keyboard shortcuts for what this whiteboard supports. */
-export function resolveShortcut(event: Keys): Shortcut | undefined {
+export function resolveShortcut(event: ShortcutKeyEvent): Shortcut | undefined {
   if (event.altKey) return;
   const key = event.key.toLowerCase();
   if (event.metaKey || event.ctrlKey) {
@@ -58,7 +74,10 @@ export function resolveShortcut(event: Keys): Shortcut | undefined {
     if (key === '0') return { type: 'zoom', to: 'reset' };
     return;
   }
-  const digit = event.shiftKey && Object.hasOwn(SHIFTED_DIGITS, event.code) ? SHIFTED_DIGITS[event.code] : undefined;
+  const digit =
+    event.shiftKey && Object.hasOwn(SHIFTED_DIGITS, event.code)
+      ? SHIFTED_DIGITS[event.code]
+      : undefined;
   if (digit) return digit;
   if (Object.hasOwn(ARROWS, key)) {
     const [x, y] = ARROWS[key]!;

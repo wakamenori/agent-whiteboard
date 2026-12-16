@@ -1,5 +1,10 @@
 import { DEFAULT_PORT } from '../server/app';
-import { COLOR_TOKENS, ConnectorHeadSchema, FontSizeSchema, ShapeKindSchema } from '../shared/index';
+import {
+  COLOR_TOKENS,
+  ConnectorHeadSchema,
+  FontSizeSchema,
+  ShapeKindSchema,
+} from '../shared/index';
 
 const OPERATIONS_HELP = `Operations (JSON):
   {"op":"upsert","element":{...}}                  create an element, or patch it if its id exists

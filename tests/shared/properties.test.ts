@@ -20,7 +20,10 @@ const shape = (id: string, extra: object = {}): BoardOperation => ({
   op: 'upsert',
   element: { type: 'shape', id, text: id, ...extra },
 });
-const setProperties = (id: string, properties: Record<string, string | number | null>): BoardOperation => ({
+const setProperties = (
+  id: string,
+  properties: Record<string, string | number | null>,
+): BoardOperation => ({
   op: 'update',
   id,
   patch: { properties },
@@ -54,7 +57,18 @@ describe('boards without properties', () => {
     createdAt: T0,
     updatedAt: T0,
     elements: {
-      a: { id: 'a', type: 'sticky', x: 0, y: 0, width: 200, height: 200, color: 'yellow', sectionId: null, zIndex: 1, text: 'A' },
+      a: {
+        id: 'a',
+        type: 'sticky',
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 200,
+        color: 'yellow',
+        sectionId: null,
+        zIndex: 1,
+        text: 'A',
+      },
     },
   };
 
@@ -103,7 +117,10 @@ describe('defineProperty', () => {
   });
 
   it('rejects a change of type', () => {
-    expect(failure(boardWith(...columns), define('effort', 'text'))).toMatchObject({ code: 'INVALID', operationIndex: 0 });
+    expect(failure(boardWith(...columns), define('effort', 'text'))).toMatchObject({
+      code: 'INVALID',
+      operationIndex: 0,
+    });
   });
 });
 
@@ -117,7 +134,9 @@ describe('card values', () => {
       sticky('c', { properties: { effort: 2, reason: 'new' } }),
       shape('d', { properties: { score: 3 } }),
     );
-    const values = Object.values(board.elements).filter(isCard).map(({ id, properties }) => [id, properties]);
+    const values = Object.values(board.elements)
+      .filter(isCard)
+      .map(({ id, properties }) => [id, properties]);
     expect(values).toEqual([
       ['a', { effort: 1 }],
       ['b', { reason: 'existing' }],
@@ -126,36 +145,54 @@ describe('card values', () => {
     ]);
   });
 
-  it.each(['sticky', 'shape'] as const)('merge into a %s without changing anything else', (type) => {
-    // The text does not fit this size, so any refit would show up as a changed height.
-    const card = { id: 'a', x: 40, y: 80, width: 120, height: 30, text: 'long text '.repeat(30), sectionId: 's' };
-    const before = boardWith(...columns, section('s'), {
-      op: 'upsert',
-      element: { ...card, type, properties: { effort: 1, reason: 'why' } },
-    });
-    const expected = {
-      ...before.elements,
-      a: { ...before.elements.a, properties: { effort: 2, reason: 'why' } },
-    };
-    const viaUpdate = apply(before, setProperties('a', { effort: 2 }));
-    const viaUpsert = apply(before, {
-      op: 'upsert',
-      element: { id: 'a', type, text: card.text, properties: { effort: 2 } },
-    });
-    expect(viaUpdate.elements).toEqual(expected);
-    expect(viaUpsert.elements).toEqual(expected);
-    expect(element(before, 'a', type).properties).toEqual({ effort: 1, reason: 'why' });
-  });
+  it.each(['sticky', 'shape'] as const)(
+    'merge into a %s without changing anything else',
+    (type) => {
+      // The text does not fit this size, so any refit would show up as a changed height.
+      const card = {
+        id: 'a',
+        x: 40,
+        y: 80,
+        width: 120,
+        height: 30,
+        text: 'long text '.repeat(30),
+        sectionId: 's',
+      };
+      const before = boardWith(...columns, section('s'), {
+        op: 'upsert',
+        element: { ...card, type, properties: { effort: 1, reason: 'why' } },
+      });
+      const expected = {
+        ...before.elements,
+        a: { ...before.elements.a, properties: { effort: 2, reason: 'why' } },
+      };
+      const viaUpdate = apply(before, setProperties('a', { effort: 2 }));
+      const viaUpsert = apply(before, {
+        op: 'upsert',
+        element: { id: 'a', type, text: card.text, properties: { effort: 2 } },
+      });
+      expect(viaUpdate.elements).toEqual(expected);
+      expect(viaUpsert.elements).toEqual(expected);
+      expect(element(before, 'a', type).properties).toEqual({ effort: 1, reason: 'why' });
+    },
+  );
 
   it('survive an update of other fields', () => {
     const before = boardWith(...columns, sticky('a', { properties: { effort: 0 } }));
     const board = apply(before, { op: 'update', id: 'a', patch: { text: 'New', x: 5 } });
-    expect(element(board, 'a', 'sticky')).toMatchObject({ text: 'New', x: 5, properties: { effort: 0 } });
+    expect(element(board, 'a', 'sticky')).toMatchObject({
+      text: 'New',
+      x: 5,
+      properties: { effort: 0 },
+    });
   });
 
   it.each([0, 0.75, -2.5])('store the number %s exactly', (value) => {
     const created = apply(boardWith(...columns), sticky('a', { properties: { effort: value } }));
-    const updated = apply(boardWith(...columns, sticky('a')), setProperties('a', { effort: value }));
+    const updated = apply(
+      boardWith(...columns, sticky('a')),
+      setProperties('a', { effort: value }),
+    );
     for (const board of [created, updated]) {
       expect(element(board, 'a', 'sticky').properties).toStrictEqual({ effort: value });
     }
@@ -176,7 +213,11 @@ describe('card values', () => {
   });
 
   it('are omitted from a new card when nothing is set', () => {
-    const board = apply(boardWith(...columns), sticky('a', { properties: { effort: null } }), shape('b', { properties: {} }));
+    const board = apply(
+      boardWith(...columns),
+      sticky('a', { properties: { effort: null } }),
+      shape('b', { properties: {} }),
+    );
     expect(element(board, 'a', 'sticky')).not.toHaveProperty('properties');
     expect(element(board, 'b', 'shape')).not.toHaveProperty('properties');
   });
@@ -199,7 +240,9 @@ describe('card values', () => {
     ['a number for a text', { reason: 0 }],
   ])('reject %s', (_, properties) => {
     const board = boardWith(...columns, sticky('a'));
-    expect(failure(board, setProperties('a', properties as Record<string, string | number>)).code).toBe('INVALID');
+    expect(
+      failure(board, setProperties('a', properties as Record<string, string | number>)).code,
+    ).toBe('INVALID');
     expect(failure(board, sticky('new', { properties })).code).toBe('INVALID');
   });
 
@@ -210,9 +253,17 @@ describe('card values', () => {
       { type: 'connector', id: 'c', fromId: 'a', toId: 'b' },
     ] as const;
     const before = boardWith(...columns, sticky('a'), sticky('b'));
-    const board = boardWith(...columns, sticky('a'), sticky('b'), ...inputs.map((input) => ({ op: 'upsert', element: input }) as const));
+    const board = boardWith(
+      ...columns,
+      sticky('a'),
+      sticky('b'),
+      ...inputs.map((input) => ({ op: 'upsert', element: input }) as const),
+    );
     for (const input of inputs) {
-      const upsert = { op: 'upsert', element: { ...input, properties: { effort: 1 } } } as unknown as BoardOperation;
+      const upsert = {
+        op: 'upsert',
+        element: { ...input, properties: { effort: 1 } },
+      } as unknown as BoardOperation;
       expect(failure(board, setProperties(input.id, { effort: 1 })).code).toBe('INVALID');
       expect(failure(board, upsert).code).toBe('INVALID');
       expect(failure(before, upsert).code).toBe('INVALID');
@@ -244,7 +295,10 @@ describe('deleteProperty', () => {
     expect(failure(boardWith(), { op: 'deleteProperty', id: 'effort' }).code).toBe('NOT_FOUND');
     const board = boardWith(...columns, sticky('a'));
     const remove: BoardOperation = { op: 'deleteProperty', id: 'effort' };
-    expect(failure(board, remove, setProperties('a', { effort: 1 }))).toMatchObject({ code: 'NOT_FOUND', operationIndex: 1 });
+    expect(failure(board, remove, setProperties('a', { effort: 1 }))).toMatchObject({
+      code: 'NOT_FOUND',
+      operationIndex: 1,
+    });
   });
 });
 
@@ -252,27 +306,45 @@ describe('schemas', () => {
   it('reject a stored board with inconsistent properties', () => {
     const board = boardWith(...columns, sticky('a', { properties: { effort: 1 } }));
     const a = element(board, 'a', 'sticky');
-    const withValues = (properties: object) => ({ ...board, elements: { a: { ...a, properties } } });
+    const withValues = (properties: object) => ({
+      ...board,
+      elements: { a: { ...a, properties } },
+    });
     const invalid = [
-      { ...board, properties: [...getBoardProperties(board), { id: 'effort', name: 'Again', type: 'number' }] },
+      {
+        ...board,
+        properties: [...getBoardProperties(board), { id: 'effort', name: 'Again', type: 'number' }],
+      },
       { ...board, properties: undefined },
       withValues({ missing: 1 }),
       withValues({ effort: '1' }),
       withValues({ reason: 1 }),
       withValues({ effort: null }),
     ];
-    expect(invalid.map((candidate) => BoardDocumentSchema.safeParse(candidate).success)).toEqual(invalid.map(() => false));
+    expect(invalid.map((candidate) => BoardDocumentSchema.safeParse(candidate).success)).toEqual(
+      invalid.map(() => false),
+    );
   });
 
   it('accept the property operations as JSON input and reject malformed ones', () => {
-    const accepts = (operation: object) => ApplyOperationsInputSchema.safeParse({ operations: [operation] }).success;
-    expect(accepts({ op: 'defineProperty', property: { name: 'Effort', type: 'number' } })).toBe(true);
+    const accepts = (operation: object) =>
+      ApplyOperationsInputSchema.safeParse({ operations: [operation] }).success;
+    expect(accepts({ op: 'defineProperty', property: { name: 'Effort', type: 'number' } })).toBe(
+      true,
+    );
     expect(accepts(setProperties('a', { effort: 0, reason: null }))).toBe(true);
     expect(accepts({ op: 'deleteProperty', id: 'effort' })).toBe(true);
 
     expect(accepts({ op: 'defineProperty', property: { name: '  ', type: 'number' } })).toBe(false);
-    expect(accepts({ op: 'defineProperty', property: { name: 'Effort', type: 'date' } })).toBe(false);
-    expect(accepts({ op: 'defineProperty', property: { id: '__proto__', name: 'Effort', type: 'text' } })).toBe(false);
+    expect(accepts({ op: 'defineProperty', property: { name: 'Effort', type: 'date' } })).toBe(
+      false,
+    );
+    expect(
+      accepts({
+        op: 'defineProperty',
+        property: { id: '__proto__', name: 'Effort', type: 'text' },
+      }),
+    ).toBe(false);
     expect(accepts(setProperties('a', { 'bad id': 1 }))).toBe(false);
   });
 });

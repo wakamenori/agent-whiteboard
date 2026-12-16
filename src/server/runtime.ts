@@ -46,7 +46,11 @@ export async function readServerInfo(dataDir: string): Promise<ServerRuntimeInfo
   }
   try {
     const parsed = JSON.parse(content) as Partial<ServerRuntimeInfo>;
-    if (typeof parsed.url !== 'string' || typeof parsed.port !== 'number' || typeof parsed.pid !== 'number') {
+    if (
+      typeof parsed.url !== 'string' ||
+      typeof parsed.port !== 'number' ||
+      typeof parsed.pid !== 'number'
+    ) {
       return null;
     }
     return { url: parsed.url, port: parsed.port, pid: parsed.pid };
@@ -77,7 +81,11 @@ export function isProcessAlive(pid: number): boolean {
  * Serializes background server startup per `dataDir` so parallel `wb` commands do
  * not spawn multiple servers on different fallback ports.
  */
-export async function withStartLock<T>(dataDir: string, timeoutMs: number, task: () => Promise<T>): Promise<T> {
+export async function withStartLock<T>(
+  dataDir: string,
+  timeoutMs: number,
+  task: () => Promise<T>,
+): Promise<T> {
   await mkdir(dataDir, { recursive: true });
   const lockFile = startLockPath(dataDir);
   const deadline = Date.now() + timeoutMs;

@@ -26,20 +26,20 @@ export function resolvePortConfig(flag?: string): PortConfig {
 export async function runServer(flags: RunServerFlags): Promise<void> {
   const dataDir = resolveDataDir(flags['data-dir']);
   const { port: preferredPort, explicit } = resolvePortConfig(flags.port);
-  const { port, url, close } = await createWhiteboardServer({
+  const server = await createWhiteboardServer({
     port: preferredPort,
     allowPortFallback: !explicit,
     dataDir,
   });
-  await writeServerInfo(dataDir, { url, port, pid: process.pid });
+  await writeServerInfo(dataDir, { url: server.url, port: server.port, pid: process.pid });
   // The pid is how a user finds and stops a server that the CLI started in the background.
-  console.log(JSON.stringify({ url, dataDir, pid: process.pid }));
+  console.log(JSON.stringify({ url: server.url, dataDir, pid: process.pid }));
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
       void removeServerInfoIfOwned(dataDir, process.pid)
         .catch(() => undefined)
-        .then(() => close())
+        .then(() => server.close())
         .catch((error: unknown) => {
           console.error(error);
           process.exitCode = 1;

@@ -25,23 +25,27 @@ export async function startBoardWatcher(
   const lastBroadcast = new Map<string, string | null>();
   let closed = false;
 
-  const watcher: FSWatcher = watch(store.boardsDir, { persistent: false }, (_eventType, filename) => {
-    if (closed || !filename) return;
-    const name = filename.toString();
-    if (!name.endsWith(BOARD_FILE_SUFFIX)) return;
-    const id = name.slice(0, -BOARD_FILE_SUFFIX.length);
-    if (!BoardIdSchema.safeParse(id).success) return;
+  const watcher: FSWatcher = watch(
+    store.boardsDir,
+    { persistent: false },
+    (_eventType, filename) => {
+      if (closed || !filename) return;
+      const name = filename.toString();
+      if (!name.endsWith(BOARD_FILE_SUFFIX)) return;
+      const id = name.slice(0, -BOARD_FILE_SUFFIX.length);
+      if (!BoardIdSchema.safeParse(id).success) return;
 
-    const existing = timers.get(id);
-    if (existing) clearTimeout(existing);
-    timers.set(
-      id,
-      setTimeout(() => {
-        timers.delete(id);
-        void syncBoard(id);
-      }, debounceMs),
-    );
-  });
+      const existing = timers.get(id);
+      if (existing) clearTimeout(existing);
+      timers.set(
+        id,
+        setTimeout(() => {
+          timers.delete(id);
+          void syncBoard(id);
+        }, debounceMs),
+      );
+    },
+  );
 
   watcher.on('error', (error) => {
     if (!closed) console.error(`board watcher error: ${error.message}`);

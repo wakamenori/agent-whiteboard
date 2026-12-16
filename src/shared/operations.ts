@@ -84,7 +84,15 @@ export function createBoardDocument(
   now: string = new Date().toISOString(),
   id: string = `board_${nanoid(10)}`,
 ): BoardDocument {
-  return { version: 1, id, title: input.title, project: input.project, createdAt: now, updatedAt: now, elements: {} };
+  return {
+    version: 1,
+    id,
+    title: input.title,
+    project: input.project,
+    createdAt: now,
+    updatedAt: now,
+    elements: {},
+  };
 }
 
 export function toBoardSummary(board: BoardDocument): BoardSummary {
@@ -115,20 +123,32 @@ export function applyOperations(
           elements = upsertElement(elements, operation.element, { properties, labels });
           break;
         case 'update':
-          elements = updateElement(elements, requireElement(elements, operation.id), operation.patch, {
-            properties,
-            labels,
-          });
+          elements = updateElement(
+            elements,
+            requireElement(elements, operation.id),
+            operation.patch,
+            {
+              properties,
+              labels,
+            },
+          );
           break;
         case 'delete':
           // A batch may list a connector that an earlier delete already removed.
           if (deletedInBatch.has(operation.id) && !getElement(elements, operation.id)) break;
-          elements = deleteElement(elements, requireElement(elements, operation.id), deletedInBatch);
+          elements = deleteElement(
+            elements,
+            requireElement(elements, operation.id),
+            deletedInBatch,
+          );
           break;
         case 'layout':
           elements =
             operation.mode === 'flow'
-              ? layoutFlow({ ...doc, elements }, { ...operation, direction: operation.direction ?? 'LR' }).elements
+              ? layoutFlow(
+                  { ...doc, elements },
+                  { ...operation, direction: operation.direction ?? 'LR' },
+                ).elements
               : layoutGrid({ ...doc, elements }, operation).elements;
           break;
         case 'defineProperty':
@@ -148,12 +168,22 @@ export function applyOperations(
       }
     } catch (error) {
       if (!(error instanceof BoardOperationError)) throw error;
-      throw new BoardOperationError(error.code, `operations[${index}] (${operation.op}): ${error.message}`, index);
+      throw new BoardOperationError(
+        error.code,
+        `operations[${index}] (${operation.op}): ${error.message}`,
+        index,
+      );
     }
   });
 
   return {
-    board: { ...doc, ...(properties && { properties }), ...(labels && { labels }), elements, updatedAt: now },
+    board: {
+      ...doc,
+      ...(properties && { properties }),
+      ...(labels && { labels }),
+      elements,
+      updatedAt: now,
+    },
     createdIds: Object.keys(elements).filter((id) => !getElement(doc.elements, id)),
     deletedIds: Object.keys(doc.elements).filter((id) => !getElement(elements, id)),
   };
@@ -170,7 +200,10 @@ function assertReferences(elements: BoardElements, element: BoardElement): void 
   if (problem) throw new BoardOperationError(problem.code, problem.message);
 }
 
-function defineProperty(definitions: PropertyDefinition[], { id, name, type }: PropertyInput): PropertyDefinition[] {
+function defineProperty(
+  definitions: PropertyDefinition[],
+  { id, name, type }: PropertyInput,
+): PropertyDefinition[] {
   const existing = definitions.find((definition) => definition.id === id);
   if (!existing) return [...definitions, { id: id ?? `prop_${nanoid(8)}`, name, type }];
   if (existing.type !== type) {
@@ -179,7 +212,9 @@ function defineProperty(definitions: PropertyDefinition[], { id, name, type }: P
       `property "${existing.id}" has type ${existing.type}, which cannot change to ${type}`,
     );
   }
-  return definitions.map((definition) => (definition === existing ? { ...existing, name } : definition));
+  return definitions.map((definition) =>
+    definition === existing ? { ...existing, name } : definition,
+  );
 }
 
 function deleteProperty(definitions: PropertyDefinition[], id: string): PropertyDefinition[] {
@@ -225,7 +260,10 @@ function propertiesField(properties: CardProperties): { properties?: CardPropert
 }
 
 /** Cards refer to a label by id, so they keep it when its name or color changes. */
-function defineLabel(definitions: LabelDefinition[], { id, name, color }: LabelInput): LabelDefinition[] {
+function defineLabel(
+  definitions: LabelDefinition[],
+  { id, name, color }: LabelInput,
+): LabelDefinition[] {
   if (id === undefined || !definitions.some((definition) => definition.id === id)) {
     return [...definitions, { id: id ?? `lbl_${nanoid(8)}`, name, color }];
   }
@@ -262,7 +300,8 @@ function resolveLabelIds(
   current: string[] | undefined,
   { labelIds, addLabelIds = [], removeLabelIds = [] }: LabelIdsPatch,
 ): string[] {
-  for (const id of [...(labelIds ?? []), ...addLabelIds, ...removeLabelIds]) requireLabel(definitions, id);
+  for (const id of [...(labelIds ?? []), ...addLabelIds, ...removeLabelIds])
+    requireLabel(definitions, id);
   const attached = new Set([...(labelIds ?? current ?? []), ...addLabelIds]);
   for (const id of removeLabelIds) attached.delete(id);
   return [...attached];
@@ -281,15 +320,21 @@ function upsertElement(
   const existing = input.id === undefined ? undefined : getElement(elements, input.id);
   if (existing) {
     if (existing.type !== input.type) {
-      throw new BoardOperationError('INVALID', `"${existing.id}" is a ${existing.type}, not a ${input.type}`);
+      throw new BoardOperationError(
+        'INVALID',
+        `"${existing.id}" is a ${existing.type}, not a ${input.type}`,
+      );
     }
     const { id: _id, type: _type, ...patch } = input;
     return updateElement(elements, existing, patch, definitions);
   }
   // Callers that skip the strict input schema would otherwise lose the values silently.
   if (input.type !== 'sticky' && input.type !== 'shape') {
-    const cardField = Object.entries(input).find(([field, value]) => CARD_ONLY_FIELDS.includes(field) && value !== undefined);
-    if (cardField) throw new BoardOperationError('INVALID', `"${cardField[0]}" is not a field of ${input.type}`);
+    const cardField = Object.entries(input).find(
+      ([field, value]) => CARD_ONLY_FIELDS.includes(field) && value !== undefined,
+    );
+    if (cardField)
+      throw new BoardOperationError('INVALID', `"${cardField[0]}" is not a field of ${input.type}`);
   }
 
   const id = input.id ?? `${input.type}_${nanoid(10)}`;
@@ -347,7 +392,9 @@ function createBox(
         ...common,
         type: 'sticky',
         text: input.text,
-        ...propertiesField(mergeProperties(getBoardProperties(definitions), undefined, input.properties)),
+        ...propertiesField(
+          mergeProperties(getBoardProperties(definitions), undefined, input.properties),
+        ),
         ...labelIdsField(resolveLabelIds(getBoardLabels(definitions), undefined, input)),
       };
     case 'shape':
@@ -356,7 +403,9 @@ function createBox(
         type: 'shape',
         shape: input.shape ?? 'rectangle',
         text: input.text ?? '',
-        ...propertiesField(mergeProperties(getBoardProperties(definitions), undefined, input.properties)),
+        ...propertiesField(
+          mergeProperties(getBoardProperties(definitions), undefined, input.properties),
+        ),
         ...labelIdsField(resolveLabelIds(getBoardLabels(definitions), undefined, input)),
       };
     case 'text':
@@ -367,20 +416,26 @@ function createBox(
 }
 
 function inputSize(input: BoxInput): Size {
-  const estimated = estimateElementSize(input.type, input.type === 'section' ? input.title : (input.text ?? ''), {
-    width: input.width,
-    shape: input.type === 'shape' ? input.shape : undefined,
-    fontSize: input.type === 'text' ? input.fontSize : undefined,
-  });
+  const estimated = estimateElementSize(
+    input.type,
+    input.type === 'section' ? input.title : (input.text ?? ''),
+    {
+      width: input.width,
+      shape: input.type === 'shape' ? input.shape : undefined,
+      fontSize: input.type === 'text' ? input.fontSize : undefined,
+    },
+  );
   return { width: estimated.width, height: input.height ?? estimated.height };
 }
 
 function nextZIndex(elements: BoardElements, type: ElementType): number {
   const isSection = type === 'section';
   const base = isSection ? SECTION_BASE_Z_INDEX : 0;
-  return Object.values(elements)
-    .filter((element) => (isSection ? element.zIndex < 0 : element.zIndex >= 0))
-    .reduce((max, { zIndex }) => Math.max(max, zIndex), base) + 1;
+  return (
+    Object.values(elements)
+      .filter((element) => (isSection ? element.zIndex < 0 : element.zIndex >= 0))
+      .reduce((max, { zIndex }) => Math.max(max, zIndex), base) + 1
+  );
 }
 
 function updateElement(
@@ -389,18 +444,32 @@ function updateElement(
   patch: ElementPatch,
   definitions: BoardDefinitions,
 ): BoardElements {
-  const changes = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
-  const unknownField = Object.keys(changes).find((field) => !Object.hasOwn(FIELDS_BY_TYPE[current.type], field));
+  const changes = Object.fromEntries(
+    Object.entries(patch).filter(([, value]) => value !== undefined),
+  );
+  const unknownField = Object.keys(changes).find(
+    (field) => !Object.hasOwn(FIELDS_BY_TYPE[current.type], field),
+  );
   if (unknownField) {
-    throw new BoardOperationError('INVALID', `"${unknownField}" is not a field of ${current.type} "${current.id}"`);
+    throw new BoardOperationError(
+      'INVALID',
+      `"${unknownField}" is not a field of ${current.type} "${current.id}"`,
+    );
   }
   if (patch.labelIds && (patch.addLabelIds || patch.removeLabelIds)) {
-    throw new BoardOperationError('INVALID', '"labelIds" cannot be combined with "addLabelIds" or "removeLabelIds"');
+    throw new BoardOperationError(
+      'INVALID',
+      '"labelIds" cannot be combined with "addLabelIds" or "removeLabelIds"',
+    );
   }
 
   const next: Record<string, unknown> = { ...current, ...changes };
   if (isCard(current) && patch.properties) {
-    const merged = mergeProperties(getBoardProperties(definitions), current.properties, patch.properties);
+    const merged = mergeProperties(
+      getBoardProperties(definitions),
+      current.properties,
+      patch.properties,
+    );
     delete next.properties;
     Object.assign(next, propertiesField(merged));
   }
@@ -421,8 +490,13 @@ function updateElement(
 }
 
 /** Enlarges a box whose new text no longer fits, unless the patch sets the size itself. Never shrinks it. */
-function fitToText(current: BoardElement, updated: BoardElement, patch: ElementPatch): BoardElement {
-  if (!isBox(updated) || updated.type === 'section' || current.type !== updated.type) return updated;
+function fitToText(
+  current: BoardElement,
+  updated: BoardElement,
+  patch: ElementPatch,
+): BoardElement {
+  if (!isBox(updated) || updated.type === 'section' || current.type !== updated.type)
+    return updated;
   const metricsChanged =
     ('text' in current && current.text !== updated.text) ||
     (current.type === 'shape' && updated.type === 'shape' && current.shape !== updated.shape) ||
@@ -440,9 +514,14 @@ function fitToText(current: BoardElement, updated: BoardElement, patch: ElementP
       : updated.width;
   const height =
     patch.height === undefined
-      ? Math.max(updated.height, estimateElementSize(updated.type, updated.text, { ...options, width }).height)
+      ? Math.max(
+          updated.height,
+          estimateElementSize(updated.type, updated.text, { ...options, width }).height,
+        )
       : updated.height;
-  return width === updated.width && height === updated.height ? updated : { ...updated, width, height };
+  return width === updated.width && height === updated.height
+    ? updated
+    : { ...updated, width, height };
 }
 
 /** A section moved into a newer section would otherwise be hidden behind it. */
@@ -462,14 +541,22 @@ function raiseAboveParentSection(elements: BoardElements, element: BoardElement)
 }
 
 /** Deleting a section keeps its children and hands them to the section around it. */
-function deleteElement(elements: BoardElements, target: BoardElement, deletedIds: Set<string>): BoardElements {
+function deleteElement(
+  elements: BoardElements,
+  target: BoardElement,
+  deletedIds: Set<string>,
+): BoardElements {
   const result: BoardElements = {};
   for (const [id, element] of Object.entries(elements)) {
-    const isAttached = element.type === 'connector' && (element.fromId === target.id || element.toId === target.id);
+    const isAttached =
+      element.type === 'connector' && (element.fromId === target.id || element.toId === target.id);
     if (id === target.id || isAttached) {
       deletedIds.add(id);
     } else {
-      result[id] = element.sectionId === target.id ? { ...element, sectionId: target.sectionId ?? null } : element;
+      result[id] =
+        element.sectionId === target.id
+          ? { ...element, sectionId: target.sectionId ?? null }
+          : element;
     }
   }
   return result;

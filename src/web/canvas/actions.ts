@@ -1,20 +1,35 @@
 import { nanoid } from 'nanoid';
 import {
-  getAncestorSectionIds, getDescendantIds, getElement, inCreationOrder, isBox, type BoardElement, type BoardElements,
-  type BoardOperation, type BoxElement, type Point,
+  getAncestorSectionIds,
+  getDescendantIds,
+  getElement,
+  inCreationOrder,
+  isBox,
+  type BoardElement,
+  type BoardElements,
+  type BoardOperation,
+  type BoxElement,
+  type Point,
 } from '../../shared';
 import { center, sectionAt, type Rect } from './geometry';
 import type { Layout } from './Toolbar';
 
 export function expanded(elements: BoardElements, items: BoardElement[]) {
-  const ids = new Set(items.flatMap(e => e.type === 'section' ? [e.id, ...getDescendantIds(elements, e.id)] : [e.id]));
-  return Object.values(elements).filter(e => ids.has(e.id));
+  const ids = new Set(
+    items.flatMap((e) =>
+      e.type === 'section' ? [e.id, ...getDescendantIds(elements, e.id)] : [e.id],
+    ),
+  );
+  return Object.values(elements).filter((e) => ids.has(e.id));
 }
 
 type Area = Rect & Pick<BoxElement, 'id' | 'sectionId'>;
 
-const encloses = (outer: Rect, inner: Rect) => inner.x >= outer.x && inner.y >= outer.y
-  && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
+const encloses = (outer: Rect, inner: Rect) =>
+  inner.x >= outer.x &&
+  inner.y >= outer.y &&
+  inner.x + inner.width <= outer.x + outer.width &&
+  inner.y + inner.height <= outer.y + outer.height;
 
 /** The closest parent that the section does not enclose. A section started inside another one may outgrow it. */
 export function outerParent(elements: BoardElements, section: Area): string | null {
@@ -29,15 +44,23 @@ export function outerParent(elements: BoardElements, section: Area): string | nu
 
 /** Boxes fully inside a section that share its parent. Contents of inner sections stay with those sections. */
 function enclosed(elements: BoardElements, section: Area) {
-  return Object.values(elements).filter(isBox).filter(e => e.id !== section.id
-    && (e.sectionId ?? null) === (section.sectionId ?? null) && encloses(section, e));
+  return Object.values(elements)
+    .filter(isBox)
+    .filter(
+      (e) =>
+        e.id !== section.id &&
+        (e.sectionId ?? null) === (section.sectionId ?? null) &&
+        encloses(section, e),
+    );
 }
 
 /** Treats everything the given sections enclose as their contents, even if it was never assigned to them. */
 export function adopt(elements: BoardElements, items: BoardElement[]): BoardElements {
   const result = { ...elements };
   // Inner sections claim their contents before the sections around them do.
-  const sections = items.filter(isBox).filter(e => e.type === 'section')
+  const sections = items
+    .filter(isBox)
+    .filter((e) => e.type === 'section')
     .sort((a, b) => a.width * a.height - b.width * b.height);
   for (const { id } of sections) {
     const current = getElement(result, id);
@@ -51,21 +74,36 @@ export function adopt(elements: BoardElements, items: BoardElement[]): BoardElem
 
 /** Updates what belongs to a section after its area was created or changed. */
 export function membershipOperations(elements: BoardElements, section: Area): BoardOperation[] {
-  const left = Object.values(elements).filter(isBox).filter(e => {
-    const { x, y } = center(e);
-    return e.sectionId === section.id && (x < section.x || y < section.y
-      || x > section.x + section.width || y > section.y + section.height);
-  });
+  const left = Object.values(elements)
+    .filter(isBox)
+    .filter((e) => {
+      const { x, y } = center(e);
+      return (
+        e.sectionId === section.id &&
+        (x < section.x ||
+          y < section.y ||
+          x > section.x + section.width ||
+          y > section.y + section.height)
+      );
+    });
   return [
-    ...enclosed(elements, section).map((e): BoardOperation => ({ op: 'update', id: e.id, patch: { sectionId: section.id } })),
-    ...left.map((e): BoardOperation => ({ op: 'update', id: e.id, patch: { sectionId: section.sectionId ?? null } })),
+    ...enclosed(elements, section).map((e): BoardOperation => ({
+      op: 'update',
+      id: e.id,
+      patch: { sectionId: section.id },
+    })),
+    ...left.map((e): BoardOperation => ({
+      op: 'update',
+      id: e.id,
+      patch: { sectionId: section.sectionId ?? null },
+    })),
   ];
 }
 
 export function duplicate(elements: BoardElements, items: BoardElement[]) {
   elements = adopt(elements, items);
   const originals = expanded(elements, items);
-  const copies = new Map(originals.map(e => [e.id, e.type + '_' + nanoid(10)]));
+  const copies = new Map(originals.map((e) => [e.id, e.type + '_' + nanoid(10)]));
   for (const e of Object.values(elements)) {
     if (e.type === 'connector' && copies.has(e.fromId) && copies.has(e.toId) && !copies.has(e.id)) {
       originals.push(e);
@@ -74,28 +112,45 @@ export function duplicate(elements: BoardElements, items: BoardElement[]) {
   }
   const operations = inCreationOrder(elements, originals).map((e): BoardOperation => {
     const id = copies.get(e.id)!;
-    const sectionId = e.sectionId ? copies.get(e.sectionId) ?? e.sectionId : null;
+    const sectionId = e.sectionId ? (copies.get(e.sectionId) ?? e.sectionId) : null;
     const common = { id, sectionId, zIndex: undefined };
-    return { op: 'upsert', element: e.type === 'connector'
-      ? { ...e, ...common, fromId: copies.get(e.fromId) ?? e.fromId, toId: copies.get(e.toId) ?? e.toId }
-      : { ...e, ...common, x: e.x + 28, y: e.y + 28 } };
+    return {
+      op: 'upsert',
+      element:
+        e.type === 'connector'
+          ? {
+              ...e,
+              ...common,
+              fromId: copies.get(e.fromId) ?? e.fromId,
+              toId: copies.get(e.toId) ?? e.toId,
+            }
+          : { ...e, ...common, x: e.x + 28, y: e.y + 28 },
+    };
   });
-  return { operations, ids: items.map(item => copies.get(item.id)!) };
+  return { operations, ids: items.map((item) => copies.get(item.id)!) };
 }
 
-export function arrange(elements: BoardElements, items: BoardElement[], mode: Layout): BoardOperation[] {
-  const op = mode === 'grid' ? { op: 'layout', mode } as const : { op: 'layout', mode: 'flow', direction: mode } as const;
+export function arrange(
+  elements: BoardElements,
+  items: BoardElement[],
+  mode: Layout,
+): BoardOperation[] {
+  const op =
+    mode === 'grid'
+      ? ({ op: 'layout', mode } as const)
+      : ({ op: 'layout', mode: 'flow', direction: mode } as const);
   if (!items.length) return [op];
-  if (items.length === 1 && items[0]?.type === 'section') return [{ ...op, sectionId: items[0].id }];
-  const ids = new Set(items.map(e => e.id));
+  if (items.length === 1 && items[0]?.type === 'section')
+    return [{ ...op, sectionId: items[0].id }];
+  const ids = new Set(items.map((e) => e.id));
   const groups = new Map<string | null, string[]>();
   for (const e of items.filter(isBox)) {
-    if (getAncestorSectionIds(elements, e.id).some(id => ids.has(id))) continue;
+    if (getAncestorSectionIds(elements, e.id).some((id) => ids.has(id))) continue;
     const key = e.sectionId ?? null;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(e.id);
   }
-  return Array.from(groups.values(), elementIds => ({ ...op, elementIds }));
+  return Array.from(groups.values(), (elementIds) => ({ ...op, elementIds }));
 }
 
 export function resize(box: BoxElement, handle: string, delta: Point): BoxElement {
@@ -104,7 +159,8 @@ export function resize(box: BoxElement, handle: string, delta: Point): BoxElemen
   const north = handle.includes('n');
   const south = handle.includes('s');
   const width = west || east ? Math.max(32, box.width + (west ? -delta.x : delta.x)) : box.width;
-  const height = north || south ? Math.max(28, box.height + (north ? -delta.y : delta.y)) : box.height;
+  const height =
+    north || south ? Math.max(28, box.height + (north ? -delta.y : delta.y)) : box.height;
   return {
     ...box,
     width,
@@ -114,19 +170,29 @@ export function resize(box: BoxElement, handle: string, delta: Point): BoxElemen
   };
 }
 
-export function moveOperations(elements: BoardElements, moved: BoardElements, resizing: boolean): BoardOperation[] {
+export function moveOperations(
+  elements: BoardElements,
+  moved: BoardElements,
+  resizing: boolean,
+): BoardOperation[] {
   const moving = new Set(Object.keys(moved));
   const operations: BoardOperation[] = [];
   const depth = (e: BoxElement) => getAncestorSectionIds(moved, e.id).length;
   // Parents go first, so that a section leaves one it used to be in before taking it in.
-  for (const e of Object.values(moved).filter(isBox).sort((a, b) => depth(a) - depth(b))) {
+  for (const e of Object.values(moved)
+    .filter(isBox)
+    .sort((a, b) => depth(a) - depth(b))) {
     const current = getElement(elements, e.id);
     if (!current || !isBox(current)) continue;
     const { x, y, width, height } = e;
-    const patch: Partial<Rect> & { sectionId?: string | null } = resizing ? { x, y, width, height } : { x, y };
+    const patch: Partial<Rect> & { sectionId?: string | null } = resizing
+      ? { x, y, width, height }
+      : { x, y };
     const movesWithParent = !!e.sectionId && moving.has(e.sectionId);
-    let sectionId = resizing || movesWithParent ? e.sectionId ?? null : sectionAt(elements, center(e), moving);
-    if (e.type === 'section' && !movesWithParent) sectionId = outerParent(elements, { ...e, sectionId });
+    let sectionId =
+      resizing || movesWithParent ? (e.sectionId ?? null) : sectionAt(elements, center(e), moving);
+    if (e.type === 'section' && !movesWithParent)
+      sectionId = outerParent(elements, { ...e, sectionId });
     if (sectionId !== (current.sectionId ?? null)) patch.sectionId = sectionId;
     operations.push({ op: 'update', id: e.id, patch });
     if (e.type === 'section' && !movesWithParent) {

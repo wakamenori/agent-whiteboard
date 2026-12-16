@@ -17,15 +17,21 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 
 /** Serves the built web client. Paths without an extension are client-side routes and get `index.html`. */
-export async function serveStatic(res: ServerResponse, webDistDir: string, pathname: string): Promise<void> {
+export async function serveStatic(
+  res: ServerResponse,
+  webDistDir: string,
+  pathname: string,
+): Promise<void> {
   const root = path.resolve(webDistDir);
   const requested = path.join(root, pathname);
   const isRoute = path.extname(requested) === '';
   const file = isRoute ? path.join(root, 'index.html') : requested;
 
-  const content = file.startsWith(root + path.sep) && !file.includes('\0') ? await readIfExists(file) : null;
+  const content =
+    file.startsWith(root + path.sep) && !file.includes('\0') ? await readIfExists(file) : null;
   if (content) {
-    const contentType = CONTENT_TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+    const contentType =
+      CONTENT_TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
     res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-cache' }).end(content);
     return;
   }
@@ -39,7 +45,11 @@ async function readIfExists(file: string): Promise<Buffer | null> {
   try {
     return await readFile(file);
   } catch (error) {
-    if (error instanceof Error && 'code' in error && ['ENOENT', 'ENOTDIR', 'EISDIR'].includes(String(error.code))) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      ['ENOENT', 'ENOTDIR', 'EISDIR'].includes(String(error.code))
+    ) {
       return null;
     }
     throw error;

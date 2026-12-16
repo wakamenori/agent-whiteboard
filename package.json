@@ -3,20 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "description": "Local FigJam-like whiteboard that AI agents drive from a CLI while you edit live in the browser",
-  "type": "module",
-  "packageManager": "pnpm@12.23.0",
-  "engines": {
-    "node": ">=24.0.0"
-  },
   "bin": {
     "wb": "./dist/cli/index.js"
   },
+  "type": "module",
   "scripts": {
     "dev:web": "vite",
     "dev:server": "tsx watch src/server/cli-entry.ts",
     "build": "node scripts/build.mjs",
     "build:check": "node scripts/build.mjs --check",
-    "typecheck": "tsc --noEmit",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "lint": "oxlint --type-aware --deny-warnings",
+    "typecheck": "tsc -p tsconfig.shared.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc --noEmit",
     "test": "vitest run --allowOnly=false"
   },
   "dependencies": {
@@ -32,9 +31,16 @@
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^7.0.2009",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
-  }
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "packageManager": "pnpm@12.23.0"
 }

@@ -1,7 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createRoot, createSignal, flush } from 'solid-js';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { applyOperations, BoardOperationSchema, createBoardDocument, type BoardDocument, type BoardOperation } from '../../src/shared';
+import {
+  applyOperations,
+  BoardOperationSchema,
+  createBoardDocument,
+  type BoardDocument,
+  type BoardOperation,
+} from '../../src/shared';
 import { editKey } from '../../src/web/editKey';
 import { createSession, restore } from '../../src/web/session';
 
@@ -9,7 +15,10 @@ describe('property undo and redo', () => {
   const { board } = applyOperations(createBoardDocument({ title: 'Test' }), [
     { op: 'defineProperty', property: { id: 'size', type: 'number', name: 'Size' } },
     { op: 'defineProperty', property: { id: 'tag', type: 'text', name: 'Tag' } },
-    { op: 'upsert', element: { id: 'a', type: 'sticky', text: 'A', properties: { size: 0, tag: 'old' } } },
+    {
+      op: 'upsert',
+      element: { id: 'a', type: 'sticky', text: 'A', properties: { size: 0, tag: 'old' } },
+    },
     { op: 'upsert', element: { id: 'b', type: 'shape', properties: { size: -1.5 } } },
   ]);
 
@@ -19,7 +28,10 @@ describe('property undo and redo', () => {
     const restored = applyOperations(deleted, undo).board;
     expect(restored.elements).toEqual(board.elements);
     const redo = BoardOperationSchema.array().parse(restore(board, deleted, restored));
-    expect(applyOperations(restored, redo).board).toMatchObject({ elements: deleted.elements, properties: deleted.properties });
+    expect(applyOperations(restored, redo).board).toMatchObject({
+      elements: deleted.elements,
+      properties: deleted.properties,
+    });
   });
 
   it('restores a rename and a single cleared value without overwriting a live edit', () => {
@@ -27,7 +39,9 @@ describe('property undo and redo', () => {
       { op: 'defineProperty', property: { id: 'size', type: 'number', name: 'Length' } },
       { op: 'update', id: 'a', patch: { properties: { size: null } } },
     ]).board;
-    const live = applyOperations(edited, [{ op: 'update', id: 'a', patch: { properties: { tag: 'new' } } }]).board;
+    const live = applyOperations(edited, [
+      { op: 'update', id: 'a', patch: { properties: { tag: 'new' } } },
+    ]).board;
     const restored = applyOperations(live, restore(edited, board, live)).board;
     expect(restored.properties).toEqual(board.properties);
     expect(restored.elements.a).toMatchObject({ properties: { size: 0, tag: 'new' } });
@@ -56,18 +70,28 @@ describe('label undo and redo', () => {
     ]).board;
     const restored = applyOperations(edited, restore(edited, defined, edited)).board;
     expect(restored.labels).toEqual([label]);
-    expect(applyOperations(restored, restore(defined, edited, restored)).board.labels).toEqual(edited.labels);
+    expect(applyOperations(restored, restore(defined, edited, restored)).board.labels).toEqual(
+      edited.labels,
+    );
   });
 
   it('preserves a concurrent recolor when undoing a rename', () => {
-    const renamed = applyOperations(defined, [{ op: 'defineLabel', label: { ...label, name: 'New' } }]).board;
-    const live = applyOperations(renamed, [{ op: 'defineLabel', label: { ...label, name: 'New', color: 'purple' } }]).board;
-    expect(applyOperations(live, restore(renamed, defined, live)).board.labels).toEqual([{ ...label, color: 'purple' }]);
+    const renamed = applyOperations(defined, [
+      { op: 'defineLabel', label: { ...label, name: 'New' } },
+    ]).board;
+    const live = applyOperations(renamed, [
+      { op: 'defineLabel', label: { ...label, name: 'New', color: 'purple' } },
+    ]).board;
+    expect(applyOperations(live, restore(renamed, defined, live)).board.labels).toEqual([
+      { ...label, color: 'purple' },
+    ]);
   });
 
   it('restores definitions before attachments and deletes them after detachments', () => {
     const deleted = applyOperations(board, [{ op: 'deleteLabel', id: 'work' }]).board;
-    const live = applyOperations(deleted, [{ op: 'update', id: 'a', patch: { addLabelIds: ['live'] } }]).board;
+    const live = applyOperations(deleted, [
+      { op: 'update', id: 'a', patch: { addLabelIds: ['live'] } },
+    ]).board;
     const undo = BoardOperationSchema.array().parse(restore(deleted, board, live));
     expect(undo[0]).toEqual({ op: 'defineLabel', label });
     const restored = applyOperations(live, undo).board;
@@ -75,16 +99,23 @@ describe('label undo and redo', () => {
     expect(restored.elements.b).toEqual(board.elements.b);
     const redo = BoardOperationSchema.array().parse(restore(board, deleted, restored));
     expect(redo.at(-1)).toEqual({ op: 'deleteLabel', id: 'work' });
-    expect(applyOperations(restored, redo).board).toMatchObject({ elements: live.elements, labels: live.labels });
+    expect(applyOperations(restored, redo).board).toMatchObject({
+      elements: live.elements,
+      labels: live.labels,
+    });
   });
 
   it('only reverses changed memberships when other labels are added concurrently', () => {
     const edited = applyOperations(board, [
       { op: 'update', id: 'a', patch: { addLabelIds: ['todo'], removeLabelIds: ['work'] } },
     ]).board;
-    const live = applyOperations(edited, [{ op: 'update', id: 'a', patch: { addLabelIds: ['live'] } }]).board;
+    const live = applyOperations(edited, [
+      { op: 'update', id: 'a', patch: { addLabelIds: ['live'] } },
+    ]).board;
     const undo = restore(edited, board, live);
-    expect(undo).toEqual([{ op: 'update', id: 'a', patch: { addLabelIds: ['work'], removeLabelIds: ['todo'] } }]);
+    expect(undo).toEqual([
+      { op: 'update', id: 'a', patch: { addLabelIds: ['work'], removeLabelIds: ['todo'] } },
+    ]);
     const restored = applyOperations(live, undo).board;
     expect(restored.elements.a).toMatchObject({ labelIds: ['live', 'work'] });
     const redone = applyOperations(restored, restore(board, edited, restored)).board;
@@ -101,7 +132,9 @@ describe('label undo and redo', () => {
     expect(restored.elements.a).toMatchObject({ text: 'A' });
     expect(restored.elements.a).not.toHaveProperty('labelIds');
     expect(restored.elements.b).not.toHaveProperty('labelIds');
-    expect(applyOperations(restored, restore(board, edited, restored)).board.elements).toEqual(live.elements);
+    expect(applyOperations(restored, restore(board, edited, restored)).board.elements).toEqual(
+      live.elements,
+    );
   });
 });
 
@@ -132,11 +165,14 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       fetch: async (_input: string | URL | Request, init?: RequestInit) => {
         if (init?.method === 'POST') {
           postCount++;
-          const body = JSON.parse(String(init.body)) as { operations: BoardOperation[] };
+          const rawBody = typeof init.body === 'string' ? init.body : '{}';
+          const body = JSON.parse(rawBody) as { operations: BoardOperation[] };
           serverBoard = applyOperations(serverBoard, body.operations).board;
           return new Response(JSON.stringify({ board: serverBoard }), { status: 200 });
         }
-        return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
+        return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), {
+          status: 200,
+        });
       },
     });
     onTestFinished(() => {
@@ -157,7 +193,9 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
     expect(session.board()?.title).toBe('Live Session');
 
-    const ok = session.commit([{ op: 'upsert', element: { id: 's1', type: 'sticky', text: 'First' } }]);
+    const ok = session.commit([
+      { op: 'upsert', element: { id: 's1', type: 'sticky', text: 'First' } },
+    ]);
     expect(ok).toBe(true);
     // Must be synchronously visible in the same frame for Canvas insert/drag/layout handlers.
     expect(session.board()?.elements.s1).toMatchObject({ id: 's1', text: 'First' });

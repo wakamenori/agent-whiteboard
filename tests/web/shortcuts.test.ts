@@ -1,13 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { resolveShortcut } from '../../src/web/canvas/shortcuts';
+import { resolveShortcut, type ShortcutKeyEvent } from '../../src/web/canvas/shortcuts';
 
-const press = (key: string, modifiers: Partial<KeyboardEvent> = {}) => resolveShortcut({
-  key, code: '', shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...modifiers,
-});
+const press = (key: string, modifiers: Partial<ShortcutKeyEvent> = {}) =>
+  resolveShortcut({
+    key,
+    code: '',
+    shiftKey: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    ...modifiers,
+  });
 
 describe('resolveShortcut', () => {
   it.each([
-    ['v', 'select'], ['h', 'hand'], ['s', 'sticky'], ['t', 'text'], ['x', 'connector'], ['l', 'connector'], ['f', 'section'],
+    ['v', 'select'],
+    ['h', 'hand'],
+    ['s', 'sticky'],
+    ['t', 'text'],
+    ['x', 'connector'],
+    ['l', 'connector'],
+    ['f', 'section'],
   ])('%s chooses %s', (key, tool) => {
     expect(press(key)).toEqual({ type: 'tool', tool });
   });
@@ -24,8 +37,14 @@ describe('resolveShortcut', () => {
 
   it('zooms with Shift and a digit on any layout', () => {
     expect(press('!', { code: 'Digit1', shiftKey: true })).toEqual({ type: 'zoom', to: 'fit' });
-    expect(press('"', { code: 'Digit2', shiftKey: true })).toEqual({ type: 'zoom', to: 'selection' });
-    expect(press('@', { code: 'Digit2', shiftKey: true })).toEqual({ type: 'zoom', to: 'selection' });
+    expect(press('"', { code: 'Digit2', shiftKey: true })).toEqual({
+      type: 'zoom',
+      to: 'selection',
+    });
+    expect(press('@', { code: 'Digit2', shiftKey: true })).toEqual({
+      type: 'zoom',
+      to: 'selection',
+    });
     // On a Japanese keyboard Shift+0 may report the plain digit.
     expect(press('0', { code: 'Digit0', shiftKey: true })).toEqual({ type: 'zoom', to: 'reset' });
     // Shift+- types "=" on a Japanese keyboard and must not zoom in.
@@ -52,7 +71,8 @@ describe('resolveShortcut', () => {
     expect(press('Z', { metaKey: true, shiftKey: true })).toEqual({ type: 'redo' });
     expect(press('d', { metaKey: true })).toEqual({ type: 'duplicate' });
     expect(press('a', { ctrlKey: true })).toEqual({ type: 'selectAll' });
-    for (const key of ['c', 'r', 'l', 't', 'ArrowLeft']) expect(press(key, { metaKey: true })).toBeUndefined();
+    for (const key of ['c', 'r', 'l', 't', 'ArrowLeft'])
+      expect(press(key, { metaKey: true })).toBeUndefined();
     expect(press('R', { metaKey: true, shiftKey: true })).toBeUndefined();
     expect(press('s', { altKey: true })).toBeUndefined();
     expect(press('c')).toBeUndefined();
