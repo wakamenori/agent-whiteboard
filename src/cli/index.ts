@@ -32,7 +32,8 @@ const commands: Record<string, Command> = {
   list: {
     options: { project: { type: 'string' }, here: { type: 'boolean' } },
     async prepare({ project, here }) {
-      if (project !== undefined && here) throw new UsageError('use either --project or --here, not both');
+      if (project !== undefined && here)
+        throw new UsageError('use either --project or --here, not both');
       return { project: here ? detectCurrentProject() : (project as string | undefined) };
     },
     async run({ client }, input) {
@@ -57,12 +58,17 @@ const commands: Record<string, Command> = {
     },
     async prepare({ title, project, 'no-project': noProject }) {
       if (title === undefined) throw new UsageError('--title is required');
-      if (project !== undefined && noProject) throw new UsageError('use either --project or --no-project, not both');
-      const resolvedProject = noProject ? undefined : ((project as string | undefined) ?? detectCurrentProject());
+      if (project !== undefined && noProject)
+        throw new UsageError('use either --project or --no-project, not both');
+      const resolvedProject = noProject
+        ? undefined
+        : ((project as string | undefined) ?? detectCurrentProject());
       return { title, project: resolvedProject };
     },
     async run({ client, values }, input) {
-      const created = (await client.request('POST', '/api/boards', input)) as { board: { id: string } };
+      const created = (await client.request('POST', '/api/boards', input)) as {
+        board: { id: string };
+      };
       print(created);
       if (values.open) await openInBrowser(client.boardUrl(created.board.id));
     },
@@ -71,14 +77,18 @@ const commands: Record<string, Command> = {
     options: { focused: { type: 'boolean' } },
     takesBoardId: ({ focused }) => !focused,
     async run({ client, values, boardId }) {
-      print(await client.request('GET', values.focused ? '/api/boards/focused' : boardPath(boardId)));
+      print(
+        await client.request('GET', values.focused ? '/api/boards/focused' : boardPath(boardId)),
+      );
     },
   },
   apply: {
     options: { file: { type: 'string' }, ops: { type: 'string' } },
     takesBoardId: always,
     async prepare({ file, ops }) {
-      const input = parseJson(await readOperations(file as string | undefined, ops as string | undefined));
+      const input = parseJson(
+        await readOperations(file as string | undefined, ops as string | undefined),
+      );
       return Array.isArray(input) ? { operations: input } : input;
     },
     async run({ client, boardId }, input) {
@@ -128,7 +138,10 @@ async function main([name, ...args]: string[]): Promise<void> {
     return;
   }
   if (name === 'serve') {
-    const { values, positionals } = parseCommandLine(args, { port: { type: 'string' }, 'data-dir': { type: 'string' } });
+    const { values, positionals } = parseCommandLine(args, {
+      port: { type: 'string' },
+      'data-dir': { type: 'string' },
+    });
     if (values.help) {
       console.log(commandHelp(name));
       return;
@@ -140,7 +153,10 @@ async function main([name, ...args]: string[]): Promise<void> {
 
   const command = Object.hasOwn(commands, name) ? commands[name] : undefined;
   if (!command) throw new UsageError(`unknown command "${name}"`);
-  const { values, positionals } = parseCommandLine(args, { ...command.options, 'no-autostart': { type: 'boolean' } });
+  const { values, positionals } = parseCommandLine(args, {
+    ...command.options,
+    'no-autostart': { type: 'boolean' },
+  });
   if (values.help) {
     console.log(commandHelp(name));
     return;
@@ -174,7 +190,8 @@ function rejectExtraArguments([extra]: string[]): void {
 }
 
 async function readOperations(file?: string, ops?: string): Promise<string> {
-  if (file !== undefined && ops !== undefined) throw new UsageError('use either --file or --ops, not both');
+  if (file !== undefined && ops !== undefined)
+    throw new UsageError('use either --file or --ops, not both');
   if (ops !== undefined) return ops;
   if (file !== undefined) return readFile(file, 'utf8');
   if (process.stdin.isTTY) throw new UsageError('pass operations with --file, --ops or stdin');
@@ -213,7 +230,10 @@ function detectCurrentProject(cwd = process.cwd()): string | undefined {
 }
 
 function summarizeProjects(boards: BoardSummary[]) {
-  const byProject = new Map<string, { project: string; boardCount: number; latestUpdatedAt: string }>();
+  const byProject = new Map<
+    string,
+    { project: string; boardCount: number; latestUpdatedAt: string }
+  >();
   let unassignedCount = 0;
   for (const board of boards) {
     if (!board.project) {
@@ -232,7 +252,9 @@ function summarizeProjects(boards: BoardSummary[]) {
       if (board.updatedAt > existing.latestUpdatedAt) existing.latestUpdatedAt = board.updatedAt;
     }
   }
-  const projects = [...byProject.values()].sort((a, b) => b.latestUpdatedAt.localeCompare(a.latestUpdatedAt));
+  const projects = [...byProject.values()].sort((a, b) =>
+    b.latestUpdatedAt.localeCompare(a.latestUpdatedAt),
+  );
   return { projects, unassignedCount };
 }
 
@@ -241,7 +263,9 @@ function openInBrowser(url: string): Promise<void> {
   if (!opener) throw new CliError(`cannot open a browser on ${process.platform}; visit ${url}`);
   return new Promise((resolve, reject) => {
     const child = spawn(opener, [url], { detached: true, stdio: 'ignore' });
-    child.once('error', (error) => reject(new CliError(`could not run ${opener}: ${error.message}; visit ${url}`)));
+    child.once('error', (error) =>
+      reject(new CliError(`could not run ${opener}: ${error.message}; visit ${url}`)),
+    );
     // `xdg-open` may keep running for as long as the browser does.
     child.once('spawn', () => {
       child.unref();
@@ -256,7 +280,9 @@ function print(result: unknown): void {
 
 main(process.argv.slice(2)).catch((error: unknown) => {
   const { message, details, exitCode } =
-    error instanceof CliError ? error : new CliError(error instanceof Error ? error.message : String(error));
+    error instanceof CliError
+      ? error
+      : new CliError(error instanceof Error ? error.message : String(error));
   console.error(JSON.stringify({ error: message, ...details }, null, 2));
   process.exitCode = exitCode;
 });

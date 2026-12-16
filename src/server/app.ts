@@ -58,7 +58,9 @@ class HttpError extends Error {
 }
 
 /** Resolves once the server accepts connections and rejects if it cannot listen. */
-export async function createWhiteboardServer(options: WhiteboardServerOptions = {}): Promise<WhiteboardServer> {
+export async function createWhiteboardServer(
+  options: WhiteboardServerOptions = {},
+): Promise<WhiteboardServer> {
   const {
     port = DEFAULT_PORT,
     allowPortFallback = false,
@@ -72,44 +74,57 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
   const webSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
   let url = '';
 
-  const server = createServer(async (req, res) => {
-    try {
-      if (!isTrustedRequest(req, host)) throw new HttpError(403, 'cross-origin requests are not allowed');
-      const { pathname, searchParams } = parseUrl(req);
-      const isApi = pathname === '/api' || pathname.startsWith('/api/');
-      if (!isApi && (req.method === 'GET' || req.method === 'HEAD')) {
-        await serveStatic(res, webDistDir, pathname);
-        return;
+  const server = createServer((req, res) => {
+    void (async () => {
+      try {
+        if (!isTrustedRequest(req, host))
+          throw new HttpError(403, 'cross-origin requests are not allowed');
+        const { pathname, searchParams } = parseUrl(req);
+        const isApi = pathname === '/api' || pathname.startsWith('/api/');
+        if (!isApi && (req.method === 'GET' || req.method === 'HEAD')) {
+          await serveStatic(res, webDistDir, pathname);
+          return;
+        }
+        const { status, body } = await handleApi(req, pathname, searchParams);
+        sendJson(status, body);
+      } catch (error) {
+        const { status, body } = toErrorResponse(error);
+        if (status === 500) console.error(error);
+        sendJson(status, body);
       }
-      const { status, body } = await handleApi(req, pathname, searchParams);
-      sendJson(status, body);
-    } catch (error) {
-      const { status, body } = toErrorResponse(error);
-      if (status === 500) console.error(error);
-      sendJson(status, body);
-    }
+    })();
 
     function sendJson(status: number, body: object): void {
-      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
+      res
+        .writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify(body));
     }
   });
 
   server.on('upgrade', (req, socket, head) => {
     const isWebSocketPath = req.url === '/ws' || req.url?.startsWith('/ws?');
     if (!isWebSocketPath || !isTrustedRequest(req, host)) {
-      socket.end(`HTTP/1.1 ${isWebSocketPath ? '403 Forbidden' : '404 Not Found'}\r\nConnection: close\r\n\r\n`);
+      socket.end(
+        `HTTP/1.1 ${isWebSocketPath ? '403 Forbidden' : '404 Not Found'}\r\nConnection: close\r\n\r\n`,
+      );
       return;
     }
     webSockets.handleUpgrade(req, socket, head, (client) => hub.addClient(client));
   });
 
-  async function handleApi(req: IncomingMessage, pathname: string, query: URLSearchParams): Promise<ApiResponse> {
+  async function handleApi(
+    req: IncomingMessage,
+    pathname: string,
+    query: URLSearchParams,
+  ): Promise<ApiResponse> {
     const route = `${req.method} ${pathname}`;
     switch (route) {
       case 'GET /api/health':
         return ok({ ok: true, version: VERSION, focusedBoardId: hub.getFocusedBoardId() });
       case 'GET /api/boards': {
-        const project = CreateBoardInputSchema.shape.project.parse(query.get('project') ?? undefined);
+        const project = CreateBoardInputSchema.shape.project.parse(
+          query.get('project') ?? undefined,
+        );
         return ok({ boards: await store.list(project), focusedBoardId: hub.getFocusedBoardId() });
       }
       case 'POST /api/boards': {
@@ -118,7 +133,8 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
       }
       case 'GET /api/boards/focused': {
         const focusedId = hub.getFocusedBoardId();
-        if (!focusedId) throw new HttpError(404, 'no board is focused; open one in the browser first');
+        if (!focusedId)
+          throw new HttpError(404, 'no board is focused; open one in the browser first');
         return ok(boardState(requireBoard(await store.get(focusedId), focusedId)));
       }
     }
@@ -155,7 +171,9 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
 
   function boardState(board: BoardDocument): BoardStateResponse {
     // The selection can still name elements that were deleted after the user selected them.
-    const selectedIds = hub.getSelectedIds(board.id).filter((id) => Object.hasOwn(board.elements, id));
+    const selectedIds = hub
+      .getSelectedIds(board.id)
+      .filter((id) => Object.hasOwn(board.elements, id));
     return { board, selectedIds };
   }
 
@@ -185,7 +203,11 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
 function isTrustedRequest(req: IncomingMessage, boundHost: string): boolean {
   const hostUrl = `http://${req.headers.host}`;
   if (!req.headers.host || !URL.canParse(hostUrl)) return false;
-  if (LOOPBACK_HOSTNAMES.includes(boundHost) && !LOOPBACK_HOSTNAMES.includes(new URL(hostUrl).hostname)) return false;
+  if (
+    LOOPBACK_HOSTNAMES.includes(boundHost) &&
+    !LOOPBACK_HOSTNAMES.includes(new URL(hostUrl).hostname)
+  )
+    return false;
 
   const { origin } = req.headers;
   if (origin === undefined) return true;
@@ -218,7 +240,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     size += chunk.length;
     if (size <= MAX_BODY_BYTES) chunks.push(chunk);
   }
-  if (size > MAX_BODY_BYTES) throw new HttpError(413, `request body exceeds ${MAX_BODY_BYTES} bytes`);
+  if (size > MAX_BODY_BYTES)
+    throw new HttpError(413, `request body exceeds ${MAX_BODY_BYTES} bytes`);
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch (error) {
@@ -242,7 +265,12 @@ function listenOnce(server: Server, host: string, port: number): Promise<void> {
   });
 }
 
-async function listenWithFallback(server: Server, host: string, port: number, allowFallback: boolean): Promise<void> {
+async function listenWithFallback(
+  server: Server,
+  host: string,
+  port: number,
+  allowFallback: boolean,
+): Promise<void> {
   if (!allowFallback || port === 0) {
     await listenOnce(server, host, port);
     return;
@@ -262,7 +290,11 @@ async function listenWithFallback(server: Server, host: string, port: number, al
 }
 
 function isPortInUseError(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && (error.code === 'EADDRINUSE' || error.code === 'EACCES');
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    (error.code === 'EADDRINUSE' || error.code === 'EACCES')
+  );
 }
 
 function ok(body: object): ApiResponse {
@@ -278,8 +310,12 @@ function toErrorResponse(error: unknown): ApiResponse {
   if (error instanceof HttpError) return { status: error.status, body: { error: error.message } };
   if (error instanceof BoardOperationError) {
     const { code, message, operationIndex } = error;
-    return { status: code === 'NOT_FOUND' ? 404 : 400, body: { error: message, code, operationIndex } };
+    return {
+      status: code === 'NOT_FOUND' ? 404 : 400,
+      body: { error: message, code, operationIndex },
+    };
   }
-  if (error instanceof ZodError) return { status: 400, body: { error: z.prettifyError(error), issues: error.issues } };
+  if (error instanceof ZodError)
+    return { status: 400, body: { error: z.prettifyError(error), issues: error.issues } };
   return { status: 500, body: { error: error instanceof Error ? error.message : String(error) } };
 }

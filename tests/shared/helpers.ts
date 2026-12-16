@@ -17,7 +17,11 @@ export const T1 = '2026-01-02T00:00:00.000Z';
 
 /** Applies operations to an empty board and checks that the result is a valid stored document. */
 export function boardWith(...operations: BoardOperation[]): BoardDocument {
-  const { board } = applyOperations(createBoardDocument({ title: 'Test' }, T0, 'board_test'), operations, T0);
+  const { board } = applyOperations(
+    createBoardDocument({ title: 'Test' }, T0, 'board_test'),
+    operations,
+    T0,
+  );
   return BoardDocumentSchema.parse(board);
 }
 
@@ -45,7 +49,9 @@ export function overlaps(a: BoxElement, b: BoxElement): boolean {
 
 export function expectNoOverlap(items: BoxElement[]): void {
   const pairs = items.flatMap((a, index) => items.slice(index + 1).map((b) => [a, b] as const));
-  expect(pairs.filter(([a, b]) => overlaps(a, b)).map(([a, b]) => `${a.id} overlaps ${b.id}`)).toEqual([]);
+  expect(
+    pairs.filter(([a, b]) => overlaps(a, b)).map(([a, b]) => `${a.id} overlaps ${b.id}`),
+  ).toEqual([]);
 }
 
 /** Every item is inside the section and below its title. */
@@ -68,7 +74,12 @@ export const section = (id: string, extra: object = {}): BoardOperation => ({
   element: { type: 'section', id, title: id, ...extra },
 });
 
-export const connector = (id: string, fromId: string, toId: string, extra: object = {}): BoardOperation => ({
+export const connector = (
+  id: string,
+  fromId: string,
+  toId: string,
+  extra: object = {},
+): BoardOperation => ({
   op: 'upsert',
   element: { type: 'connector', id, fromId, toId, ...extra },
 });

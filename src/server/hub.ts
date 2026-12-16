@@ -1,5 +1,10 @@
 import { WebSocket, type RawData } from 'ws';
-import { WsClientMessageSchema, type BoardDocument, type WsClientMessage, type WsServerMessage } from '../shared/index';
+import {
+  WsClientMessageSchema,
+  type BoardDocument,
+  type WsClientMessage,
+  type WsServerMessage,
+} from '../shared/index';
 
 /** Live state that is never persisted: who watches which board, what is selected, and which board is focused. */
 export class SessionHub {
@@ -48,7 +53,8 @@ export class SessionHub {
         const subscribers = this.subscribersByBoard.get(boardId) ?? new Set();
         this.subscribersByBoard.set(boardId, subscribers.add(socket));
         const selectedIds = this.getSelectedIds(boardId);
-        if (selectedIds.length > 0) send(socket, { type: 'selection:updated', boardId, selectedIds });
+        if (selectedIds.length > 0)
+          send(socket, { type: 'selection:updated', boardId, selectedIds });
         break;
       }
       case 'selection': {
@@ -71,9 +77,15 @@ export class SessionHub {
   }
 }
 
+function rawDataToText(data: RawData): string {
+  if (Buffer.isBuffer(data)) return data.toString('utf8');
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
+  return Buffer.from(data).toString('utf8');
+}
+
 function parseClientMessage(data: RawData): WsClientMessage | null {
   try {
-    return WsClientMessageSchema.parse(JSON.parse(data.toString()));
+    return WsClientMessageSchema.parse(JSON.parse(rawDataToText(data)));
   } catch {
     return null;
   }

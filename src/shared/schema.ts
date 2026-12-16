@@ -9,12 +9,20 @@ import { z } from 'zod';
  */
 
 // Starting with an alphanumeric keeps `__proto__` out of `elements`.
-const ElementIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid element id');
+const ElementIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid element id');
 // The same format keeps `__proto__` out of card `properties`.
-export const PropertyIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid property id');
-export const LabelIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid label id');
+export const PropertyIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid property id');
+export const LabelIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid label id');
 // Board ids may become file names, so dots and colons are not allowed.
-export const BoardIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, 'invalid board id');
+export const BoardIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, 'invalid board id');
 
 export const LIGHT_COLOR_TOKENS = [
   'white',
@@ -182,7 +190,9 @@ export function getAncestorSectionIds(elements: BoardElements, id: string): stri
 /** Sorts `items` so that each one follows everything it references: outer sections first, connectors last. */
 export function inCreationOrder(elements: BoardElements, items: BoardElement[]): BoardElement[] {
   const rank = (el: BoardElement) =>
-    el.type === 'connector' ? Number.POSITIVE_INFINITY : getAncestorSectionIds(elements, el.id).length;
+    el.type === 'connector'
+      ? Number.POSITIVE_INFINITY
+      : getAncestorSectionIds(elements, el.id).length;
   return [...items].sort((a, b) => rank(a) - rank(b));
 }
 
@@ -194,7 +204,8 @@ export function findReferenceProblem(
   if (element.type === 'connector') {
     for (const field of ['fromId', 'toId'] as const) {
       const target = getElement(elements, element[field]);
-      if (!target) return { code: 'NOT_FOUND', message: `${field} "${element[field]}" does not exist` };
+      if (!target)
+        return { code: 'NOT_FOUND', message: `${field} "${element[field]}" does not exist` };
       if (target.type === 'connector') {
         return { code: 'INVALID', message: `${field} "${element[field]}" is a connector` };
       }
@@ -202,11 +213,15 @@ export function findReferenceProblem(
   }
   if (element.sectionId) {
     const section = getElement(elements, element.sectionId);
-    if (!section) return { code: 'NOT_FOUND', message: `sectionId "${element.sectionId}" does not exist` };
+    if (!section)
+      return { code: 'NOT_FOUND', message: `sectionId "${element.sectionId}" does not exist` };
     if (section.type !== 'section') {
       return { code: 'INVALID', message: `sectionId "${element.sectionId}" is not a section` };
     }
-    if (element.sectionId === element.id || getAncestorSectionIds(elements, element.sectionId).includes(element.id)) {
+    if (
+      element.sectionId === element.id ||
+      getAncestorSectionIds(elements, element.sectionId).includes(element.id)
+    ) {
       return { code: 'INVALID', message: `section "${element.id}" cannot contain itself` };
     }
   }
@@ -249,23 +264,38 @@ export const BoardDocumentSchema = z
     const definitions = board.properties ?? [];
     definitions.forEach(({ id }, index) => {
       if (definitions.findIndex((other) => other.id === id) !== index) {
-        ctx.addIssue({ code: 'custom', path: ['properties', index, 'id'], message: `duplicate property id "${id}"` });
+        ctx.addIssue({
+          code: 'custom',
+          path: ['properties', index, 'id'],
+          message: `duplicate property id "${id}"`,
+        });
       }
     });
     const labels = board.labels ?? [];
     labels.forEach(({ id }, index) => {
       if (labels.findIndex((other) => other.id === id) !== index) {
-        ctx.addIssue({ code: 'custom', path: ['labels', index, 'id'], message: `duplicate label id "${id}"` });
+        ctx.addIssue({
+          code: 'custom',
+          path: ['labels', index, 'id'],
+          message: `duplicate label id "${id}"`,
+        });
       }
     });
     for (const [key, element] of Object.entries(board.elements)) {
       const problem =
-        key === element.id ? findReferenceProblem(board.elements, element)?.message : `key does not match id "${element.id}"`;
+        key === element.id
+          ? findReferenceProblem(board.elements, element)?.message
+          : `key does not match id "${element.id}"`;
       if (problem) ctx.addIssue({ code: 'custom', path: ['elements', key], message: problem });
       if (!isCard(element)) continue;
       for (const [propertyId, value] of Object.entries(element.properties ?? {})) {
         const message = findPropertyValueProblem(definitions, propertyId, value)?.message;
-        if (message) ctx.addIssue({ code: 'custom', path: ['elements', key, 'properties', propertyId], message });
+        if (message)
+          ctx.addIssue({
+            code: 'custom',
+            path: ['elements', key, 'properties', propertyId],
+            message,
+          });
       }
       element.labelIds?.forEach((labelId, index, labelIds) => {
         const path = ['elements', key, 'labelIds', index];

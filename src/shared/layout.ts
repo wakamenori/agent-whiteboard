@@ -58,7 +58,12 @@ export function layoutFlow(doc: BoardDocument, options: FlowLayoutOptions): Boar
 
   const gap = options.gap ?? FLOW_GAP;
   const graph = new Graph<GraphLabel, NodeLabel, EdgeLabel>({ multigraph: true });
-  graph.setGraph({ rankdir: options.direction, nodesep: gap, ranksep: gap * 1.5, edgesep: gap / 2 });
+  graph.setGraph({
+    rankdir: options.direction,
+    nodesep: gap,
+    ranksep: gap * 1.5,
+    edgesep: gap / 2,
+  });
   for (const { id, width, height } of targets) graph.setNode(id, { width, height });
 
   const targetIds = new Set(targets.map(({ id }) => id));
@@ -67,7 +72,9 @@ export function layoutFlow(doc: BoardDocument, options: FlowLayoutOptions): Boar
     const from = findTargetContaining(doc.elements, targetIds, element.fromId);
     const to = findTargetContaining(doc.elements, targetIds, element.toId);
     if (!from || !to || from === to) continue;
-    const labelSize = element.label ? measureText(element.label, LABEL_FONT_PX) : { width: 0, height: 0 };
+    const labelSize = element.label
+      ? measureText(element.label, LABEL_FONT_PX)
+      : { width: 0, height: 0 };
     graph.setEdge(from, to, { ...labelSize, minlen: 1, weight: 1, labelpos: 'c' }, element.id);
   }
   runDagre(graph);
@@ -131,14 +138,18 @@ export function findNonOverlappingPosition(
     : Math.max(origin.x + PLACEMENT_ROW_WIDTH, ...obstacles.map(right));
 
   // The last row sits below every obstacle, so the search always ends there at the latest.
-  const rowStarts = new Set([origin.y, ...obstacles.map((obstacle) => bottom(obstacle) + PLACEMENT_GAP)]);
+  const rowStarts = new Set([
+    origin.y,
+    ...obstacles.map((obstacle) => bottom(obstacle) + PLACEMENT_GAP),
+  ]);
   const lastRow = Math.max(...rowStarts);
   const rows = [...rowStarts].filter((y) => y >= origin.y && y < lastRow).sort((a, b) => a - b);
 
   for (const y of rows) {
     let x = origin.x;
     for (const obstacle of obstacles) {
-      const sharesRow = obstacle.y < y + height + PLACEMENT_GAP && bottom(obstacle) + PLACEMENT_GAP > y;
+      const sharesRow =
+        obstacle.y < y + height + PLACEMENT_GAP && bottom(obstacle) + PLACEMENT_GAP > y;
       if (!sharesRow) continue;
       if (x + width + PLACEMENT_GAP <= obstacle.x) break;
       x = Math.max(x, right(obstacle) + PLACEMENT_GAP);
@@ -153,7 +164,9 @@ export function getDescendantIds(elements: BoardElements, sectionId: string): st
   const descendants: string[] = [];
   let parents = new Set([sectionId]);
   while (parents.size > 0) {
-    const children = Object.values(elements).filter((element) => element.sectionId && parents.has(element.sectionId));
+    const children = Object.values(elements).filter(
+      (element) => element.sectionId && parents.has(element.sectionId),
+    );
     descendants.push(...children.map(({ id }) => id));
     parents = new Set(children.filter(({ type }) => type === 'section').map(({ id }) => id));
   }
@@ -202,7 +215,8 @@ function offsets(sizes: number[], gap: number): number[] {
 function requireSection(elements: BoardElements, id: string): SectionElement {
   const section = getElement(elements, id);
   if (!section) throw new BoardOperationError('NOT_FOUND', `section "${id}" does not exist`);
-  if (section.type !== 'section') throw new BoardOperationError('INVALID', `"${id}" is not a section`);
+  if (section.type !== 'section')
+    throw new BoardOperationError('INVALID', `"${id}" is not a section`);
   return section;
 }
 
@@ -228,11 +242,17 @@ function resolveTargets(
       return element;
     })
     .filter(isBox)
-    .filter(({ id }) => !getAncestorSectionIds(elements, id).some((ancestorId) => requestedIds.has(ancestorId)));
+    .filter(
+      ({ id }) =>
+        !getAncestorSectionIds(elements, id).some((ancestorId) => requestedIds.has(ancestorId)),
+    );
 
   const parentIds = new Set(targets.map((element) => element.sectionId ?? null));
   if (section && [...parentIds].some((parentId) => parentId !== section.id)) {
-    throw new BoardOperationError('INVALID', `elementIds must all be direct children of section "${section.id}"`);
+    throw new BoardOperationError(
+      'INVALID',
+      `elementIds must all be direct children of section "${section.id}"`,
+    );
   }
   if (parentIds.size > 1) {
     throw new BoardOperationError('INVALID', 'elementIds must all belong to the same section');
@@ -241,7 +261,11 @@ function resolveTargets(
   return { targets, section: parentId ? requireSection(elements, parentId) : null };
 }
 
-function findTargetContaining(elements: BoardElements, targetIds: Set<string>, id: string): string | undefined {
+function findTargetContaining(
+  elements: BoardElements,
+  targetIds: Set<string>,
+  id: string,
+): string | undefined {
   return [id, ...getAncestorSectionIds(elements, id)].find((candidate) => targetIds.has(candidate));
 }
 
@@ -258,7 +282,9 @@ function placeTargets(
   let origin = current;
   if (section) {
     const content = contentOrigin(section);
-    origin = keepInPlace ? { x: Math.max(current.x, content.x), y: Math.max(current.y, content.y) } : content;
+    origin = keepInPlace
+      ? { x: Math.max(current.x, content.x), y: Math.max(current.y, content.y) }
+      : content;
   }
   const start = topLeft(positions);
 
@@ -267,10 +293,14 @@ function placeTargets(
     const position = positions[index] ?? start;
     const dx = Math.round(origin.x + position.x - start.x) - target.x;
     const dy = Math.round(origin.y + position.y - start.y) - target.y;
-    const movedIds = target.type === 'section' ? [target.id, ...getDescendantIds(elements, target.id)] : [target.id];
+    const movedIds =
+      target.type === 'section'
+        ? [target.id, ...getDescendantIds(elements, target.id)]
+        : [target.id];
     for (const id of movedIds) {
       const element = getElement(elements, id);
-      if (element && isBox(element)) elements[id] = { ...element, x: element.x + dx, y: element.y + dy };
+      if (element && isBox(element))
+        elements[id] = { ...element, x: element.x + dx, y: element.y + dy };
     }
   });
 
@@ -282,7 +312,11 @@ function placeTargets(
 }
 
 /** `grow` never moves an edge inwards. `fit` also pulls in the right and bottom edges. */
-function resizeSection(elements: BoardElements, section: SectionElement, mode: 'grow' | 'fit'): BoardElements {
+function resizeSection(
+  elements: BoardElements,
+  section: SectionElement,
+  mode: 'grow' | 'fit',
+): BoardElements {
   const children = Object.values(elements)
     .filter(isBox)
     .filter((element) => element.sectionId === section.id);
@@ -293,10 +327,13 @@ function resizeSection(elements: BoardElements, section: SectionElement, mode: '
   const y = Math.min(section.y, childOrigin.y - SECTION_HEADER_HEIGHT);
   const titleWidth = measureText(section.title, BODY_FONT_PX).width + SECTION_PADDING * 2;
   const minimum =
-    mode === 'grow' ? { right: right(section), bottom: bottom(section) } : { right: x + titleWidth, bottom: y };
+    mode === 'grow'
+      ? { right: right(section), bottom: bottom(section) }
+      : { right: x + titleWidth, bottom: y };
   const size: Size = {
     width: Math.max(minimum.right, ...children.map((child) => right(child) + SECTION_PADDING)) - x,
-    height: Math.max(minimum.bottom, ...children.map((child) => bottom(child) + SECTION_PADDING)) - y,
+    height:
+      Math.max(minimum.bottom, ...children.map((child) => bottom(child) + SECTION_PADDING)) - y,
   };
   return { ...elements, [section.id]: { ...section, x, y, ...size } };
 }

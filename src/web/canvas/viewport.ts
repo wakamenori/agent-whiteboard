@@ -7,8 +7,14 @@ const screenCenter = () => ({ x: innerWidth / 2, y: innerHeight / 2 });
 
 export function createViewport() {
   const [view, setView] = createSignal({ ...screenCenter(), zoom: 1 });
-  const world = (p: Point) => ({ x: (p.x - view().x) / view().zoom, y: (p.y - view().y) / view().zoom });
-  const screen = (p: Point) => ({ x: p.x * view().zoom + view().x, y: p.y * view().zoom + view().y });
+  const world = (p: Point) => ({
+    x: (p.x - view().x) / view().zoom,
+    y: (p.y - view().y) / view().zoom,
+  });
+  const screen = (p: Point) => ({
+    x: p.x * view().zoom + view().x,
+    y: p.y * view().zoom + view().y,
+  });
 
   function zoomBy(factor: number, at = screenCenter()) {
     const origin = world(at);
@@ -19,10 +25,19 @@ export function createViewport() {
   function fit(elements: BoardElements, maxZoom = 1) {
     const boxes = Object.values(elements).filter(isBox);
     const middle = screenCenter();
-    if (!boxes.length) return setView({ ...middle, zoom: 1 });
+    if (!boxes.length) {
+      setView({ ...middle, zoom: 1 });
+      return;
+    }
     const rect = bounds(boxes);
     const origin = center(rect);
-    const zoom = limit(Math.min(maxZoom, Math.max(80, innerWidth - 130) / rect.width, Math.max(80, innerHeight - 230) / rect.height));
+    const zoom = limit(
+      Math.min(
+        maxZoom,
+        Math.max(80, innerWidth - 130) / rect.width,
+        Math.max(80, innerHeight - 230) / rect.height,
+      ),
+    );
     setView({ x: middle.x - origin.x * zoom, y: middle.y - origin.y * zoom, zoom });
   }
 

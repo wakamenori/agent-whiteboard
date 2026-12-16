@@ -19,7 +19,9 @@ import {
 const BOARD_FILE_SUFFIX = '.json';
 
 export function resolveDataDir(dataDir?: string): string {
-  return path.resolve(dataDir || process.env.WB_DATA_DIR || path.join(os.homedir(), '.agent-whiteboard'));
+  return path.resolve(
+    dataDir || process.env.WB_DATA_DIR || path.join(os.homedir(), '.agent-whiteboard'),
+  );
 }
 
 /**

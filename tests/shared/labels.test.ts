@@ -51,7 +51,18 @@ describe('boards without labels', () => {
     createdAt: T0,
     updatedAt: T0,
     elements: {
-      a: { id: 'a', type: 'sticky', x: 0, y: 0, width: 200, height: 200, color: 'yellow', sectionId: null, zIndex: 1, text: 'A' },
+      a: {
+        id: 'a',
+        type: 'sticky',
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 200,
+        color: 'yellow',
+        sectionId: null,
+        zIndex: 1,
+        text: 'A',
+      },
     },
   };
 
@@ -89,9 +100,16 @@ describe('defineLabel', () => {
   });
 
   it('changes name and color in place and keeps the assignments', () => {
-    const before = boardWith(...labels, sticky('a', { labelIds: ['urgent', 'bug'] }), shape('b', { labelIds: ['bug'] }));
+    const before = boardWith(
+      ...labels,
+      sticky('a', { labelIds: ['urgent', 'bug'] }),
+      shape('b', { labelIds: ['bug'] }),
+    );
     const board = apply(before, define('bug', 'purple', 'Defect'));
-    expect(board.labels).toEqual([{ id: 'bug', name: 'Defect', color: 'purple' }, ...getBoardLabels(before).slice(1)]);
+    expect(board.labels).toEqual([
+      { id: 'bug', name: 'Defect', color: 'purple' },
+      ...getBoardLabels(before).slice(1),
+    ]);
     expect(board.elements).toEqual(before.elements);
     expect(getBoardLabels(before)[0]).toEqual({ id: 'bug', name: 'bug', color: 'pink' });
   });
@@ -108,7 +126,11 @@ describe('card labels', () => {
       shape('d', { labelIds: ['bug', 'urgent', 'later'] }),
       { op: 'upsert', element: { type: 'shape', id: 'd', labelIds: ['urgent'] } },
     );
-    expect(Object.values(board.elements).filter(isCard).map(({ id, labelIds }) => [id, labelIds])).toEqual([
+    expect(
+      Object.values(board.elements)
+        .filter(isCard)
+        .map(({ id, labelIds }) => [id, labelIds]),
+    ).toEqual([
       ['a', ['urgent', 'bug']],
       ['b', ['later', 'bug']],
       ['c', ['later']],
@@ -118,22 +140,46 @@ describe('card labels', () => {
 
   it.each(['sticky', 'shape'] as const)('change on a %s without changing anything else', (type) => {
     // The text does not fit this size, so any refit would show up as a changed height.
-    const card = { id: 'a', x: 40, y: 80, width: 120, height: 30, text: 'long text '.repeat(30), sectionId: 's', zIndex: 7 };
+    const card = {
+      id: 'a',
+      x: 40,
+      y: 80,
+      width: 120,
+      height: 30,
+      text: 'long text '.repeat(30),
+      sectionId: 's',
+      zIndex: 7,
+    };
     const before = boardWith(
       ...labels,
       { op: 'defineProperty', property: { id: 'effort', name: 'Effort', type: 'number' } },
       section('s'),
-      { op: 'upsert', element: { ...card, type, properties: { effort: 0 }, labelIds: ['bug', 'urgent'] } },
+      {
+        op: 'upsert',
+        element: { ...card, type, properties: { effort: 0 }, labelIds: ['bug', 'urgent'] },
+      },
       sticky('b'),
       connector('c', 'a', 'b'),
     );
-    const withLabels = (labelIds: string[]) => ({ ...before.elements, a: { ...before.elements.a, labelIds } });
+    const withLabels = (labelIds: string[]) => ({
+      ...before.elements,
+      a: { ...before.elements.a, labelIds },
+    });
 
-    expect(apply(before, update('a', { removeLabelIds: ['bug'] })).elements).toEqual(withLabels(['urgent']));
-    expect(apply(before, update('a', { addLabelIds: ['later'] })).elements).toEqual(withLabels(['bug', 'urgent', 'later']));
-    expect(apply(before, update('a', { labelIds: ['later'] })).elements).toEqual(withLabels(['later']));
+    expect(apply(before, update('a', { removeLabelIds: ['bug'] })).elements).toEqual(
+      withLabels(['urgent']),
+    );
+    expect(apply(before, update('a', { addLabelIds: ['later'] })).elements).toEqual(
+      withLabels(['bug', 'urgent', 'later']),
+    );
+    expect(apply(before, update('a', { labelIds: ['later'] })).elements).toEqual(
+      withLabels(['later']),
+    );
     expect(
-      apply(before, { op: 'upsert', element: { id: 'a', type, text: card.text, labelIds: ['later'] } }).elements,
+      apply(before, {
+        op: 'upsert',
+        element: { id: 'a', type, text: card.text, labelIds: ['later'] },
+      }).elements,
     ).toEqual(withLabels(['later']));
     expect(element(before, 'a', type).labelIds).toEqual(['bug', 'urgent']);
   });
@@ -146,7 +192,10 @@ describe('card labels', () => {
 
   it('are added and removed in one patch, where removal wins', () => {
     const before = boardWith(...labels, sticky('a', { labelIds: ['bug'] }));
-    const swapped = apply(before, update('a', { addLabelIds: ['urgent'], removeLabelIds: ['bug'] }));
+    const swapped = apply(
+      before,
+      update('a', { addLabelIds: ['urgent'], removeLabelIds: ['bug'] }),
+    );
     expect(element(swapped, 'a', 'sticky').labelIds).toEqual(['urgent']);
     const both = apply(before, update('a', { addLabelIds: ['later'], removeLabelIds: ['later'] }));
     expect(element(both, 'a', 'sticky').labelIds).toEqual(['bug']);
@@ -154,7 +203,11 @@ describe('card labels', () => {
 
   it('are stored once, in the order of their first mention', () => {
     const board = apply(
-      boardWith(...labels, sticky('a', { labelIds: ['urgent', 'bug', 'urgent'] }), sticky('b', { labelIds: ['bug'] })),
+      boardWith(
+        ...labels,
+        sticky('a', { labelIds: ['urgent', 'bug', 'urgent'] }),
+        sticky('b', { labelIds: ['bug'] }),
+      ),
       update('b', { addLabelIds: ['later', 'bug', 'later'] }),
     );
     expect(element(board, 'a', 'sticky').labelIds).toEqual(['urgent', 'bug']);
@@ -163,12 +216,20 @@ describe('card labels', () => {
 
   it('can be removed when the card does not have them', () => {
     const before = boardWith(...labels, sticky('a', { labelIds: ['bug'] }), sticky('b'));
-    const board = apply(before, update('a', { removeLabelIds: ['later'] }), update('b', { removeLabelIds: ['later'] }));
+    const board = apply(
+      before,
+      update('a', { removeLabelIds: ['later'] }),
+      update('b', { removeLabelIds: ['later'] }),
+    );
     expect(board.elements).toStrictEqual(before.elements);
   });
 
   it('leave no labelIds key when none are left', () => {
-    const before = boardWith(...labels, sticky('a', { labelIds: ['bug', 'urgent'] }), shape('b', { labelIds: ['bug'] }));
+    const before = boardWith(
+      ...labels,
+      sticky('a', { labelIds: ['bug', 'urgent'] }),
+      shape('b', { labelIds: ['bug'] }),
+    );
     const board = apply(
       before,
       update('a', { labelIds: [] }),
@@ -191,8 +252,12 @@ describe('card labels', () => {
 
   it('cannot be replaced and edited in one patch', () => {
     const board = boardWith(...labels, sticky('a', { labelIds: ['bug'] }));
-    expect(failure(board, update('a', { labelIds: ['bug'], addLabelIds: ['urgent'] })).code).toBe('INVALID');
-    expect(failure(board, update('a', { labelIds: [], removeLabelIds: ['bug'] })).code).toBe('INVALID');
+    expect(failure(board, update('a', { labelIds: ['bug'], addLabelIds: ['urgent'] })).code).toBe(
+      'INVALID',
+    );
+    expect(failure(board, update('a', { labelIds: [], removeLabelIds: ['bug'] })).code).toBe(
+      'INVALID',
+    );
   });
 
   it('are rejected on text, section and connector elements', () => {
@@ -202,10 +267,16 @@ describe('card labels', () => {
       { type: 'connector', id: 'c', fromId: 'a', toId: 'b' },
     ] as const;
     const before = boardWith(...labels, sticky('a'), sticky('b'));
-    const board = apply(before, ...inputs.map((input) => ({ op: 'upsert', element: input }) as const));
+    const board = apply(
+      before,
+      ...inputs.map((input) => ({ op: 'upsert', element: input }) as const),
+    );
     for (const input of inputs) {
       for (const field of ['labelIds', 'addLabelIds', 'removeLabelIds'] as const) {
-        const upsert = { op: 'upsert', element: { ...input, [field]: ['bug'] } } as unknown as BoardOperation;
+        const upsert = {
+          op: 'upsert',
+          element: { ...input, [field]: ['bug'] },
+        } as unknown as BoardOperation;
         expect(failure(board, update(input.id, { [field]: ['bug'] })).code).toBe('INVALID');
         expect(failure(board, upsert).code).toBe('INVALID');
         expect(failure(before, upsert).code).toBe('INVALID');
@@ -248,18 +319,24 @@ describe('deleteLabel', () => {
 describe('schemas', () => {
   it('reject a stored board with inconsistent labels', () => {
     const board = boardWith(...labels, sticky('a', { labelIds: ['bug'] }));
-    const withLabelIds = (labelIds: string[]) => ({ ...board, elements: { a: { ...board.elements.a, labelIds } } });
+    const withLabelIds = (labelIds: string[]) => ({
+      ...board,
+      elements: { a: { ...board.elements.a, labelIds } },
+    });
     const invalid = [
       { ...board, labels: [...getBoardLabels(board), { id: 'bug', name: 'Again', color: 'blue' }] },
       { ...board, labels: undefined },
       withLabelIds(['missing']),
       withLabelIds(['bug', 'bug']),
     ];
-    expect(invalid.map((candidate) => BoardDocumentSchema.safeParse(candidate).success)).toEqual(invalid.map(() => false));
+    expect(invalid.map((candidate) => BoardDocumentSchema.safeParse(candidate).success)).toEqual(
+      invalid.map(() => false),
+    );
   });
 
   it('accept the label operations as JSON input and reject malformed ones', () => {
-    const accepts = (operation: object) => ApplyOperationsInputSchema.safeParse({ operations: [operation] }).success;
+    const accepts = (operation: object) =>
+      ApplyOperationsInputSchema.safeParse({ operations: [operation] }).success;
     expect(accepts({ op: 'defineLabel', label: { name: 'Bug', color: 'pink' } })).toBe(true);
     expect(accepts(update('a', { addLabelIds: ['bug'], removeLabelIds: ['urgent'] }))).toBe(true);
     expect(accepts(sticky('a', { labelIds: ['bug'] }))).toBe(true);
@@ -267,7 +344,9 @@ describe('schemas', () => {
 
     expect(accepts({ op: 'defineLabel', label: { name: '  ', color: 'pink' } })).toBe(false);
     expect(accepts({ op: 'defineLabel', label: { name: 'Bug', color: 'chartreuse' } })).toBe(false);
-    expect(accepts({ op: 'defineLabel', label: { id: 'bad id', name: 'Bug', color: 'pink' } })).toBe(false);
+    expect(
+      accepts({ op: 'defineLabel', label: { id: 'bad id', name: 'Bug', color: 'pink' } }),
+    ).toBe(false);
     expect(accepts({ op: 'defineLabel', label: { name: 'Bug' } })).toBe(false);
     expect(accepts(sticky('a', { addLabelIds: ['bug'] }))).toBe(false);
   });

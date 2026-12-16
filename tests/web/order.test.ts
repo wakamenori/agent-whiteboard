@@ -17,7 +17,7 @@ const { board } = applyOperations(createBoardDocument({ title: 'Order' }), [
 ]);
 
 function upserted(operations: BoardOperation[]) {
-  return operations.map(op => {
+  return operations.map((op) => {
     if (op.op !== 'upsert') throw new Error(`unexpected operation "${op.op}"`);
     return op.element;
   });
@@ -27,14 +27,24 @@ describe('creation order', () => {
   it('restores sections before their contents and connectors last', () => {
     const empty = { ...board, elements: {} };
     const operations = restore(empty, board, empty);
-    expect(upserted(operations).map(e => e.id)).toEqual(['b', 'outer', 'inner', 'a', 'ab', 'ba']);
+    expect(upserted(operations).map((e) => e.id)).toEqual(['b', 'outer', 'inner', 'a', 'ab', 'ba']);
     expect(applyOperations(empty, operations).board.elements).toEqual(board.elements);
   });
 
   it('duplicates sections before their contents and connectors last', () => {
-    const { operations, ids } = duplicate(board.elements, [board.elements.outer!, board.elements.b!]);
+    const { operations, ids } = duplicate(board.elements, [
+      board.elements.outer!,
+      board.elements.b!,
+    ]);
     const copies = upserted(operations);
-    expect(copies.map(e => e.type)).toEqual(['sticky', 'section', 'section', 'sticky', 'connector', 'connector']);
+    expect(copies.map((e) => e.type)).toEqual([
+      'sticky',
+      'section',
+      'section',
+      'sticky',
+      'connector',
+      'connector',
+    ]);
 
     const [b, outer, inner, a, ab, ba] = copies;
     expect(ids).toEqual([outer!.id, b!.id]);

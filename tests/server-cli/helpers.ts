@@ -12,7 +12,9 @@ export async function makeTempDir(): Promise<string> {
 }
 
 /** Runs on a free port with its own data directory, and stops when the current test finishes. */
-export async function startTestServer(webDistDir?: string): Promise<WhiteboardServer & { dataDir: string }> {
+export async function startTestServer(
+  webDistDir?: string,
+): Promise<WhiteboardServer & { dataDir: string }> {
   const dataDir = await makeTempDir();
   const server = await createWhiteboardServer({ port: 0, dataDir, webDistDir });
   onTestFinished(() => server.close());

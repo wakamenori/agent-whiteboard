@@ -1,6 +1,14 @@
 import {
-  getElement, isBox, LABEL_FONT_PX, measureText,
-  type BoardElements, type BoxElement, type ColorToken, type ConnectorElement, type Point, type Size,
+  getElement,
+  isBox,
+  LABEL_FONT_PX,
+  measureText,
+  type BoardElements,
+  type BoxElement,
+  type ColorToken,
+  type ConnectorElement,
+  type Point,
+  type Size,
 } from '../../shared';
 
 export type Rect = Point & Size;
@@ -13,7 +21,10 @@ export interface EdgeRoute {
   c2: Point;
 }
 
-export const palette: Record<ColorToken, { fill: string; ink: string; text: string; bold?: boolean }> = {
+export const palette: Record<
+  ColorToken,
+  { fill: string; ink: string; text: string; bold?: boolean }
+> = {
   // Row 1: FigJam light / pastel tones
   white: { fill: '#ffffff', ink: '#8b92a6', text: '#1e2238' },
   gray: { fill: '#e6e8f0', ink: '#555c70', text: '#1e2238' },
@@ -39,12 +50,13 @@ export const palette: Record<ColorToken, { fill: string; ink: string; text: stri
 };
 
 export function bounds(boxes: Rect[]): Rect {
-  const x = Math.min(...boxes.map(box => box.x));
-  const y = Math.min(...boxes.map(box => box.y));
+  const x = Math.min(...boxes.map((box) => box.x));
+  const y = Math.min(...boxes.map((box) => box.y));
   return {
-    x, y,
-    width: Math.max(...boxes.map(box => box.x + box.width)) - x,
-    height: Math.max(...boxes.map(box => box.y + box.height)) - y,
+    x,
+    y,
+    width: Math.max(...boxes.map((box) => box.x + box.width)) - x,
+    height: Math.max(...boxes.map((box) => box.y + box.height)) - y,
   };
 }
 
@@ -75,11 +87,12 @@ export function curve(from: Rect, to: Rect): EdgeRoute {
   const b = center(to);
   const dx = b.x - a.x;
   const dy = b.y - a.y;
-  const horizontal = Math.abs(dx) - (from.width + to.width) / 2 >= Math.abs(dy) - (from.height + to.height) / 2;
+  const horizontal =
+    Math.abs(dx) - (from.width + to.width) / 2 >= Math.abs(dy) - (from.height + to.height) / 2;
   const sx = horizontal ? Math.sign(dx || 1) : 0;
   const sy = horizontal ? 0 : Math.sign(dy || 1);
-  const start = { x: a.x + sx * from.width / 2, y: a.y + sy * from.height / 2 };
-  const end = { x: b.x - sx * to.width / 2, y: b.y - sy * to.height / 2 };
+  const start = { x: a.x + (sx * from.width) / 2, y: a.y + (sy * from.height) / 2 };
+  const end = { x: b.x - (sx * to.width) / 2, y: b.y - (sy * to.height) / 2 };
   const span = Math.max(24, Math.abs(horizontal ? end.x - start.x : end.y - start.y) / 2);
   const c1 = { x: start.x + sx * span, y: start.y + sy * span };
   const c2 = { x: end.x - sx * span, y: end.y - sy * span };
@@ -97,6 +110,7 @@ export function connection(elements: BoardElements, edge: ConnectorElement): Edg
   const from = getBox(elements, edge.fromId);
   const to = getBox(elements, edge.toId);
   if (from && to) return curve(from, to);
+  return undefined;
 }
 
 const LABEL_PAD_X = 20;
@@ -106,13 +120,21 @@ const T_CANDIDATES = [0.5, 0.36, 0.64, 0.28, 0.72, 0.42, 0.58, 0.2, 0.8];
 const NORMAL_OFFSETS = [0, 26, -26, 48, -48];
 
 function overlapArea(a: Rect, b: Rect, margin = 0): number {
-  const ox = Math.min(a.x + a.width + margin, b.x + b.width + margin) - Math.max(a.x - margin, b.x - margin);
-  const oy = Math.min(a.y + a.height + margin, b.y + b.height + margin) - Math.max(a.y - margin, b.y - margin);
+  const ox =
+    Math.min(a.x + a.width + margin, b.x + b.width + margin) - Math.max(a.x - margin, b.x - margin);
+  const oy =
+    Math.min(a.y + a.height + margin, b.y + b.height + margin) -
+    Math.max(a.y - margin, b.y - margin);
   return ox > 0 && oy > 0 ? ox * oy : 0;
 }
 
 function pointInRect(p: Point, r: Rect, margin = 4): boolean {
-  return p.x >= r.x - margin && p.x <= r.x + r.width + margin && p.y >= r.y - margin && p.y <= r.y + r.height + margin;
+  return (
+    p.x >= r.x - margin &&
+    p.x <= r.x + r.width + margin &&
+    p.y >= r.y - margin &&
+    p.y <= r.y + r.height + margin
+  );
 }
 
 function estimateLabelSize(label: string): Size {
@@ -132,23 +154,39 @@ function sampleRoute(route: EdgeRoute, steps = 16): Point[] {
 }
 
 function centeredRect(point: Point, size: Size): Rect {
-  return { x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height };
+  return {
+    x: point.x - size.width / 2,
+    y: point.y - size.height / 2,
+    width: size.width,
+    height: size.height,
+  };
 }
 
 /** Label spots along the curve and beside it. `bias` grows with the distance from the curve's midpoint. */
 function labelCandidates(route: EdgeRoute): { point: Point; bias: number }[] {
-  return NORMAL_OFFSETS.flatMap(offset => T_CANDIDATES.map(t => {
-    const bias = Math.abs(t - 0.5) * 20 + Math.abs(offset) * 1.5;
-    const base = bezierPoint(route.start, route.c1, route.c2, route.end, t);
-    if (offset === 0) return { point: base, bias };
-    const tan = bezierTangent(route.start, route.c1, route.c2, route.end, t);
-    const len = Math.hypot(tan.x, tan.y) || 1;
-    return { point: { x: base.x + (-tan.y / len) * offset, y: base.y + (tan.x / len) * offset }, bias };
-  }));
+  return NORMAL_OFFSETS.flatMap((offset) =>
+    T_CANDIDATES.map((t) => {
+      const bias = Math.abs(t - 0.5) * 20 + Math.abs(offset) * 1.5;
+      const base = bezierPoint(route.start, route.c1, route.c2, route.end, t);
+      if (offset === 0) return { point: base, bias };
+      const tan = bezierTangent(route.start, route.c1, route.c2, route.end, t);
+      const len = Math.hypot(tan.x, tan.y) || 1;
+      return {
+        point: { x: base.x + (-tan.y / len) * offset, y: base.y + (tan.x / len) * offset },
+        bias,
+      };
+    }),
+  );
 }
 
 /** `bias` plus penalties for covering other labels, boxes and wires, in falling order of weight. */
-function labelCost(rect: Rect, bias: number, labels: Rect[], boxes: Rect[], wirePoints: Point[]): number {
+function labelCost(
+  rect: Rect,
+  bias: number,
+  labels: Rect[],
+  boxes: Rect[],
+  wirePoints: Point[],
+): number {
   let cost = bias;
   for (const label of labels) {
     const area = overlapArea(rect, label, LABEL_MARGIN);
@@ -195,7 +233,7 @@ export function resolveEdgeLabelPositions(elements: BoardElements): Record<strin
     if (!route) continue;
     const size = estimateLabelSize(edge.label);
 
-    const otherWirePoints = [...samples].flatMap(([id, points]) => id === edge.id ? [] : points);
+    const otherWirePoints = [...samples].flatMap(([id, points]) => (id === edge.id ? [] : points));
 
     let bestPoint = route.mid;
     let bestCost = Infinity;
@@ -216,10 +254,19 @@ export function resolveEdgeLabelPositions(elements: BoardElements): Record<strin
 }
 
 export function sectionAt(elements: BoardElements, point: Point, exclude = new Set<string>()) {
-  return Object.values(elements)
-    .filter((e): e is BoxElement => e.type === 'section' && !exclude.has(e.id)
-      && point.x >= e.x && point.x <= e.x + e.width && point.y >= e.y && point.y <= e.y + e.height)
-    .sort((a, b) => b.zIndex - a.zIndex)[0]?.id ?? null;
+  return (
+    Object.values(elements)
+      .filter(
+        (e): e is BoxElement =>
+          e.type === 'section' &&
+          !exclude.has(e.id) &&
+          point.x >= e.x &&
+          point.x <= e.x + e.width &&
+          point.y >= e.y &&
+          point.y <= e.y + e.height,
+      )
+      .sort((a, b) => b.zIndex - a.zIndex)[0]?.id ?? null
+  );
 }
 
 function distanceToRect(point: Point, rect: Rect): number {
@@ -247,7 +294,11 @@ export function snapTarget(
     const dist = distanceToRect(point, el);
     if (dist > radius) continue;
     const rank = el.type === 'section' ? 1 : 0;
-    if (rank < bestRank || (rank === bestRank && (dist < bestDist || (dist === bestDist && (!best || el.zIndex > best.zIndex))))) {
+    if (
+      rank < bestRank ||
+      (rank === bestRank &&
+        (dist < bestDist || (dist === bestDist && (!best || el.zIndex > best.zIndex))))
+    ) {
       best = el;
       bestRank = rank;
       bestDist = dist;

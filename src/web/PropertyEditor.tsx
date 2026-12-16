@@ -1,5 +1,10 @@
 import { createMemo, createSignal, onSettled, Show } from 'solid-js';
-import { getBoardProperties, PropertyTypeSchema, type CardElement, type PropertyDefinition } from '../shared';
+import {
+  getBoardProperties,
+  PropertyTypeSchema,
+  type CardElement,
+  type PropertyDefinition,
+} from '../shared';
 import { editKey } from './editKey';
 import { Icon } from './icons';
 import type { Session } from './session';
@@ -12,7 +17,9 @@ export function createDefinitions(getSession: () => Session) {
   return createMemo((previous: PropertyDefinition[] | undefined) => {
     const prev = previous ?? [];
     const definitions = getBoardProperties(getSession().board()!);
-    return definitions.map(p => prev.find(old => old.id === p.id && old.name === p.name && old.type === p.type) ?? p);
+    return definitions.map(
+      (p) => prev.find((old) => old.id === p.id && old.name === p.name && old.type === p.type) ?? p,
+    );
   });
 }
 
@@ -38,46 +45,113 @@ export function PropertyInput(props: {
       return;
     }
     if (parsed.value !== (value() ?? null)) {
-      props.session.commit([{ op: 'update', id: props.card.id, patch: { properties: { [props.property.id]: parsed.value } } }]);
+      props.session.commit([
+        {
+          op: 'update',
+          id: props.card.id,
+          patch: { properties: { [props.property.id]: parsed.value } },
+        },
+      ]);
     }
     reset();
   }
 
-  return <div class="property-input">
-    <input type="text" inputmode={props.property.type === 'number' ? 'decimal' : 'text'} aria-label={props.property.name}
-      placeholder="—" value={draft() ?? String(value() ?? '')} aria-invalid={error() ? 'true' : undefined}
-      onInput={event => { setDraft(event.currentTarget.value); setError(''); }}
-      onBlur={() => save(draft())} onKeyDown={event => editKey(event, reset)} />
-    <Show when={props.clearable && value() !== undefined}>
-      <button aria-label={'Clear ' + props.property.name} title="Clear value"
-        onMouseDown={event => event.preventDefault()} onClick={() => save('')}><Icon name="close" size={14} /></button>
-    </Show>
-    <Show when={error()}><small role="alert">{error()}</small></Show>
-  </div>;
+  return (
+    <div class="property-input">
+      <input
+        type="text"
+        inputmode={props.property.type === 'number' ? 'decimal' : 'text'}
+        aria-label={props.property.name}
+        placeholder="—"
+        value={draft() ?? String(value() ?? '')}
+        aria-invalid={error() ? 'true' : undefined}
+        onInput={(event) => {
+          setDraft(event.currentTarget.value);
+          setError('');
+        }}
+        onBlur={() => save(draft())}
+        onKeyDown={(event) => editKey(event, reset)}
+      />
+      <Show when={props.clearable && value() !== undefined}>
+        <button
+          aria-label={'Clear ' + props.property.name}
+          title="Clear value"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => save('')}
+        >
+          <Icon name="close" size={14} />
+        </button>
+      </Show>
+      <Show when={error()}>
+        <small role="alert">{error()}</small>
+      </Show>
+    </div>
+  );
 }
 
 export function AddProperty(props: { session: Session }) {
   const [open, setOpen] = createSignal(false);
-  let name!: HTMLInputElement;
-  let type!: HTMLSelectElement;
+  let nameInput: HTMLInputElement | undefined;
+  let typeSelect: HTMLSelectElement | undefined;
   function save(event: SubmitEvent) {
     event.preventDefault();
-    const property = { name: name.value.trim(), type: PropertyTypeSchema.parse(type.value) };
+    if (!nameInput || !typeSelect) return;
+    const property = {
+      name: nameInput.value.trim(),
+      type: PropertyTypeSchema.parse(typeSelect.value),
+    };
     if (property.name && props.session.commit([{ op: 'defineProperty', property }])) setOpen(false);
   }
-  return <Show when={open()} fallback={
-    <button class="add-property" onClick={() => setOpen(true)}><Icon name="plus" size={16} />Add property</button>
-  }>{_open => {
-    onSettled(() => name.focus());
-    return <form class="new-property" onSubmit={save} onKeyDown={event => {
-      if (event.key === 'Escape' && !event.isComposing) { event.stopPropagation(); setOpen(false); }
-    }}>
-      <input ref={name} required pattern=".*\S.*" aria-label="Property name" placeholder="Property name" />
-      <select ref={type} aria-label="Property type">
-        <option value="text">Text</option><option value="number">Number</option>
-      </select>
-      <button type="submit" class="primary">Add</button>
-      <button type="button" aria-label="Cancel" onClick={() => setOpen(false)}><Icon name="close" size={15} /></button>
-    </form>;
-  }}</Show>;
+  return (
+    <Show
+      when={open()}
+      fallback={
+        <button class="add-property" onClick={() => setOpen(true)}>
+          <Icon name="plus" size={16} />
+          Add property
+        </button>
+      }
+    >
+      {(_open) => {
+        onSettled(() => nameInput?.focus());
+        return (
+          <form
+            class="new-property"
+            onSubmit={save}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !event.isComposing) {
+                event.stopPropagation();
+                setOpen(false);
+              }
+            }}
+          >
+            <input
+              ref={(el) => {
+                nameInput = el;
+              }}
+              required
+              pattern=".*\S.*"
+              aria-label="Property name"
+              placeholder="Property name"
+            />
+            <select
+              ref={(el) => {
+                typeSelect = el;
+              }}
+              aria-label="Property type"
+            >
+              <option value="text">Text</option>
+              <option value="number">Number</option>
+            </select>
+            <button type="submit" class="primary">
+              Add
+            </button>
+            <button type="button" aria-label="Cancel" onClick={() => setOpen(false)}>
+              <Icon name="close" size={15} />
+            </button>
+          </form>
+        );
+      }}
+    </Show>
+  );
 }

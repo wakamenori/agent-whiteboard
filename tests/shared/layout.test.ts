@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { applyOperations, BoardOperationError, layoutFlow, layoutGrid } from '../../src/shared';
-import { boardWith, boxes, connector, element, expectInside, expectNoOverlap, section, sticky } from './helpers';
+import {
+  boardWith,
+  boxes,
+  connector,
+  element,
+  expectInside,
+  expectNoOverlap,
+  section,
+  sticky,
+} from './helpers';
 
 const origin = { x: 0, y: 0 };
 
@@ -20,7 +29,12 @@ describe('layoutFlow', () => {
   ] as const)('orders connected elements along %s', (direction, axis, extent) => {
     const board = layoutFlow(diamond, { direction });
     expectNoOverlap(boxes(board, ['a', 'b', 'c', 'd']));
-    for (const [from, to] of [['a', 'b'], ['a', 'c'], ['b', 'd'], ['c', 'd']]) {
+    for (const [from, to] of [
+      ['a', 'b'],
+      ['a', 'c'],
+      ['b', 'd'],
+      ['c', 'd'],
+    ]) {
       const [source, target] = boxes(board, [from!, to!]);
       expect(source![axis] + source![extent]).toBeLessThan(target![axis]);
     }
@@ -77,7 +91,9 @@ describe('layoutGrid', () => {
   it('resizes a section to fit a grid of mixed sizes', () => {
     const before = boardWith(
       section('s', { x: 40, y: 40, width: 4000, height: 60 }),
-      ...ids.map((id, index) => sticky(id, { ...origin, sectionId: 's', width: 100 + index * 30, height: 80 + index * 20 })),
+      ...ids.map((id, index) =>
+        sticky(id, { ...origin, sectionId: 's', width: 100 + index * 30, height: 80 + index * 20 }),
+      ),
     );
     const { board } = applyOperations(before, [{ op: 'layout', mode: 'grid', sectionId: 's' }]);
     const s = element(board, 's', 'section');
@@ -99,11 +115,17 @@ describe('layoutGrid', () => {
   });
 
   it('honours columns and gap', () => {
-    const before = boardWith(...ids.map((id) => sticky(id, { ...origin, width: 100, height: 100 })));
+    const before = boardWith(
+      ...ids.map((id) => sticky(id, { ...origin, width: 100, height: 100 })),
+    );
     const board = layoutGrid(before, { columns: 3, gap: 10 });
     expect(boxes(board, ids).map(({ x, y }) => [x, y])).toEqual([
-      [0, 0], [110, 0], [220, 0],
-      [0, 110], [110, 110], [220, 110],
+      [0, 0],
+      [110, 0],
+      [220, 0],
+      [0, 110],
+      [110, 110],
+      [220, 110],
       [0, 220],
     ]);
   });
