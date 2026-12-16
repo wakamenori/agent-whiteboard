@@ -125,7 +125,6 @@ function probeLockBeacon(port: number, token: string): Promise<ProbeOutcome> {
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return Promise.resolve('stale');
   return new Promise<ProbeOutcome>((resolve) => {
     let settled = false;
-    let connected = false;
     let received = '';
     const finish = (outcome: ProbeOutcome) => {
       if (settled) return;
@@ -135,11 +134,8 @@ function probeLockBeacon(port: number, token: string): Promise<ProbeOutcome> {
     };
     const socket = createConnection({ host: '127.0.0.1', port });
     socket.setEncoding('utf8');
-    socket.on('connect', () => {
-      connected = true;
-    });
     socket.setTimeout(LOCK_PROBE_TIMEOUT_MS, () => {
-      finish(connected && received.length === 0 ? 'timeout' : 'stale');
+      finish(received.length === 0 ? 'timeout' : 'stale');
     });
     socket.on('data', (chunk: string) => {
       received += chunk;
@@ -217,15 +213,34 @@ async function tryAcquireEvictMutex(
   };
 }
 
-async function tryCleanStaleEvictDir(evictDir: string): Promise<void> {
+async function tryCleanStaleEvictDir(dataDir: string, evictDir: string): Promise<void> {
+  const now = Date.now();
+  try {
+    const dirEntries = await readdir(dataDir);
+    for (const name of dirEntries) {
+      if (!name.startsWith(`.${DATA_DIR_EVICT_DIR}.`)) continue;
+      const stagingPath = path.join(dataDir, name);
+      const stagingStat = await stat(stagingPath).catch(() => null);
+      if (stagingStat && now - stagingStat.mtimeMs > EVICT_DIR_STALE_MS) {
+        await rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Ignore transient directory listing errors.
+  }
+
   try {
     const entries = await readdir(evictDir);
-    const now = Date.now();
     for (const entry of entries) {
       const entryPath = path.join(evictDir, entry);
-      const entryStat = await stat(entryPath).catch(() => null);
+      const [entryStat, rawPid] = await Promise.all([
+        stat(entryPath).catch(() => null),
+        readFile(entryPath, 'utf8').catch(() => ''),
+      ]);
       if (!entryStat) continue;
-      if (now - entryStat.mtimeMs <= EVICT_DIR_STALE_MS) {
+      const ownerPid = Number(rawPid.trim());
+      const deadOwner = Number.isInteger(ownerPid) && ownerPid > 0 && !isProcessAlive(ownerPid);
+      if (!deadOwner && now - entryStat.mtimeMs <= EVICT_DIR_STALE_MS) {
         return;
       }
       await unlink(entryPath).catch(() => undefined);
@@ -285,13 +300,18 @@ export async function acquireDataDirLock(dataDir: string): Promise<() => Promise
     };
   };
 
-  for (let attempt = 0; attempt < 80; attempt++) {
+  for (let attempt = 0; attempt < 160; attempt++) {
     const releaseMutex = await tryAcquireEvictMutex(dataDir, evictDir, token);
     if (!releaseMutex) {
-      await tryCleanStaleEvictDir(evictDir);
+      await tryCleanStaleEvictDir(dataDir, evictDir);
       await sleep(LOCK_POLL_MS);
       continue;
     }
+
+    const stillHoldsMutex = () =>
+      stat(path.join(evictDir, `${token}.owner`))
+        .then(() => true)
+        .catch(() => false);
 
     try {
       const exists = await stat(lockFile)
@@ -302,7 +322,8 @@ export async function acquireDataDirLock(dataDir: string): Promise<() => Promise
         });
 
       if (!exists) {
-        return await claimLock();
+        if (await stillHoldsMutex()) return await claimLock();
+        continue;
       }
 
       const owner = await inspectDataDirLock(lockFile);
@@ -311,7 +332,7 @@ export async function acquireDataDirLock(dataDir: string): Promise<() => Promise
           `data directory "${dataDir}" is already locked by running server (pid ${owner.pid})`,
         );
       }
-      if (owner.state === 'stale') {
+      if (owner.state === 'stale' && (await stillHoldsMutex())) {
         await rm(lockFile, { force: true });
         return await claimLock();
       }
