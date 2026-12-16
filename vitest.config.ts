@@ -3,7 +3,31 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     allowOnly: false,
-    environment: 'node',
-    include: ['tests/**/*.test.ts'],
+    projects: [
+      {
+        test: {
+          name: 'node',
+          environment: 'node',
+          include: ['tests/**/*.test.ts'],
+          exclude: ['tests/web/**/*.test.ts'],
+        },
+      },
+      {
+        resolve: {
+          conditions: ['browser', 'development'],
+        },
+        ssr: {
+          noExternal: ['solid-js', '@solidjs/signals', '@solidjs/web'],
+          resolve: {
+            conditions: ['browser', 'development'],
+          },
+        },
+        test: {
+          name: 'web',
+          environment: 'node',
+          include: ['tests/web/**/*.test.ts'],
+        },
+      },
+    ],
   },
 });

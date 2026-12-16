@@ -30,7 +30,7 @@ export async function serveStatic(res: ServerResponse, webDistDir: string, pathn
     return;
   }
   const message = isRoute
-    ? `The web UI is not built: ${file} does not exist. Run "npm run build:web" and reload.\n`
+    ? `The web UI is not built: ${file} does not exist. Run "pnpm build" and reload.\n`
     : 'Not found\n';
   res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end(message);
 }

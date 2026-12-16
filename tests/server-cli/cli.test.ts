@@ -329,6 +329,19 @@ describe('server start', () => {
     expect(htmlRes.status).toBe(200);
     const html = await htmlRes.text();
     expect(html).toContain('<div id="root"></div>');
+    const scriptMatch = html.match(/src="(\/assets\/[^"]+\.js)"/);
+    const styleMatch = html.match(/href="(\/assets\/[^"]+\.css)"/);
+    expect(scriptMatch?.[1]).toBeTruthy();
+    expect(styleMatch?.[1]).toBeTruthy();
+    const [jsRes, cssRes] = await Promise.all([
+      fetch(`${info!.url}${scriptMatch![1]}`),
+      fetch(`${info!.url}${styleMatch![1]}`),
+    ]);
+    expect(jsRes.status).toBe(200);
+    expect(jsRes.headers.get('content-type')).toContain('text/javascript');
+    expect((await jsRes.text()).length).toBeGreaterThan(1000);
+    expect(cssRes.status).toBe(200);
+    expect(cssRes.headers.get('content-type')).toContain('text/css');
     expect(created.url).toBe(`${info!.url}/b/${created.board.id}`);
   });
 });

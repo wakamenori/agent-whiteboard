@@ -9,21 +9,23 @@ export function BoardForm(props: {
   onClose: () => void;
 }) {
   let dialog!: HTMLDialogElement;
-  let title!: HTMLInputElement;
-  let project!: HTMLInputElement;
+  let titleInput!: HTMLInputElement;
+  const [titleDraft, setTitleDraft] = createSignal(props.title ?? '');
+  const [projectDraft, setProjectDraft] = createSignal(props.project ?? '');
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   onSettled(() => {
     dialog.showModal();
-    title.focus();
-    title.select();
+    titleInput.focus();
+    titleInput.select();
   });
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!title.value.trim() || busy()) return;
+    const trimmedTitle = titleDraft().trim();
+    if (!trimmedTitle || busy()) return;
     setBusy(true);
     try {
-      await props.onSave(title.value.trim(), project.value.trim());
+      await props.onSave(trimmedTitle, projectDraft().trim());
       dialog.close();
     } catch (err) {
       setError(errorMessage(err));
@@ -36,8 +38,8 @@ export function BoardForm(props: {
         <h2 id="form-title">{props.title === undefined ? 'New board' : 'Board details'}</h2>
         <button type="button" aria-label="Close" onClick={() => dialog.close()}><Icon name="close" /></button>
       </div>
-      <label>Board title<input ref={title} value={props.title ?? ''} required pattern=".*\S.*" placeholder="Untitled board" /></label>
-      <label>Project <span class="muted">(optional)</span><input ref={project} value={props.project ?? ''} placeholder="Project name" /></label>
+      <label>Board title<input ref={titleInput} value={titleDraft()} onInput={event => setTitleDraft(event.currentTarget.value)} required pattern=".*\S.*" placeholder="Untitled board" /></label>
+      <label>Project <span class="muted">(optional)</span><input value={projectDraft()} onInput={event => setProjectDraft(event.currentTarget.value)} placeholder="Project name" /></label>
       <Show when={error()}><div role="alert">{error()}</div></Show>
       <div class="actions">
         <button type="button" onClick={() => dialog.close()}>Cancel</button>
