@@ -6,10 +6,11 @@ import {
 } from '../../shared';
 import { createLabels } from '../LabelEditor';
 import type { Session } from '../session';
-import { arrange, duplicate, expanded, moveOperations, resize } from './actions';
+import { adopt, arrange, duplicate, expanded, membershipOperations, moveOperations, outerParent, resize } from './actions';
 import { Box, content, Edge, position } from './Elements';
 import { bounds, center, connection, curve, getBox, resolveEdgeLabelPositions, sectionAt, snapTarget, type Rect } from './geometry';
-import { Properties, shortcuts, Toolbar, type Tool } from './Toolbar';
+import { resolveShortcut, type Shortcut, type Tool } from './shortcuts';
+import { Properties, Toolbar } from './Toolbar';
 import type { Viewport } from './viewport';
 
 type Gesture = { pointer: number; start: Point } & (
@@ -39,6 +40,8 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
   const [marquee, setMarquee] = createSignal<Rect>();
   const [cursor, setCursor] = createSignal<Point>();
   let surface!: HTMLDivElement;
+  const heldArrows = new Set<string>();
+  let nudging: { boxes: BoxElement[]; x: number; y: number } | undefined;
   const touches = new Map<number, Point>();
 
   function pinch() {
@@ -120,10 +123,12 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       id, ...size, x: Math.round(at.x - size.width / 2), y: Math.round(at.y - size.height / 2),
       sectionId: sectionAt(elements(), at),
     };
+    if (type === 'section') common.sectionId = outerParent(elements(), common);
     const element: UpsertElementInput = type === 'section' ? { ...common, type, title: 'Section' }
       : type === 'shape' ? { ...common, type, text: '', shape: kind() }
       : { ...common, type, text: '' };
-    if (commit([{ op: 'upsert', element }])) {
+    const contents = type === 'section' ? membershipOperations(elements(), common) : [];
+    if (commit([{ op: 'upsert', element }, ...contents])) {
       choose('select');
       select([id]);
       setEditing(getElement(elements(), id));
@@ -147,6 +152,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
   }
 
   function down(event: PointerEvent) {
+    finishNudge();
     if (editingInput(event.target) || event.button > 1) return;
     if (event.pointerType === 'touch') {
       touches.set(event.pointerId, point(event));
@@ -167,11 +173,11 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       setGesture(action);
     };
     const base = { start, pointer: event.pointerId };
-    if (space() || event.button === 1) return begin({ ...base, type: 'pan', initial: view() });
+    const active = tool();
+    if (space() || active === 'hand' || event.button === 1) return begin({ ...base, type: 'pan', initial: view() });
 
     const id = hitId(event.target);
     const item = id ? getElement(elements(), id) : undefined;
-    const active = tool();
     if (active === 'connector') {
       if (source()) {
         const target = snappedTarget() ?? getBox(elements(), id);
@@ -205,7 +211,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       return;
     }
     if (!selection().includes(item.id)) select([item.id]);
-    if (isBox(item)) begin({ ...base, type: 'move', boxes: expanded(elements(), selected()).filter(isBox) });
+    if (isBox(item)) begin({ ...base, type: 'move', boxes: expanded(adopt(elements(), selected()), selected()).filter(isBox) });
   }
 
   function move(event: PointerEvent) {
@@ -255,10 +261,70 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     }
   }
 
+  /** Shows the move at once and saves it when the last arrow key is released, so holding it stays one undo step. */
+  function nudge(x: number, y: number) {
+    nudging ??= { boxes: expanded(adopt(elements(), selected()), selected()).filter(isBox), x: 0, y: 0 };
+    nudging.x += x;
+    nudging.y += y;
+    const moved: BoardElements = {};
+    for (const e of nudging.boxes) moved[e.id] = { ...e, x: e.x + nudging.x, y: e.y + nudging.y };
+    setPreview(moved);
+  }
+
+  function finishNudge() {
+    heldArrows.clear();
+    if (!nudging) return;
+    const { x, y } = nudging;
+    nudging = undefined;
+    batch(() => {
+      const operations = x || y ? moveOperations(elements(), preview() ?? {}, false) : [];
+      if (operations.length) commit(operations);
+      setPreview(undefined);
+    });
+  }
+
+  function zoomToSelection() {
+    const targets: BoardElements = {};
+    for (const e of selected()) {
+      const ids = e.type === 'connector' ? [e.fromId, e.toId] : [e.id];
+      for (const id of ids) {
+        const box = getBox(elements(), id);
+        if (box) targets[id] = box;
+      }
+    }
+    if (Object.keys(targets).length) viewport.fit(targets, Infinity);
+  }
+
+  function run(shortcut: Shortcut) {
+    switch (shortcut.type) {
+      case 'tool':
+        if (shortcut.kind) setKind(shortcut.kind);
+        return choose(shortcut.tool);
+      case 'zoom':
+        if (shortcut.to === 'fit') return viewport.fit(elements());
+        if (shortcut.to === 'selection') return zoomToSelection();
+        return viewport.zoomBy(shortcut.to === 'in' ? 1.2 : shortcut.to === 'out' ? 1 / 1.2 : 1 / view().zoom);
+      case 'nudge':
+        return nudge(shortcut.x, shortcut.y);
+      case 'undo':
+      case 'redo':
+        return session.travel(shortcut.type === 'redo');
+      case 'selectAll':
+        choose('select');
+        return select(Object.keys(elements()));
+      case 'duplicate': {
+        const { ids, operations } = duplicate(elements(), selected());
+        if (operations.length && commit(operations)) select(ids);
+      }
+    }
+  }
+
   function cancel() {
     const action = gesture();
     if (action && surface.hasPointerCapture(action.pointer)) surface.releasePointerCapture(action.pointer);
     if (action?.type === 'link') setSource(undefined);
+    heldArrows.clear();
+    nudging = undefined;
     setGesture(undefined);
     setPreview(undefined);
     setMarquee(undefined);
@@ -309,35 +375,40 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
   function keyDown(event: KeyboardEvent) {
     if (event.isComposing || editingInput(event.target) || event.altKey) return;
     const key = event.key.toLowerCase();
+    const shortcut = resolveShortcut(event);
+    // Shift only changes the step, and Escape discards the move below.
+    if (shortcut?.type !== 'nudge' && key !== 'shift' && key !== 'escape') finishNudge();
     if ((key === 'enter' || key === ' ') && event.target instanceof Element && event.target.closest('.inspector button, .inspector summary')) return;
     if (key === 'escape') {
       cancel();
       choose('select');
       select([]);
     } else if (gesture()) return;
-    else if (event.metaKey || event.ctrlKey) {
-      if (key === 'z') session.travel(event.shiftKey);
-      else if (key === 'd') {
-        const { ids, operations } = duplicate(elements(), selected());
-        if (operations.length && commit(operations)) select(ids);
-      } else return;
-    } else if (key === 'enter' && selected().length === 1) {
+    else if (shortcut) {
+      if (shortcut.type === 'nudge' && !selected().some(isBox)) return;
+      if (shortcut.type === 'nudge') heldArrows.add(key);
+      run(shortcut);
+    } else if (event.metaKey || event.ctrlKey) return;
+    else if (key === 'enter' && selected().length === 1) {
       setEditing(selected()[0]);
     } else if (key === 'delete' || key === 'backspace') remove();
     else if (key === ' ') setSpace(true);
-    else if (Object.hasOwn(shortcuts, key)) choose(shortcuts[key as keyof typeof shortcuts]);
     else return;
     event.preventDefault();
   }
 
   onMount(() => {
-    const keyUp = (event: KeyboardEvent) => { if (event.key === ' ') setSpace(false); };
-    const blur = () => { setSpace(false); touches.clear(); cancel(); };
+    const keyUp = (event: KeyboardEvent) => {
+      if (event.key === ' ') setSpace(false);
+      if (heldArrows.delete(event.key.toLowerCase()) && !heldArrows.size) finishNudge();
+    };
+    const blur = () => { finishNudge(); setSpace(false); touches.clear(); cancel(); };
     surface.addEventListener('wheel', wheel, { passive: false });
     window.addEventListener('keydown', keyDown);
     window.addEventListener('keyup', keyUp);
     window.addEventListener('blur', blur);
     onCleanup(() => {
+      finishNudge();
       surface.removeEventListener('wheel', wheel);
       window.removeEventListener('keydown', keyDown);
       window.removeEventListener('keyup', keyUp);
@@ -354,7 +425,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       onPointerCancel={event => { touches.delete(event.pointerId); cancel(); }}
       style={{
         'background-position': `${view().x}px ${view().y}px`, 'background-size': `${spacing()}px ${spacing()}px`,
-        cursor: gesture()?.type === 'pan' ? 'grabbing' : space() ? 'grab' : tool() === 'select' ? 'default' : 'crosshair',
+        cursor: gesture()?.type === 'pan' ? 'grabbing' : space() || tool() === 'hand' ? 'grab' : tool() === 'select' ? 'default' : 'crosshair',
       }}>
       <div class="layer" style={{ transform: `translate(${view().x}px, ${view().y}px) scale(${view().zoom})`, '--zoom': view().zoom }}>
         <For each={keys()}>{id => {

@@ -16,13 +16,13 @@ export function createViewport() {
     setView({ x: at.x - origin.x * zoom, y: at.y - origin.y * zoom, zoom });
   }
 
-  function fit(elements: BoardElements) {
+  function fit(elements: BoardElements, maxZoom = 1) {
     const boxes = Object.values(elements).filter(isBox);
     const middle = screenCenter();
     if (!boxes.length) return setView({ ...middle, zoom: 1 });
     const rect = bounds(boxes);
     const origin = center(rect);
-    const zoom = limit(Math.min(1, Math.max(80, innerWidth - 130) / rect.width, Math.max(80, innerHeight - 230) / rect.height));
+    const zoom = limit(Math.min(maxZoom, Math.max(80, innerWidth - 130) / rect.width, Math.max(80, innerHeight - 230) / rect.height));
     setView({ x: middle.x - origin.x * zoom, y: middle.y - origin.y * zoom, zoom });
   }
 

@@ -4,9 +4,8 @@ import {
 } from '../../shared';
 import { Icon } from '../icons';
 import { palette } from './geometry';
+import { SHAPE_KEYS, TOOL_KEYS, TOOLS, type Tool } from './shortcuts';
 
-export const shortcuts = { v: 'select', s: 'sticky', r: 'shape', t: 'text', f: 'section', c: 'connector' } as const;
-export type Tool = typeof shortcuts[keyof typeof shortcuts];
 export type Layout = 'LR' | 'TB' | 'grid';
 
 export function Toolbar(props: {
@@ -20,14 +19,14 @@ export function Toolbar(props: {
   return <div class="panel toolbar" role="toolbar" aria-label="Board tools"
     onFocusOut={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setPicker(false); }}
     onKeyDown={event => { if (event.key === 'Escape') setPicker(false); }}>
-    <For each={Object.entries(shortcuts)}>{([key, tool]) => {
-      const label = tool[0]!.toUpperCase() + tool.slice(1) + ' (' + key.toUpperCase() + ')';
+    <For each={TOOLS}>{tool => {
+      const label = tool[0]!.toUpperCase() + tool.slice(1) + ' (' + TOOL_KEYS[tool] + ')';
       return <>
         <button title={label} aria-label={label} aria-pressed={props.active === tool} class={'tool tool-' + tool}
           onClick={() => { setPicker(false); props.choose(tool); }}>
           <Icon name={tool === 'shape' ? props.kind : tool} size={24}
             fill={tool === 'sticky' ? palette.yellow.fill : tool === 'shape' ? palette.blue.fill : tool === 'select' ? 'currentColor' : 'none'} />
-          <kbd>{key.toUpperCase()}</kbd>
+          <kbd>{TOOL_KEYS[tool]}</kbd>
         </button>
         <Show when={tool === 'shape'}>
           <div class="picker">
@@ -37,7 +36,7 @@ export function Toolbar(props: {
             <Show when={picker()}>
               <div class="panel options">
                 <For each={ShapeKindSchema.options}>{kind =>
-                  <button title={kind} aria-label={kind} aria-pressed={kind === props.kind}
+                  <button title={SHAPE_KEYS[kind] ? `${kind} (${SHAPE_KEYS[kind]})` : kind} aria-label={kind} aria-pressed={kind === props.kind}
                     onClick={() => { props.setKind(kind); props.choose('shape'); setPicker(false); }}>
                     <Icon name={kind} size={22} />
                   </button>

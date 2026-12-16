@@ -11,6 +11,7 @@ const paths = {
   redo: 'm15 5 6 6-6 6m5-6H9a5 5 0 0 0 0 10h2',
   fit: 'M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5m5-6h8v6H8z',
   select: 'M4 3 20 13l-7.5 1.5L9 21z',
+  hand: 'M8 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6q0 6-6 6h-1q-4 0-6-3l-4-6a1.5 1.5 0 0 1 2.5-1.7L8 15z',
   sticky: 'M4 4h16v11l-5 5H4zM14 20v-6h6',
   rectangle: 'M3 5h18v14H3z',
   rounded: 'M8 4h8q5 0 5 5v6q0 5-5 5H8q-5 0-5-5V9q0-5 5-5z',
