@@ -19,6 +19,8 @@ import {
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILL_PATH = path.join(ROOT_DIR, 'skills', 'agent-whiteboard', 'SKILL.md');
 const PACKAGE_JSON_PATH = path.join(ROOT_DIR, 'package.json');
+const MISE_TOML_PATH = path.join(ROOT_DIR, 'mise.toml');
+const CI_WORKFLOW_PATH = path.join(ROOT_DIR, '.github', 'workflows', 'ci.yml');
 
 function extractOperationPayloads(markdown: string): string[] {
   const payloads: string[] = [];
@@ -92,5 +94,40 @@ describe('SKILL.md and package version contract', () => {
     for (const propType of PropertyTypeSchema.options) {
       expect(markdown).toContain(`"${propType}"`);
     }
+  });
+
+  it('keeps package.json check gate, mise.toml toolchain pins, and CI workflow synchronized', async () => {
+    const [rawPkg, rawMise, rawCi] = await Promise.all([
+      readFile(PACKAGE_JSON_PATH, 'utf8'),
+      readFile(MISE_TOML_PATH, 'utf8'),
+      readFile(CI_WORKFLOW_PATH, 'utf8'),
+    ]);
+    const pkg = JSON.parse(rawPkg) as {
+      packageManager?: string;
+      engines?: { node?: string };
+      scripts?: Record<string, string>;
+    };
+
+    expect(pkg.scripts?.['check']).toBe(
+      'pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build:check',
+    );
+    expect(pkg.scripts?.['lint']).toContain('--type-aware');
+    expect(pkg.scripts?.['lint']).toContain('--deny-warnings');
+    expect(pkg.scripts?.['test']).toContain('--allowOnly=false');
+    for (const project of ['tsconfig.shared.json', 'tsconfig.node.json', 'tsconfig.web.json']) {
+      expect(pkg.scripts?.['typecheck']).toContain(project);
+    }
+
+    const pnpmMatch = rawMise.match(/^pnpm\s*=\s*"([^"]+)"/m);
+    const nodeMatch = rawMise.match(/^node\s*=\s*"(\d+)\.[^"]+"/m);
+    const minNodeMatch = pkg.engines?.node?.match(/^>=(\d+)\./);
+    expect(pnpmMatch?.[1]).toBeTruthy();
+    expect(pkg.packageManager).toBe(`pnpm@${pnpmMatch?.[1] ?? ''}`);
+    expect(Number(nodeMatch?.[1] ?? 0)).toBeGreaterThanOrEqual(Number(minNodeMatch?.[1] ?? 999));
+
+    expect(rawCi).toContain('pull_request:');
+    expect(rawCi).toContain('node-version-file: mise.toml');
+    expect(rawCi).toContain('pnpm install --frozen-lockfile');
+    expect(rawCi).toContain('pnpm run check');
   });
 });

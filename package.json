@@ -16,7 +16,8 @@
     "format:check": "oxfmt --check",
     "lint": "oxlint --type-aware --deny-warnings",
     "typecheck": "tsc -p tsconfig.shared.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc --noEmit",
-    "test": "vitest run --allowOnly=false"
+    "test": "vitest run --allowOnly=false",
+    "check": "pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build:check"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.5",
