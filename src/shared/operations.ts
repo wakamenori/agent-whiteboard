@@ -13,6 +13,7 @@ import {
   ConnectorElementSchema,
   findPropertyValueProblem,
   findReferenceProblem,
+  getBoardLabels,
   getBoardProperties,
   getElement,
   isCard,
@@ -32,6 +33,7 @@ import {
   type CreateBoardInput,
   type ElementPatch,
   type ElementType,
+  type LabelDefinition,
   type PropertyDefinition,
   type UpsertElementInput,
 } from './schema';
@@ -48,6 +50,10 @@ export interface ApplyOperationsResult {
 type BoxInput = Exclude<UpsertElementInput, { type: 'connector' }>;
 type ConnectorInput = Extract<UpsertElementInput, { type: 'connector' }>;
 type PropertyInput = Extract<BoardOperation, { op: 'defineProperty' }>['property'];
+type LabelInput = Extract<BoardOperation, { op: 'defineLabel' }>['label'];
+type LabelIdsPatch = Pick<ElementPatch, 'labelIds' | 'addLabelIds' | 'removeLabelIds'>;
+/** What the values on a card may refer to. */
+type BoardDefinitions = Pick<BoardDocument, 'properties' | 'labels'>;
 
 const DEFAULT_COLORS: Record<ElementType, ColorToken> = {
   sticky: 'yellow',
@@ -57,9 +63,14 @@ const DEFAULT_COLORS: Record<ElementType, ColorToken> = {
   connector: 'gray',
 };
 
+/** Patch fields that edit `labelIds` and are not stored themselves. */
+const LABEL_EDIT_FIELDS = { addLabelIds: true, removeLabelIds: true };
+const CARD_ONLY_FIELDS = ['properties', 'labelIds', ...Object.keys(LABEL_EDIT_FIELDS)];
+
+/** Fields a patch may contain, by the type of its target. */
 const FIELDS_BY_TYPE: Record<ElementType, object> = {
-  sticky: StickyElementSchema.shape,
-  shape: ShapeElementSchema.shape,
+  sticky: { ...StickyElementSchema.shape, ...LABEL_EDIT_FIELDS },
+  shape: { ...ShapeElementSchema.shape, ...LABEL_EDIT_FIELDS },
   text: TextElementSchema.shape,
   section: SectionElementSchema.shape,
   connector: ConnectorElementSchema.shape,
@@ -93,22 +104,21 @@ export function applyOperations(
 ): ApplyOperationsResult {
   const deletedInBatch = new Set<string>();
   let elements = doc.elements;
-  // Stays undefined on a board that never defined a property, so its document does not change shape.
+  // These stay undefined on a board that never defined any, so its document does not change shape.
   let properties = doc.properties ? [...doc.properties] : undefined;
+  let labels = doc.labels ? [...doc.labels] : undefined;
 
   operations.forEach((operation, index) => {
     try {
       switch (operation.op) {
         case 'upsert':
-          elements = upsertElement(elements, operation.element, getBoardProperties({ properties }));
+          elements = upsertElement(elements, operation.element, { properties, labels });
           break;
         case 'update':
-          elements = updateElement(
-            elements,
-            requireElement(elements, operation.id),
-            operation.patch,
-            getBoardProperties({ properties }),
-          );
+          elements = updateElement(elements, requireElement(elements, operation.id), operation.patch, {
+            properties,
+            labels,
+          });
           break;
         case 'delete':
           // A batch may list a connector that an earlier delete already removed.
@@ -128,6 +138,13 @@ export function applyOperations(
           properties = deleteProperty(getBoardProperties({ properties }), operation.id);
           elements = removePropertyValues(elements, operation.id);
           break;
+        case 'defineLabel':
+          labels = defineLabel(getBoardLabels({ labels }), operation.label);
+          break;
+        case 'deleteLabel':
+          labels = deleteLabel(getBoardLabels({ labels }), operation.id);
+          elements = detachLabel(elements, operation.id);
+          break;
       }
     } catch (error) {
       if (!(error instanceof BoardOperationError)) throw error;
@@ -136,7 +153,7 @@ export function applyOperations(
   });
 
   return {
-    board: { ...doc, ...(properties && { properties }), elements, updatedAt: now },
+    board: { ...doc, ...(properties && { properties }), ...(labels && { labels }), elements, updatedAt: now },
     createdIds: Object.keys(elements).filter((id) => !getElement(doc.elements, id)),
     deletedIds: Object.keys(doc.elements).filter((id) => !getElement(elements, id)),
   };
@@ -207,10 +224,59 @@ function propertiesField(properties: CardProperties): { properties?: CardPropert
   return Object.keys(properties).length > 0 ? { properties } : {};
 }
 
+/** Cards refer to a label by id, so they keep it when its name or color changes. */
+function defineLabel(definitions: LabelDefinition[], { id, name, color }: LabelInput): LabelDefinition[] {
+  if (id === undefined || !definitions.some((definition) => definition.id === id)) {
+    return [...definitions, { id: id ?? `lbl_${nanoid(8)}`, name, color }];
+  }
+  return definitions.map((definition) => (definition.id === id ? { id, name, color } : definition));
+}
+
+function requireLabel(definitions: LabelDefinition[], id: string): void {
+  if (!definitions.some((definition) => definition.id === id)) {
+    throw new BoardOperationError('NOT_FOUND', `label "${id}" does not exist`);
+  }
+}
+
+function deleteLabel(definitions: LabelDefinition[], id: string): LabelDefinition[] {
+  requireLabel(definitions, id);
+  return definitions.filter((definition) => definition.id !== id);
+}
+
+function detachLabel(elements: BoardElements, labelId: string): BoardElements {
+  const result: BoardElements = {};
+  for (const [id, element] of Object.entries(elements)) {
+    if (isCard(element) && element.labelIds?.includes(labelId)) {
+      const { labelIds, ...card } = element;
+      result[id] = { ...card, ...labelIdsField(labelIds.filter((other) => other !== labelId)) };
+    } else {
+      result[id] = element;
+    }
+  }
+  return result;
+}
+
+/** Replaces or edits the list, without duplicates and in the order the labels were attached. */
+function resolveLabelIds(
+  definitions: LabelDefinition[],
+  current: string[] | undefined,
+  { labelIds, addLabelIds = [], removeLabelIds = [] }: LabelIdsPatch,
+): string[] {
+  for (const id of [...(labelIds ?? []), ...addLabelIds, ...removeLabelIds]) requireLabel(definitions, id);
+  const attached = new Set([...(labelIds ?? current ?? []), ...addLabelIds]);
+  for (const id of removeLabelIds) attached.delete(id);
+  return [...attached];
+}
+
+/** A card without labels has no `labelIds` key at all. */
+function labelIdsField(labelIds: string[]): { labelIds?: string[] } {
+  return labelIds.length > 0 ? { labelIds } : {};
+}
+
 function upsertElement(
   elements: BoardElements,
   input: UpsertElementInput,
-  definitions: PropertyDefinition[],
+  definitions: BoardDefinitions,
 ): BoardElements {
   const existing = input.id === undefined ? undefined : getElement(elements, input.id);
   if (existing) {
@@ -221,8 +287,9 @@ function upsertElement(
     return updateElement(elements, existing, patch, definitions);
   }
   // Callers that skip the strict input schema would otherwise lose the values silently.
-  if (input.type !== 'sticky' && input.type !== 'shape' && 'properties' in input && input.properties !== undefined) {
-    throw new BoardOperationError('INVALID', `"properties" is not a field of ${input.type}`);
+  if (input.type !== 'sticky' && input.type !== 'shape') {
+    const cardField = Object.entries(input).find(([field, value]) => CARD_ONLY_FIELDS.includes(field) && value !== undefined);
+    if (cardField) throw new BoardOperationError('INVALID', `"${cardField[0]}" is not a field of ${input.type}`);
   }
 
   const id = input.id ?? `${input.type}_${nanoid(10)}`;
@@ -258,7 +325,7 @@ function createBox(
   elements: BoardElements,
   id: string,
   input: BoxInput,
-  definitions: PropertyDefinition[],
+  definitions: BoardDefinitions,
 ): BoxElement {
   const size = inputSize(input);
   const placed =
@@ -280,7 +347,8 @@ function createBox(
         ...common,
         type: 'sticky',
         text: input.text,
-        ...propertiesField(mergeProperties(definitions, undefined, input.properties)),
+        ...propertiesField(mergeProperties(getBoardProperties(definitions), undefined, input.properties)),
+        ...labelIdsField(resolveLabelIds(getBoardLabels(definitions), undefined, input)),
       };
     case 'shape':
       return {
@@ -288,7 +356,8 @@ function createBox(
         type: 'shape',
         shape: input.shape ?? 'rectangle',
         text: input.text ?? '',
-        ...propertiesField(mergeProperties(definitions, undefined, input.properties)),
+        ...propertiesField(mergeProperties(getBoardProperties(definitions), undefined, input.properties)),
+        ...labelIdsField(resolveLabelIds(getBoardLabels(definitions), undefined, input)),
       };
     case 'text':
       return { ...common, type: 'text', text: input.text, fontSize: input.fontSize ?? 'md' };
@@ -318,20 +387,29 @@ function updateElement(
   elements: BoardElements,
   current: BoardElement,
   patch: ElementPatch,
-  definitions: PropertyDefinition[],
+  definitions: BoardDefinitions,
 ): BoardElements {
   const changes = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
   const unknownField = Object.keys(changes).find((field) => !Object.hasOwn(FIELDS_BY_TYPE[current.type], field));
   if (unknownField) {
     throw new BoardOperationError('INVALID', `"${unknownField}" is not a field of ${current.type} "${current.id}"`);
   }
+  if (patch.labelIds && (patch.addLabelIds || patch.removeLabelIds)) {
+    throw new BoardOperationError('INVALID', '"labelIds" cannot be combined with "addLabelIds" or "removeLabelIds"');
+  }
 
   const next: Record<string, unknown> = { ...current, ...changes };
   if (isCard(current) && patch.properties) {
-    const merged = mergeProperties(definitions, current.properties, patch.properties);
+    const merged = mergeProperties(getBoardProperties(definitions), current.properties, patch.properties);
     delete next.properties;
     Object.assign(next, propertiesField(merged));
   }
+  if (isCard(current) && (patch.labelIds || patch.addLabelIds || patch.removeLabelIds)) {
+    const labelIds = resolveLabelIds(getBoardLabels(definitions), current.labelIds, patch);
+    delete next.labelIds;
+    Object.assign(next, labelIdsField(labelIds));
+  }
+  // Parsing drops `addLabelIds` and `removeLabelIds`, which are not element fields.
   const updated = BoardElementSchema.parse(next);
   assertReferences(elements, updated);
   const fitted = fitToText(current, updated, patch);

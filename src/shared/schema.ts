@@ -12,6 +12,7 @@ import { z } from 'zod';
 const ElementIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid element id');
 // The same format keeps `__proto__` out of card `properties`.
 export const PropertyIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid property id');
+export const LabelIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid label id');
 // Board ids may become file names, so dots and colons are not allowed.
 export const BoardIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, 'invalid board id');
 
@@ -36,6 +37,15 @@ export const CardPropertiesSchema = z.record(PropertyIdSchema, PropertyValueSche
 /** Merged key by key into the card's current values. */
 export const CardPropertiesPatchSchema = z.record(PropertyIdSchema, PropertyPatchValueSchema);
 
+/** A label the user defines for the cards of one board. */
+export const LabelDefinitionSchema = z.strictObject({
+  id: LabelIdSchema,
+  name: z.string().trim().min(1),
+  color: ColorTokenSchema,
+});
+/** Label ids in display order. A card without labels has no list at all. */
+export const CardLabelIdsSchema = z.array(LabelIdSchema);
+
 const coordinate = z.number();
 const dimension = z.number().positive();
 const sectionId = ElementIdSchema.nullable().optional();
@@ -58,6 +68,7 @@ export const StickyElementSchema = z.object({
   type: z.literal('sticky'),
   text: z.string(),
   properties: CardPropertiesSchema.optional(),
+  labelIds: CardLabelIdsSchema.optional(),
 });
 
 export const ShapeElementSchema = z.object({
@@ -66,6 +77,7 @@ export const ShapeElementSchema = z.object({
   shape: ShapeKindSchema,
   text: z.string(),
   properties: CardPropertiesSchema.optional(),
+  labelIds: CardLabelIdsSchema.optional(),
 });
 
 export const TextElementSchema = z.object({
@@ -110,6 +122,7 @@ export type PropertyDefinition = z.infer<typeof PropertyDefinitionSchema>;
 export type PropertyPatchValue = z.infer<typeof PropertyPatchValueSchema>;
 export type CardProperties = z.infer<typeof CardPropertiesSchema>;
 export type CardPropertiesPatch = z.infer<typeof CardPropertiesPatchSchema>;
+export type LabelDefinition = z.infer<typeof LabelDefinitionSchema>;
 export type StickyElement = z.infer<typeof StickyElementSchema>;
 export type ShapeElement = z.infer<typeof ShapeElementSchema>;
 export type SectionElement = z.infer<typeof SectionElementSchema>;
@@ -118,7 +131,7 @@ export type BoardElement = z.infer<typeof BoardElementSchema>;
 export type ElementType = BoardElement['type'];
 /** Every element with its own position and size, i.e. everything but connectors. */
 export type BoxElement = Exclude<BoardElement, ConnectorElement>;
-/** Elements that can hold custom property values. */
+/** Elements that can hold custom property values and labels. */
 export type CardElement = StickyElement | ShapeElement;
 export type BoardElements = Record<string, BoardElement>;
 
@@ -204,6 +217,8 @@ export const BoardDocumentSchema = z
     updatedAt: z.iso.datetime(),
     /** Absent on boards that never defined a property. Read it with `getBoardProperties`. */
     properties: z.array(PropertyDefinitionSchema).optional(),
+    /** Absent on boards that never defined a label. Read it with `getBoardLabels`. */
+    labels: z.array(LabelDefinitionSchema).optional(),
     elements: z.record(ElementIdSchema, BoardElementSchema),
   })
   .superRefine((board, ctx) => {
@@ -211,6 +226,12 @@ export const BoardDocumentSchema = z
     definitions.forEach(({ id }, index) => {
       if (definitions.findIndex((other) => other.id === id) !== index) {
         ctx.addIssue({ code: 'custom', path: ['properties', index, 'id'], message: `duplicate property id "${id}"` });
+      }
+    });
+    const labels = board.labels ?? [];
+    labels.forEach(({ id }, index) => {
+      if (labels.findIndex((other) => other.id === id) !== index) {
+        ctx.addIssue({ code: 'custom', path: ['labels', index, 'id'], message: `duplicate label id "${id}"` });
       }
     });
     for (const [key, element] of Object.entries(board.elements)) {
@@ -222,6 +243,15 @@ export const BoardDocumentSchema = z
         const message = findPropertyValueProblem(definitions, propertyId, value)?.message;
         if (message) ctx.addIssue({ code: 'custom', path: ['elements', key, 'properties', propertyId], message });
       }
+      element.labelIds?.forEach((labelId, index, labelIds) => {
+        const path = ['elements', key, 'labelIds', index];
+        if (labelIds.indexOf(labelId) !== index) {
+          ctx.addIssue({ code: 'custom', path, message: `duplicate label id "${labelId}"` });
+        }
+        if (!labels.some(({ id }) => id === labelId)) {
+          ctx.addIssue({ code: 'custom', path, message: `label "${labelId}" does not exist` });
+        }
+      });
     }
   });
 
@@ -245,6 +275,10 @@ export type BoardStateResponse = z.infer<typeof BoardStateResponseSchema>;
 
 export function getBoardProperties(board: Pick<BoardDocument, 'properties'>): PropertyDefinition[] {
   return board.properties ?? [];
+}
+
+export function getBoardLabels(board: Pick<BoardDocument, 'labels'>): LabelDefinition[] {
+  return board.labels ?? [];
 }
 
 export const CreateBoardInputSchema = z.strictObject({
@@ -285,6 +319,7 @@ export const UpsertElementInputSchema = z.discriminatedUnion('type', [
     type: z.literal('sticky'),
     text: z.string(),
     properties: CardPropertiesPatchSchema.optional(),
+    labelIds: CardLabelIdsSchema.optional(),
   }),
   z.strictObject({
     ...optionalBoxInput,
@@ -292,6 +327,7 @@ export const UpsertElementInputSchema = z.discriminatedUnion('type', [
     shape: ShapeKindSchema.optional(),
     text: z.string().optional(),
     properties: CardPropertiesPatchSchema.optional(),
+    labelIds: CardLabelIdsSchema.optional(),
   }),
   z.strictObject({
     ...optionalBoxInput,
@@ -331,6 +367,11 @@ export const ElementPatchSchema = z
     sectionId: ElementIdSchema.nullable(),
     zIndex,
     properties: CardPropertiesPatchSchema,
+    /** Replaces the whole list, so it cannot be combined with the two fields below. */
+    labelIds: CardLabelIdsSchema,
+    addLabelIds: CardLabelIdsSchema,
+    /** Wins over `addLabelIds` for an id in both. */
+    removeLabelIds: CardLabelIdsSchema,
   })
   .partial();
 
@@ -359,6 +400,17 @@ export const BoardOperationSchema = z.discriminatedUnion('op', [
   }),
   /** Also removes the property's value from every card. */
   z.strictObject({ op: z.literal('deleteProperty'), id: PropertyIdSchema }),
+  /** Creates a label, or changes the name and color of the one that already has this id. */
+  z.strictObject({
+    op: z.literal('defineLabel'),
+    label: z.strictObject({
+      id: LabelIdSchema.optional(),
+      name: z.string().trim().min(1),
+      color: ColorTokenSchema,
+    }),
+  }),
+  /** Also removes the label from every card. */
+  z.strictObject({ op: z.literal('deleteLabel'), id: LabelIdSchema }),
 ]);
 
 export const ApplyOperationsInputSchema = z.strictObject({

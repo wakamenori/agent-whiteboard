@@ -55,6 +55,8 @@ Allowed `color` tokens: `yellow`, `blue`, `green`, `pink`, `purple`, `orange`, `
 - **Layout**: `{ "op": "layout", "mode": "flow"|"grid", "direction": "LR"|"TB", "sectionId": "sec1" }`
 - **Define property**: `{ "op": "defineProperty", "property": { "id": "effort", "name": "Effort", "type": "text"|"number" } }` (renames the property if the id exists; its type cannot change)
 - **Delete property**: `{ "op": "deleteProperty", "id": "effort" }` (also removes its value from every card)
+- **Define label**: `{ "op": "defineLabel", "label": { "id": "bug", "name": "Bug", "color": "pink" } }` (changes the name and color if the id exists; cards keep the label)
+- **Delete label**: `{ "op": "deleteLabel", "id": "bug" }` (also removes it from every card)
 
 ### Custom properties on cards
 
@@ -73,6 +75,25 @@ Use properties to attach typed columns (estimates, scores, rationale) to `sticky
 - `null` clears a value. A missing key means unset, which is different from `0`, so never write `0` for an unknown number.
 - Set an `id` when defining a property. Without one, read the generated id from `board.properties` in the output.
 - An undefined property id or a value of the wrong type rejects the whole batch.
+
+### Labels on cards
+
+Use labels to categorize `sticky` and `shape` elements. A card can have any number of them. Definitions are in `board.labels`, which is absent until the first one is defined. Each card lists its labels in `labelIds`, which is absent when it has none.
+
+```json
+[
+  { "op": "defineLabel", "label": { "id": "bug", "name": "Bug", "color": "pink" } },
+  { "op": "defineLabel", "label": { "id": "urgent", "name": "Urgent", "color": "orange" } },
+  { "op": "upsert", "element": { "id": "s1", "type": "sticky", "text": "Login fails", "labelIds": ["bug", "urgent"] } },
+  { "op": "update", "id": "n1", "patch": { "addLabelIds": ["urgent"], "removeLabelIds": ["bug"] } }
+]
+```
+
+- `addLabelIds` and `removeLabelIds` work in `update` only and keep the card's other labels. Prefer them on cards the user may have labeled.
+- `labelIds` replaces the whole list, and `[]` clears it. It cannot be combined with the other two in one patch.
+- Changing labels keeps the text, properties, position and size as they are.
+- Set an `id` when defining a label. Without one, read the generated id from `board.labels` in the output.
+- An undefined label id rejects the whole batch, also in `removeLabelIds`.
 
 ## Example
 

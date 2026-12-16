@@ -8,6 +8,9 @@ const OPERATIONS_HELP = `Operations (JSON):
   {"op":"defineProperty","property":{"id":"effort","name":"Effort","type":"text|number"}}
                                                    add a custom property to the board, or rename it if its id exists
   {"op":"deleteProperty","id":"effort"}            also removes its value from every card
+  {"op":"defineLabel","label":{"id":"bug","name":"Bug","color":"pink"}}
+                                                   add a label to the board, or change its name and color if its id exists
+  {"op":"deleteLabel","id":"bug"}                  also removes it from every card
 
 Elements for "upsert":
   {"type":"sticky","text":"..."}
@@ -17,7 +20,7 @@ Elements for "upsert":
   {"type":"connector","fromId":"a","toId":"b","label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
   Optional on all:               id, color, sectionId, zIndex
   Optional on all but connector: x, y, width, height
-  Optional on sticky and shape:  properties
+  Optional on sticky and shape:  properties, labelIds
   Colors: ${COLOR_TOKENS.join(' ')}
 
 Custom properties, for "upsert" and "update" on sticky and shape:
@@ -25,6 +28,13 @@ Custom properties, for "upsert" and "update" on sticky and shape:
   Keys are property ids from "board.properties". Define a property before using it, also within a batch.
   Only the listed keys change. null clears a value. A missing key means unset, which is not 0.
   Values must match the type of the property, and that type cannot change.
+
+Labels, any number per sticky or shape:
+  "labelIds":["bug","urgent"]   for "upsert" and "update": replaces the card's labels. [] clears them
+  "addLabelIds":["urgent"]      for "update": keeps the other labels
+  "removeLabelIds":["bug"]      for "update": keeps the other labels
+  Use label ids from "board.labels". Define a label before using it, also within a batch.
+  labelIds cannot be combined with addLabelIds or removeLabelIds in one patch.
 
   Set your own "id" to refer to an element later, including later in the same batch.
   Omit x and y to place an element in free space, and width and height to fit its text.
