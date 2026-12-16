@@ -89,7 +89,6 @@ export function Edge(props: ItemProps & { element: ConnectorElement; elements: B
   const markerId = 'arrow-' + createUniqueId();
   const marker = 'url(#' + markerId + ')';
   const stroke = () => props.selected ? '#7044ee' : palette[edge().color].ink;
-  const labelPoint = () => props.labelPos ?? route()?.mid;
   return <Show when={route()}>{line => <>
     <svg data-id={edge().id} class="wire" style={{ 'z-index': edge().zIndex }}>
       <defs>
@@ -105,8 +104,8 @@ export function Edge(props: ItemProps & { element: ConnectorElement; elements: B
     <Show when={edge().label || props.editing}>
       <div data-id={edge().id} class="edge-label" classList={{ editing: props.editing, selected: props.selected }}
         style={{
-          left: (labelPoint()?.x ?? line().mid.x) + 'px',
-          top: (labelPoint()?.y ?? line().mid.y) + 'px',
+          left: (props.labelPos ?? line().mid).x + 'px',
+          top: (props.labelPos ?? line().mid).y + 'px',
           'z-index': props.editing ? 2147483647 : 100000 + edge().zIndex,
           'font-size': LABEL_FONT_PX + 'px',
           'line-height': LINE_HEIGHT,

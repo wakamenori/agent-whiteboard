@@ -3,17 +3,16 @@ import { nanoid } from 'nanoid';
 import {
   applyOperations, getAncestorSectionIds, getBoardProperties, getElement, isCard,
   type BoardDocument, type BoardOperation, type BoardStateResponse, type CardPropertiesPatch, type ElementPatch,
-  type WsClientMessage, type WsServerMessage,
+  type UpdateBoardMetaInput, type WsClientMessage, type WsServerMessage,
 } from '../shared';
 import { api, errorMessage, navigate } from './api';
 import { propertyValue } from './tableUtils';
 
-type Metadata = { title?: string; project?: string | null };
-type Change = BoardOperation[] | Metadata;
+type Change = BoardOperation[] | UpdateBoardMetaInput;
 type Entry = { before: BoardDocument; after: BoardDocument; metadata: boolean };
 
-function metadataDiff(from: BoardDocument, to: Metadata): Metadata {
-  const patch: Metadata = {};
+function metadataDiff(from: BoardDocument, to: UpdateBoardMetaInput): UpdateBoardMetaInput {
+  const patch: UpdateBoardMetaInput = {};
   if (from.title !== to.title) patch.title = to.title;
   if ((from.project ?? null) !== (to.project ?? null)) patch.project = to.project ?? null;
   return patch;

@@ -13,7 +13,7 @@ const ElementIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 
 // The same format keeps `__proto__` out of card `properties`.
 export const PropertyIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, 'invalid property id');
 // Board ids may become file names, so dots and colons are not allowed.
-const BoardIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, 'invalid board id');
+export const BoardIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, 'invalid board id');
 
 export const COLOR_TOKENS = ['yellow', 'blue', 'green', 'pink', 'purple', 'orange', 'gray', 'white'] as const;
 export const ColorTokenSchema = z.enum(COLOR_TOKENS);
@@ -105,16 +105,13 @@ export const BoardElementSchema = z.discriminatedUnion('type', [
 export type ColorToken = z.infer<typeof ColorTokenSchema>;
 export type ShapeKind = z.infer<typeof ShapeKindSchema>;
 export type FontSize = z.infer<typeof FontSizeSchema>;
-export type ConnectorHead = z.infer<typeof ConnectorHeadSchema>;
 export type PropertyType = z.infer<typeof PropertyTypeSchema>;
 export type PropertyDefinition = z.infer<typeof PropertyDefinitionSchema>;
-export type PropertyValue = z.infer<typeof PropertyValueSchema>;
 export type PropertyPatchValue = z.infer<typeof PropertyPatchValueSchema>;
 export type CardProperties = z.infer<typeof CardPropertiesSchema>;
 export type CardPropertiesPatch = z.infer<typeof CardPropertiesPatchSchema>;
 export type StickyElement = z.infer<typeof StickyElementSchema>;
 export type ShapeElement = z.infer<typeof ShapeElementSchema>;
-export type TextElement = z.infer<typeof TextElementSchema>;
 export type SectionElement = z.infer<typeof SectionElementSchema>;
 export type ConnectorElement = z.infer<typeof ConnectorElementSchema>;
 export type BoardElement = z.infer<typeof BoardElementSchema>;
@@ -249,6 +246,17 @@ export const CreateBoardInputSchema = z.strictObject({
 });
 export type CreateBoardInput = z.infer<typeof CreateBoardInputSchema>;
 
+/** A `null` project removes the board from its project. */
+export const UpdateBoardMetaInputSchema = z
+  .strictObject({
+    title: CreateBoardInputSchema.shape.title.optional(),
+    project: CreateBoardInputSchema.shape.project.nullable().optional(),
+  })
+  .refine((patch) => Object.keys(patch).length > 0, {
+    error: 'expected title or project',
+  });
+export type UpdateBoardMetaInput = z.infer<typeof UpdateBoardMetaInputSchema>;
+
 const optionalCommonInput = {
   id: ElementIdSchema.optional(),
   color: ColorTokenSchema.optional(),
@@ -354,7 +362,6 @@ export type UpsertElementInput = z.infer<typeof UpsertElementInputSchema>;
 export type ElementPatch = z.infer<typeof ElementPatchSchema>;
 export type LayoutDirection = z.infer<typeof LayoutDirectionSchema>;
 export type BoardOperation = z.infer<typeof BoardOperationSchema>;
-export type ApplyOperationsInput = z.infer<typeof ApplyOperationsInputSchema>;
 
 export type BoardOperationErrorCode = 'NOT_FOUND' | 'INVALID';
 

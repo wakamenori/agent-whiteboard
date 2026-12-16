@@ -119,9 +119,7 @@ function sampleRoute(route: EdgeRoute, steps = 16): Point[] {
  */
 export function resolveEdgeLabelPositions(elements: BoardElements): Record<string, Point> {
   const all = Object.values(elements);
-  const obstacles: Rect[] = all
-    .filter((e): e is BoxElement => isBox(e) && e.type !== 'section')
-    .map(e => ({ x: e.x, y: e.y, width: e.width, height: e.height }));
+  const obstacles = all.filter((e): e is BoxElement => isBox(e) && e.type !== 'section');
 
   const edges = all
     .filter((e): e is ConnectorElement => e.type === 'connector')

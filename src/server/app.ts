@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
@@ -7,6 +7,7 @@ import {
   ApplyOperationsInputSchema,
   BoardOperationError,
   CreateBoardInputSchema,
+  UpdateBoardMetaInputSchema,
   type BoardDocument,
   type BoardStateResponse,
 } from '../shared/index';
@@ -21,15 +22,6 @@ const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]'];
 // `src/server/` and `dist/server/` are both two levels below the package root.
 const DEFAULT_WEB_DIST_DIR = fileURLToPath(new URL('../../dist/web', import.meta.url));
 
-const UpdateBoardMetaInputSchema = z
-  .strictObject({
-    title: CreateBoardInputSchema.shape.title.optional(),
-    project: CreateBoardInputSchema.shape.project.nullable().optional(),
-  })
-  .refine((patch) => Object.keys(patch).length > 0, {
-    error: 'expected title or project',
-  });
-
 export interface WhiteboardServerOptions {
   /** 0 picks a free port. */
   port?: number;
@@ -39,7 +31,6 @@ export interface WhiteboardServerOptions {
 }
 
 export interface WhiteboardServer {
-  server: Server;
   port: number;
   url: string;
   close(): Promise<void>;
@@ -162,7 +153,6 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
   url = `http://127.0.0.1:${boundPort}`;
 
   return {
-    server,
     port: boundPort,
     url,
     /** Lets running requests finish, but does not wait for open WebSockets. */

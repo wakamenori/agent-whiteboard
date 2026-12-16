@@ -55,7 +55,7 @@ export function Home() {
     navigate('/b/' + board.id);
   }
 
-  return <div class="home">
+  return <div>
     <header class="mast"><div class="container row">
       <div class="brand"><Logo />agent-whiteboard</div>
       <button class="primary" onClick={() => setCreating(true)}><Icon name="plus" />New Board</button>

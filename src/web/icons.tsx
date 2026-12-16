@@ -5,7 +5,6 @@ const paths = {
   close: 'M6 6l12 12M6 18 18 6',
   search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Zm-2 5 5 5',
   trash: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
-  edit: 'm4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4',
   copy: 'M9 9h11v12H9zM15 6V3H4v12h2',
   check: 'm4 13 5 5L20 6',
   undo: 'M9 5 3 11l6 6M4 11h11a5 5 0 0 1 0 10h-2',

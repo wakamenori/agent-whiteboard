@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import {
   applyOperations,
   BoardDocumentSchema,
-  BoardSummarySchema,
+  BoardIdSchema,
   createBoardDocument,
   toBoardSummary,
   type ApplyOperationsResult,
@@ -13,15 +13,10 @@ import {
   type BoardOperation,
   type BoardSummary,
   type CreateBoardInput,
+  type UpdateBoardMetaInput,
 } from '../shared/index';
 
-const BoardIdSchema = BoardSummarySchema.shape.id;
 const BOARD_FILE_SUFFIX = '.json';
-
-export type BoardMetaPatch = {
-  title?: string;
-  project?: string | null;
-};
 
 export function resolveDataDir(dataDir?: string): string {
   return path.resolve(dataDir || process.env.WB_DATA_DIR || path.join(os.homedir(), '.agent-whiteboard'));
@@ -86,7 +81,7 @@ export class BoardStore {
     return board;
   }
 
-  updateMeta(id: string, patch: BoardMetaPatch): Promise<BoardDocument | null> {
+  updateMeta(id: string, patch: UpdateBoardMetaInput): Promise<BoardDocument | null> {
     return this.enqueue(id, async () => {
       const current = await this.get(id);
       if (!current) return null;
@@ -126,9 +121,7 @@ export class BoardStore {
   }
 
   private boardFile(id: string): string {
-    const fileName = `${BoardIdSchema.parse(id)}${BOARD_FILE_SUFFIX}`;
-    if (path.basename(fileName) !== fileName) throw new Error(`unsafe board id "${id}"`);
-    return path.join(this.boardsDir, fileName);
+    return path.join(this.boardsDir, `${BoardIdSchema.parse(id)}${BOARD_FILE_SUFFIX}`);
   }
 
   private async fileNames(): Promise<string[]> {
