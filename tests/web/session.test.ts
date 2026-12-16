@@ -1,15 +1,39 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import fc from 'fast-check';
 import { createRoot, createSignal, flush } from 'solid-js';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import {
+  applyBoardMetaPatch,
   applyOperations,
+  BoardDocumentSchema,
   BoardOperationSchema,
   createBoardDocument,
+  getBoardRevision,
+  isCard,
+  propertyValue,
   type BoardDocument,
+  type BoardElement,
   type BoardOperation,
+  type UpdateBoardMetaInput,
 } from '../../src/shared';
 import { editKey } from '../../src/web/editKey';
-import { createSession, restore } from '../../src/web/session';
+import { createSession, metadataDiff, restore } from '../../src/web/session';
+import { runSeededSteps, stepSeedArb } from '../shared/propertyGenerators';
+
+function normalizeElementsForComparison(
+  elements: BoardDocument['elements'],
+): Record<string, BoardElement> {
+  const normalized: Record<string, BoardElement> = {};
+  for (const [id, el] of Object.entries(elements)) {
+    if (el.type === 'connector' && el.label === '') {
+      const { label: _empty, ...rest } = el;
+      normalized[id] = { ...rest, sectionId: el.sectionId ?? null };
+    } else {
+      normalized[id] = { ...el, sectionId: el.sectionId ?? null };
+    }
+  }
+  return normalized;
+}
 
 describe('property undo and redo', () => {
   const { board } = applyOperations(createBoardDocument({ title: 'Test' }), [
@@ -138,18 +162,451 @@ describe('label undo and redo', () => {
   });
 });
 
+describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () => {
+  it('protects subsequent scalar edits by another actor while reverting untouched fields', () => {
+    const before = applyOperations(createBoardDocument({ title: 'Board' }), [
+      { op: 'upsert', element: { id: 's1', type: 'sticky', text: 'Original', x: 10, y: 20 } },
+    ]).board;
+    const after = applyOperations(before, [
+      { op: 'update', id: 's1', patch: { text: 'User edit', x: 100, y: 200 } },
+    ]).board;
+    const live = applyOperations(after, [
+      { op: 'update', id: 's1', patch: { text: 'Agent refinement' } },
+    ]).board;
+
+    const ops = restore(after, before, live);
+    const merged = applyOperations(live, ops).board;
+    expect(merged.elements.s1).toMatchObject({
+      text: 'Agent refinement',
+      x: 10,
+      y: 20,
+    });
+  });
+
+  it('does not delete a user-created node if an agent concurrently edited it or attached a connector', () => {
+    const before = applyOperations(createBoardDocument({ title: 'Board' }), [
+      { op: 'upsert', element: { id: 'anchor', type: 'shape', text: 'Anchor' } },
+    ]).board;
+    const after = applyOperations(before, [
+      { op: 'upsert', element: { id: 'n1', type: 'sticky', text: 'Draft' } },
+    ]).board;
+    const liveWithConnector = applyOperations(after, [
+      { op: 'upsert', element: { id: 'c_agent', type: 'connector', fromId: 'anchor', toId: 'n1' } },
+    ]).board;
+
+    const merged = applyOperations(
+      liveWithConnector,
+      restore(after, before, liveWithConnector),
+    ).board;
+    expect(merged.elements.n1).toBeDefined();
+    expect(merged.elements.c_agent).toBeDefined();
+  });
+
+  it('avoids section containment cycles and incompatible same-id type replacements during concurrent edits', () => {
+    const before = applyOperations(createBoardDocument({ title: 'Board' }), [
+      {
+        op: 'upsert',
+        element: { id: 'secA', type: 'section', title: 'A', x: 0, y: 0, width: 400, height: 300 },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'secB',
+          type: 'section',
+          title: 'B',
+          sectionId: 'secA',
+          x: 20,
+          y: 50,
+          width: 200,
+          height: 150,
+        },
+      },
+      { op: 'upsert', element: { id: 'item', type: 'sticky', text: 'Card' } },
+    ]).board;
+    const after = applyOperations(before, [
+      { op: 'update', id: 'secB', patch: { sectionId: null } },
+      { op: 'update', id: 'item', patch: { text: 'Updated card' } },
+    ]).board;
+    const live = applyOperations(after, [
+      { op: 'update', id: 'secA', patch: { sectionId: 'secB' } },
+      { op: 'delete', id: 'item' },
+      { op: 'upsert', element: { id: 'item', type: 'text', text: 'Replaced as plain text' } },
+    ]).board;
+
+    const ops = BoardOperationSchema.array().parse(restore(after, before, live));
+    const merged = applyOperations(live, ops).board;
+    expect(BoardDocumentSchema.parse(merged)).toEqual(merged);
+    expect(merged.elements.secA?.sectionId).toBe('secB');
+    expect(merged.elements.secB?.sectionId).toBeNull();
+    expect(merged.elements.item).toMatchObject({ type: 'text', text: 'Replaced as plain text' });
+  });
+
+  it('preserves concurrent metadata edits in metadataDiff', () => {
+    const before = createBoardDocument({ title: 'Initial', project: 'proj-a' });
+    const after = applyBoardMetaPatch(before, { title: 'User Title', project: 'proj-b' });
+    const live = applyBoardMetaPatch(after, { title: 'Agent Title' });
+
+    const diff = metadataDiff(
+      after,
+      { title: before.title, project: before.project ?? null },
+      live,
+    );
+    expect(diff).toEqual({ project: 'proj-a' });
+  });
+
+  it('deletes a newly created node when undoing a batch that also repointed an existing connector to it', () => {
+    const before = applyOperations(createBoardDocument({ title: 'Repoint' }), [
+      { op: 'upsert', element: { id: 'a', type: 'shape', text: 'A' } },
+      { op: 'upsert', element: { id: 'b', type: 'shape', text: 'B' } },
+      { op: 'upsert', element: { id: 'c', type: 'connector', fromId: 'a', toId: 'b' } },
+    ]).board;
+    const after = applyOperations(before, [
+      { op: 'upsert', element: { id: 'n1', type: 'sticky', text: 'New target' } },
+      { op: 'update', id: 'c', patch: { toId: 'n1' } },
+    ]).board;
+
+    const undone = applyOperations(after, restore(after, before, after)).board;
+    expect(undone.elements.n1).toBeUndefined();
+    expect(undone.elements.c).toMatchObject({ fromId: 'a', toId: 'b' });
+  });
+
+  it('restores same-ID type replacements and property type redefinitions in a single batch', () => {
+    const before = applyOperations(createBoardDocument({ title: 'TypeChange' }), [
+      { op: 'defineProperty', property: { id: 'p1', name: 'Score', type: 'number' } },
+      {
+        op: 'upsert',
+        element: { id: 'e1', type: 'shape', text: 'Box', properties: { p1: 42 } },
+      },
+      { op: 'upsert', element: { id: 'e2', type: 'sticky', text: 'Peer' } },
+      { op: 'upsert', element: { id: 'c1', type: 'connector', fromId: 'e1', toId: 'e2' } },
+    ]).board;
+
+    const after = applyOperations(before, [
+      { op: 'deleteProperty', id: 'p1' },
+      { op: 'defineProperty', property: { id: 'p1', name: 'Notes', type: 'text' } },
+      { op: 'delete', id: 'e1' },
+      { op: 'upsert', element: { id: 'e1', type: 'text', text: 'Plain text now' } },
+      { op: 'update', id: 'e2', patch: { properties: { p1: 'hello' } } },
+    ]).board;
+
+    const undoOps = BoardOperationSchema.array().parse(restore(after, before, after));
+    const undone = applyOperations(after, undoOps).board;
+    expect(undone.properties).toEqual(before.properties);
+    expect(normalizeElementsForComparison(undone.elements)).toEqual(
+      normalizeElementsForComparison(before.elements),
+    );
+
+    const redoOps = BoardOperationSchema.array().parse(restore(before, after, undone));
+    const redone = applyOperations(undone, redoOps).board;
+    expect(redone.properties).toEqual(after.properties);
+    expect(normalizeElementsForComparison(redone.elements)).toEqual(
+      normalizeElementsForComparison(after.elements),
+    );
+
+    // Swap types of BOTH an endpoint and its connector under the same IDs in one batch
+    const swapBefore = applyOperations(createBoardDocument({ title: 'SwapBoth' }), [
+      { op: 'upsert', element: { id: 'x', type: 'shape', text: 'Endpoint X' } },
+      { op: 'upsert', element: { id: 'y', type: 'sticky', text: 'Endpoint Y' } },
+      { op: 'upsert', element: { id: 'z', type: 'sticky', text: 'Endpoint Z' } },
+    ]).board;
+    const swapAfter = applyOperations(swapBefore, [
+      { op: 'delete', id: 'x' },
+      { op: 'delete', id: 'y' },
+      { op: 'upsert', element: { id: 'y', type: 'shape', text: 'Replaced Y' } },
+      { op: 'upsert', element: { id: 'x', type: 'connector', fromId: 'y', toId: 'z' } },
+    ]).board;
+    const swapUndone = applyOperations(
+      swapAfter,
+      BoardOperationSchema.array().parse(restore(swapAfter, swapBefore, swapAfter)),
+    ).board;
+    expect(normalizeElementsForComparison(swapUndone.elements)).toEqual(
+      normalizeElementsForComparison(swapBefore.elements),
+    );
+  });
+
+  it('undoes multi-step text resize, label order, and -0 coordinate chains completely back to empty', () => {
+    const b0 = createBoardDocument({ title: 'MultiStep' });
+    // Step 1: create sticky at x = -0
+    const b1 = applyOperations(b0, [
+      { op: 'defineLabel', label: { id: 'l1', name: 'L1', color: 'red' } },
+      { op: 'defineLabel', label: { id: 'l2', name: 'L2', color: 'blue' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 's1',
+          type: 'sticky',
+          text: 'Init',
+          x: Math.round(-0.3),
+          y: 10,
+          labelIds: ['l1', 'l2'],
+        },
+      },
+    ]).board;
+    // Step 2: long text enlarges height
+    const b2 = applyOperations(b1, [
+      {
+        op: 'update',
+        id: 's1',
+        patch: {
+          text: 'A very long sticky note paragraph that wraps across many lines and grows taller',
+        },
+      },
+    ]).board;
+    // Step 3: user drags width narrower while keeping current height, and removes first label
+    const s1At2 = b2.elements.s1!;
+    const b3 = applyOperations(b2, [
+      {
+        op: 'update',
+        id: 's1',
+        patch: {
+          width: 90,
+          height: 'height' in s1At2 ? s1At2.height : 120,
+          removeLabelIds: ['l1'],
+        },
+      },
+    ]).board;
+    // Step 4: user shortens text
+    const b4 = applyOperations(b3, [{ op: 'update', id: 's1', patch: { text: 'Short' } }]).board;
+
+    // Simulate JSON round-trip turning -0 into 0 on the live board
+    let current = JSON.parse(JSON.stringify(b4)) as BoardDocument;
+    for (const [after, before] of [
+      [b4, b3],
+      [b3, b2],
+      [b2, b1],
+      [b1, b0],
+    ] as const) {
+      const ops = BoardOperationSchema.array().parse(restore(after, before, current));
+      current = JSON.parse(JSON.stringify(applyOperations(current, ops).board)) as BoardDocument;
+    }
+    expect(current.elements).toEqual({});
+    expect(current.labels).toEqual([]);
+  });
+
+  it('preserves agent resize, agent section children, and outer-section redo during concurrent edits', () => {
+    // 1. Agent resize preserved when undoing text edit
+    const t0 = applyOperations(createBoardDocument({ title: 'Resize' }), [
+      {
+        op: 'upsert',
+        element: { id: 'sec', type: 'section', title: 'S', x: 0, y: 0, width: 300, height: 250 },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'card',
+          type: 'sticky',
+          text: 'A very long text that would normally estimate over 300px tall at narrow width',
+          sectionId: 'sec',
+          x: 20,
+          y: 50,
+          width: 100,
+          height: 320,
+        },
+      },
+    ]).board;
+    const t1 = applyOperations(t0, [{ op: 'update', id: 'card', patch: { text: 'Short' } }]).board;
+    const tLive = applyOperations(t1, [
+      { op: 'update', id: 'card', patch: { width: 100, height: 120 } },
+      { op: 'update', id: 'sec', patch: { width: 300, height: 250 } },
+    ]).board;
+    const tMerged = applyOperations(tLive, restore(t1, t0, tLive)).board;
+    expect(tMerged.elements.card).toMatchObject({ height: 120 });
+    expect(tMerged.elements.sec).toMatchObject({ height: 250 });
+
+    // 2. Agent card placed inside user-created section keeps section alive on undo
+    const s0 = createBoardDocument({ title: 'SecKeep' });
+    const s1 = applyOperations(s0, [
+      { op: 'upsert', element: { id: 'sec1', type: 'section', title: 'User Sec' } },
+    ]).board;
+    const sLive = applyOperations(s1, [
+      {
+        op: 'upsert',
+        element: { id: 'agentCard', type: 'sticky', text: 'Agent', sectionId: 'sec1' },
+      },
+    ]).board;
+    const sMerged = applyOperations(sLive, restore(s1, s0, sLive)).board;
+    expect(sMerged.elements.sec1).toBeDefined();
+    expect(sMerged.elements.agentCard?.sectionId).toBe('sec1');
+
+    // 3. Undo card deletion after agent removed inner section places card in outer section, and redo deletes it
+    const n0 = applyOperations(createBoardDocument({ title: 'NestedRedo' }), [
+      {
+        op: 'upsert',
+        element: {
+          id: 'outer',
+          type: 'section',
+          title: 'Outer',
+          x: 0,
+          y: 0,
+          width: 500,
+          height: 400,
+        },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'inner',
+          type: 'section',
+          title: 'Inner',
+          sectionId: 'outer',
+          x: 20,
+          y: 50,
+          width: 300,
+          height: 250,
+        },
+      },
+      {
+        op: 'upsert',
+        element: { id: 'c', type: 'sticky', text: 'Card', sectionId: 'inner', x: 40, y: 100 },
+      },
+    ]).board;
+    const n1 = applyOperations(n0, [{ op: 'delete', id: 'c' }]).board;
+    const nLive = applyOperations(n1, [{ op: 'delete', id: 'inner' }]).board;
+    const nUndone = applyOperations(nLive, restore(n1, n0, nLive)).board;
+    expect(nUndone.elements.c?.sectionId).toBe('outer');
+    const nRedone = applyOperations(nUndone, restore(n0, n1, nUndone)).board;
+    expect(nRedone.elements.c).toBeUndefined();
+  });
+
+  it('round-trips uncontested random batches (including seed -1181431865 and multi-step chains) and preserves concurrent edits under fast-check', () => {
+    const property = fc.property(
+      fc.array(stepSeedArb, { minLength: 1, maxLength: 12 }),
+      fc.array(stepSeedArb, { minLength: 1, maxLength: 8 }),
+      fc.array(stepSeedArb, { minLength: 1, maxLength: 8 }),
+      (baseSeeds, userSeeds, agentSeeds) => {
+        const initial = createBoardDocument(
+          { title: 'PropUndo' },
+          '2026-01-01T00:00:00.000Z',
+          'board_undo_prop',
+        );
+        const before = runSeededSteps(initial, baseSeeds).board;
+        const after = runSeededSteps(before, userSeeds).board;
+
+        // 1. Uncontested Undo -> Redo
+        const undoOps = BoardOperationSchema.array().parse(restore(after, before, after));
+        const undone = applyOperations(after, undoOps).board;
+        expect(BoardDocumentSchema.parse(undone)).toEqual(undone);
+        expect(normalizeElementsForComparison(undone.elements)).toEqual(
+          normalizeElementsForComparison(before.elements),
+        );
+
+        const redoOps = BoardOperationSchema.array().parse(restore(before, after, undone));
+        const redone = applyOperations(undone, redoOps).board;
+        expect(BoardDocumentSchema.parse(redone)).toEqual(redone);
+        expect(normalizeElementsForComparison(redone.elements)).toEqual(
+          normalizeElementsForComparison(after.elements),
+        );
+
+        // 2. Concurrent 3-way merge: before -> after (user), after -> current (agent)
+        const current = runSeededSteps(after, agentSeeds).board;
+        const concurrentUndoOps = BoardOperationSchema.array().parse(
+          restore(after, before, current),
+        );
+        const merged = applyOperations(current, concurrentUndoOps).board;
+        expect(BoardDocumentSchema.parse(merged)).toEqual(merged);
+
+        const violations: string[] = [];
+        for (const [id, currentEl] of Object.entries(current.elements)) {
+          if (!Object.hasOwn(after.elements, id) && merged.elements[id]?.type !== currentEl.type) {
+            violations.push(`new element ${id} lost or changed type`);
+          }
+        }
+
+        for (const [id, currentEl] of Object.entries(current.elements)) {
+          const afterEl = after.elements[id];
+          const mergedEl = merged.elements[id];
+          if (
+            !afterEl ||
+            !mergedEl ||
+            afterEl.type !== currentEl.type ||
+            mergedEl.type !== currentEl.type
+          ) {
+            continue;
+          }
+          if (
+            'text' in currentEl &&
+            'text' in afterEl &&
+            'text' in mergedEl &&
+            currentEl.text !== afterEl.text &&
+            mergedEl.text !== currentEl.text
+          ) {
+            violations.push(`text overwritten on ${id}`);
+          }
+          if (
+            currentEl.type === 'section' &&
+            afterEl.type === 'section' &&
+            mergedEl.type === 'section' &&
+            currentEl.title !== afterEl.title &&
+            mergedEl.title !== currentEl.title
+          ) {
+            violations.push(`title overwritten on ${id}`);
+          }
+          if (isCard(currentEl) && isCard(afterEl) && isCard(mergedEl)) {
+            for (const prop of merged.properties ?? []) {
+              const curVal = propertyValue(currentEl, prop.id);
+              const aftVal = propertyValue(afterEl, prop.id);
+              if (
+                curVal !== undefined &&
+                curVal !== aftVal &&
+                propertyValue(mergedEl, prop.id) !== curVal
+              ) {
+                violations.push(`property ${prop.id} overwritten on ${id}`);
+              }
+            }
+          }
+        }
+        expect(violations).toEqual([]);
+      },
+    );
+
+    fc.assert(property, { seed: -1181431865, numRuns: 25 });
+    fc.assert(property, { numRuns: 400 });
+
+    // 3. Multi-step single-user undo stack unwinding back to empty board
+    fc.assert(
+      fc.property(fc.array(stepSeedArb, { minLength: 1, maxLength: 20 }), (seeds) => {
+        const b0 = createBoardDocument(
+          { title: 'StackUnwind' },
+          '2026-01-01T00:00:00.000Z',
+          'board_stack',
+        );
+        const history: Array<{ before: BoardDocument; after: BoardDocument }> = [];
+        let live = b0;
+        for (const seed of seeds) {
+          const step = runSeededSteps(live, [seed]);
+          if (step.appliedOps.length === 0) continue;
+          history.push({ before: live, after: step.board });
+          live = JSON.parse(JSON.stringify(step.board)) as BoardDocument;
+        }
+        for (let i = history.length - 1; i >= 0; i--) {
+          const entry = history[i]!;
+          const ops = BoardOperationSchema.array().parse(restore(entry.after, entry.before, live));
+          live = JSON.parse(JSON.stringify(applyOperations(live, ops).board)) as BoardDocument;
+        }
+        expect(live.elements).toEqual({});
+        expect(live.properties ?? []).toEqual([]);
+        expect(live.labels ?? []).toEqual([]);
+      }),
+      { numRuns: 300 },
+    );
+  });
+});
+
 describe('createSession and editKey Solid 2.0 runtime behavior', () => {
-  it('flushes selection and optimistic commits synchronously without shadowing drainPending or duplicating requests', async () => {
-    let serverBoard: BoardDocument = createBoardDocument({ title: 'Live Session' });
-    let postCount = 0;
+  function installBrowserEnv(handler: (input: string, init?: RequestInit) => Promise<Response>) {
     const origFetch = globalThis.fetch;
     const origWebSocket = globalThis.WebSocket;
+    const sockets: StubSocket[] = [];
 
     class StubSocket {
+      static readonly OPEN = 1;
       readyState = 1;
       onopen: (() => void) | null = null;
       onmessage: ((event: { data: string }) => void) | null = null;
       onclose: (() => void) | null = null;
+      constructor() {
+        sockets.push(this);
+      }
       send() {}
       close() {}
     }
@@ -162,24 +619,37 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
         clearTimeout: globalThis.clearTimeout.bind(globalThis),
       }),
       WebSocket: StubSocket,
-      fetch: async (_input: string | URL | Request, init?: RequestInit) => {
-        if (init?.method === 'POST') {
-          postCount++;
-          const rawBody = typeof init.body === 'string' ? init.body : '{}';
-          const body = JSON.parse(rawBody) as { operations: BoardOperation[] };
-          serverBoard = applyOperations(serverBoard, body.operations).board;
-          return new Response(JSON.stringify({ board: serverBoard }), { status: 200 });
-        }
-        return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), {
-          status: 200,
-        });
-      },
+      fetch: async (input: string | URL | Request, init?: RequestInit) =>
+        handler(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+          init,
+        ),
     });
     onTestFinished(() => {
       globalThis.fetch = origFetch;
       globalThis.WebSocket = origWebSocket;
       Reflect.deleteProperty(globalThis, 'location');
       Reflect.deleteProperty(globalThis, 'window');
+    });
+    return { sockets };
+  }
+
+  it('flushes selection and optimistic commits synchronously without shadowing drainPending or duplicating requests', async () => {
+    let serverBoard: BoardDocument = createBoardDocument({ title: 'Live Session' });
+    let postCount = 0;
+
+    installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'POST') {
+        postCount++;
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as { operations: BoardOperation[] };
+        const applied = applyOperations(serverBoard, body.operations);
+        serverBoard = applied.board;
+        return new Response(JSON.stringify(applied), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), {
+        status: 200,
+      });
     });
 
     let dispose!: () => void;
@@ -197,7 +667,6 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       { op: 'upsert', element: { id: 's1', type: 'sticky', text: 'First' } },
     ]);
     expect(ok).toBe(true);
-    // Must be synchronously visible in the same frame for Canvas insert/drag/layout handlers.
     expect(session.board()?.elements.s1).toMatchObject({ id: 's1', text: 'First' });
 
     session.select(['s1']);
@@ -211,6 +680,98 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(session.board()?.elements.s1).toBeUndefined();
     for (let i = 0; i < 50 && postCount < 2; i++) await sleep(10);
     expect(postCount).toBe(2);
+  });
+
+  it('handles future clock skew AND external cloud-sync replacements that lower or omit revision without losing subsequent user edits', async () => {
+    let serverBoard: BoardDocument = {
+      ...createBoardDocument({ title: 'Clock Skewed' }),
+      updatedAt: '2099-01-01T00:00:00.000Z',
+      revision: 6,
+    };
+
+    const { sockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        serverBoard = applyBoardMetaPatch(serverBoard, patch, '2026-12-17T00:00:00.000Z');
+        return new Response(JSON.stringify({ board: serverBoard }), { status: 200 });
+      }
+      if (init?.method === 'POST') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as { operations: BoardOperation[] };
+        const applied = applyOperations(serverBoard, body.operations, '2026-12-17T00:00:00.000Z');
+        serverBoard = applied.board;
+        return new Response(JSON.stringify(applied), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
+    });
+
+    let dispose!: () => void;
+    const session = createRoot((d) => {
+      dispose = d;
+      return createSession(serverBoard.id);
+    });
+    onTestFinished(() => dispose());
+    flush();
+
+    for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+    expect(getBoardRevision(session.board()!)).toBe(6);
+
+    // 1. Normal 2026 edit succeeds even though previous updatedAt was 2099 (revision 6 -> 7)
+    session.rename('Fixed Despite 2099 Clock', '');
+    for (let i = 0; i < 50 && getBoardRevision(serverBoard) < 7; i++) await sleep(10);
+    await sleep(20);
+    expect(session.board()?.title).toBe('Fixed Despite 2099 Clock');
+    expect(getBoardRevision(session.board()!)).toBe(7);
+
+    // 2. External iCloud Drive sync arrives at revision 3 (lower revision!) -> must display immediately
+    const syncedLowerRev: BoardDocument = {
+      ...serverBoard,
+      title: 'Synced From Another Device',
+      updatedAt: '2026-12-17T00:05:00.000Z',
+      revision: 3,
+    };
+    serverBoard = syncedLowerRev;
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: syncedLowerRev }),
+    });
+    flush();
+    expect(session.board()?.title).toBe('Synced From Another Device');
+    expect(getBoardRevision(session.board()!)).toBe(3);
+
+    // 3. Next 3 user edits (revisions 4, 5, 6, all < old revision 7) must all appear and stay visible
+    for (const step of ['Edit 1', 'Edit 2', 'Edit 3']) {
+      session.commit([{ op: 'upsert', element: { id: 's1', type: 'sticky', text: step } }]);
+      await sleep(20);
+      expect(session.board()?.elements.s1).toMatchObject({ text: step });
+    }
+    expect(getBoardRevision(session.board()!)).toBe(6);
+
+    // 4. Legacy tool strips `revision` entirely while offline, then socket reconnects
+    const { revision: _stripped, ...legacyBoard } = serverBoard;
+    serverBoard = { ...legacyBoard, title: 'Legacy Tool Sync' };
+    sockets[0]?.onopen?.();
+    await sleep(25);
+    expect(session.board()?.title).toBe('Legacy Tool Sync');
+    expect(session.board()?.revision).toBeUndefined();
+  });
+
+  it('rejects malformed HTTP API responses via Zod schema validation instead of trusting raw JSON', async () => {
+    installBrowserEnv(
+      async () => new Response(JSON.stringify({ board: { invalid: true } }), { status: 200 }),
+    );
+
+    let dispose!: () => void;
+    const session = createRoot((d) => {
+      dispose = d;
+      return createSession('board_bad');
+    });
+    onTestFinished(() => dispose());
+    flush();
+
+    for (let i = 0; i < 50 && !session.error(); i++) await sleep(10);
+    expect(session.board()).toBeUndefined();
+    expect(session.error()).not.toBe('');
   });
 
   it('flushes cancellation before blur on Escape in editKey so blur handlers do not save cancelled drafts', () => {
@@ -245,7 +806,7 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
         preventDefault() {
           prevented = true;
         },
-      } as unknown as KeyboardEvent,
+      },
       () => writeDraft(undefined),
     );
     expect(prevented).toBe(true);

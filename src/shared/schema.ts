@@ -151,6 +151,7 @@ export type ShapeKind = z.infer<typeof ShapeKindSchema>;
 export type FontSize = z.infer<typeof FontSizeSchema>;
 export type PropertyType = z.infer<typeof PropertyTypeSchema>;
 export type PropertyDefinition = z.infer<typeof PropertyDefinitionSchema>;
+export type PropertyValue = z.infer<typeof PropertyValueSchema>;
 export type PropertyPatchValue = z.infer<typeof PropertyPatchValueSchema>;
 export type CardProperties = z.infer<typeof CardPropertiesSchema>;
 export type CardPropertiesPatch = z.infer<typeof CardPropertiesPatchSchema>;
@@ -254,6 +255,8 @@ export const BoardDocumentSchema = z
     project: z.string().optional(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
+    /** Monotonically increasing write counter. Absent on legacy v1 files (treated as 1 via `getBoardRevision`). */
+    revision: z.number().int().positive().optional(),
     /** Absent on boards that never defined a property. Read it with `getBoardProperties`. */
     properties: z.array(PropertyDefinitionSchema).optional(),
     /** Absent on boards that never defined a label. Read it with `getBoardLabels`. */
@@ -323,9 +326,55 @@ export const BoardStateResponseSchema = z.object({
   selectedIds: z.array(ElementIdSchema),
 });
 
+export const HealthResponseSchema = z.object({
+  ok: z.literal(true),
+  version: z.string(),
+  focusedBoardId: BoardIdSchema.nullable(),
+});
+
+export const ListBoardsResponseSchema = z.object({
+  boards: z.array(BoardSummarySchema),
+  focusedBoardId: BoardIdSchema.nullable(),
+});
+
+export const CreateBoardResponseSchema = z.object({
+  board: BoardDocumentSchema,
+  url: z.string(),
+});
+
+export const UpdateBoardResponseSchema = z.object({
+  board: BoardDocumentSchema,
+});
+
+export const ApplyOperationsResponseSchema = z.object({
+  board: BoardDocumentSchema,
+  createdIds: z.array(ElementIdSchema),
+  deletedIds: z.array(ElementIdSchema),
+});
+
+export const DeleteBoardResponseSchema = z.object({
+  deleted: z.literal(true),
+  id: BoardIdSchema,
+});
+
+export const ApiErrorResponseSchema = z.looseObject({
+  error: z.string().optional(),
+});
+
 export type BoardDocument = z.infer<typeof BoardDocumentSchema>;
 export type BoardSummary = z.infer<typeof BoardSummarySchema>;
 export type BoardStateResponse = z.infer<typeof BoardStateResponseSchema>;
+export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+export type ListBoardsResponse = z.infer<typeof ListBoardsResponseSchema>;
+export type CreateBoardResponse = z.infer<typeof CreateBoardResponseSchema>;
+export type UpdateBoardResponse = z.infer<typeof UpdateBoardResponseSchema>;
+export type ApplyOperationsResponse = z.infer<typeof ApplyOperationsResponseSchema>;
+export type DeleteBoardResponse = z.infer<typeof DeleteBoardResponseSchema>;
+export type ApiErrorResponse = z.infer<typeof ApiErrorResponseSchema>;
+
+export function getBoardRevision(board: Pick<BoardDocument, 'revision'>): number {
+  return board.revision ?? 1;
+}
 
 export function getBoardProperties(board: Pick<BoardDocument, 'properties'>): PropertyDefinition[] {
   return board.properties ?? [];
@@ -333,6 +382,18 @@ export function getBoardProperties(board: Pick<BoardDocument, 'properties'>): Pr
 
 export function getBoardLabels(board: Pick<BoardDocument, 'labels'>): LabelDefinition[] {
   return board.labels ?? [];
+}
+
+export function propertyValue(card: CardElement, id: string): PropertyValue | undefined {
+  return card.properties && Object.hasOwn(card.properties, id) ? card.properties[id] : undefined;
+}
+
+export function getSectionTitle(
+  element: Pick<BoardElement, 'sectionId'>,
+  elements: BoardElements,
+): string | undefined {
+  const section = element.sectionId ? getElement(elements, element.sectionId) : undefined;
+  return section?.type === 'section' ? section.title : undefined;
 }
 
 export const CreateBoardInputSchema = z.strictObject({

@@ -78,7 +78,7 @@ Use properties to attach typed columns (estimates, scores, rationale) to `sticky
       "properties": { "effort": 0.5, "reason": "Small change" }
     }
   },
-  { "op": "update", "id": "n1", "patch": { "properties": { "effort": 0, "reason": null } } }
+  { "op": "update", "id": "s1", "patch": { "properties": { "effort": 0, "reason": null } } }
 ]
 ```
 
@@ -104,7 +104,7 @@ Use labels to categorize `sticky` and `shape` elements. A card can have any numb
       "labelIds": ["bug", "urgent"]
     }
   },
-  { "op": "update", "id": "n1", "patch": { "addLabelIds": ["urgent"], "removeLabelIds": ["bug"] } }
+  { "op": "update", "id": "s1", "patch": { "addLabelIds": ["urgent"], "removeLabelIds": ["bug"] } }
 ]
 ```
 

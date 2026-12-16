@@ -3,6 +3,8 @@ import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import type { z } from 'zod';
+import { ApiErrorResponseSchema, HealthResponseSchema } from '../shared/index';
 import { resolvePortConfig } from '../server/run';
 import { isProcessAlive, readServerInfo, withStartLock } from '../server/runtime';
 import { resolveDataDir } from '../server/store';
@@ -35,8 +37,15 @@ export class ApiClient {
         if (serverUrl || !autostart) {
           throw new CliError(`no whiteboard server at ${fixedUrl}; start one with "wb serve"`);
         }
+        const dataDir = resolveDataDir();
+        const existing = await discoverRunningServer(dataDir);
+        if (existing && existing !== fixedUrl) {
+          throw new CliError(
+            `data directory "${dataDir}" is already served at ${existing} (requested ${fixedUrl})`,
+          );
+        }
         await startServer(
-          resolveDataDir(),
+          dataDir,
           async () => ((await isFixedServerUp(fixedUrl)) ? fixedUrl : null),
           ` at ${fixedUrl}`,
         );
@@ -64,7 +73,12 @@ export class ApiClient {
     return `${this.baseUrl}/b/${encodeURIComponent(boardId)}`;
   }
 
-  async request(method: string, pathname: string, body?: unknown): Promise<unknown> {
+  async request<S extends z.ZodType>(
+    method: string,
+    pathname: string,
+    schema: S,
+    body?: unknown,
+  ): Promise<z.output<S>> {
     const response = await fetch(`${this.baseUrl}${pathname}`, {
       method,
       headers: body === undefined ? undefined : { 'content-type': 'application/json' },
@@ -80,13 +94,25 @@ export class ApiClient {
       });
     }
     if (!response.ok) {
-      const { error, ...details } = payload as { error?: string };
-      throw new CliError(error ?? `${describeRequest(method, pathname)} failed`, {
+      const parsedError = ApiErrorResponseSchema.safeParse(payload);
+      if (parsedError.success) {
+        const { error, ...details } = parsedError.data;
+        throw new CliError(error ?? `${describeRequest(method, pathname)} failed`, {
+          status: response.status,
+          ...details,
+        });
+      }
+      throw new CliError(`${describeRequest(method, pathname)} failed`, {
         status: response.status,
-        ...details,
       });
     }
-    return payload;
+    const parsed = schema.safeParse(payload);
+    if (!parsed.success) {
+      throw new CliError(`malformed response from ${describeRequest(method, pathname)}`, {
+        status: response.status,
+      });
+    }
+    return parsed.data;
   }
 }
 
@@ -103,12 +129,8 @@ async function probeServer(baseUrl: string): Promise<ProbeStatus> {
   } catch {
     return 'down';
   }
-  const health = (await response.json().catch(() => null)) as {
-    ok?: unknown;
-    version?: unknown;
-  } | null;
-  if (health?.ok === true && typeof health.version === 'string') return 'whiteboard';
-  return 'other';
+  const health: unknown = await response.json().catch(() => null);
+  return HealthResponseSchema.safeParse(health).success ? 'whiteboard' : 'other';
 }
 
 /** Throws if something other than a whiteboard server answers, because starting one there cannot work. */
@@ -150,19 +172,26 @@ async function startServer(
     env: { ...process.env, WB_DATA_DIR: dataDir },
   });
   let spawnError: Error | undefined;
+  let childExited = false;
   child.once('error', (error) => {
     spawnError = error;
+  });
+  child.once('exit', (code) => {
+    if (code !== null && code !== 0) childExited = true;
   });
   child.unref();
   closeSync(log);
 
-  // Keeps polling even if the child exits: a server started by another `wb` at the same moment may own the port.
+  // If another `wb` started the server at the same moment, one final `checkReady()` after exit finds it.
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline && !spawnError) {
     const url = await checkReady();
     if (url) return url;
+    if (childExited) break;
     await sleep(POLL_INTERVAL_MS);
   }
+  const lateUrl = !spawnError ? await checkReady() : null;
+  if (lateUrl) return lateUrl;
   throw new CliError(
     `the server did not start${location}: ${spawnError?.message ?? `see ${logFile}`}`,
   );

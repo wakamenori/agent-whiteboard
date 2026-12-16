@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import {
+  applyBoardMetaPatch,
   applyOperations,
   BoardDocumentSchema,
   BoardIdSchema,
@@ -87,16 +88,7 @@ export class BoardStore {
     return this.enqueue(id, async () => {
       const current = await this.get(id);
       if (!current) return null;
-      const board: BoardDocument = {
-        ...current,
-        ...(patch.title !== undefined ? { title: patch.title } : {}),
-        updatedAt: new Date().toISOString(),
-      };
-      if (patch.project === null) {
-        delete board.project;
-      } else if (patch.project !== undefined) {
-        board.project = patch.project;
-      }
+      const board = applyBoardMetaPatch(current, patch);
       await this.write(board);
       return board;
     });

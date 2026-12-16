@@ -1,13 +1,17 @@
 import { watch, type FSWatcher } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { BoardIdSchema } from '../shared/index';
+import { BoardDocumentSchema, BoardIdSchema, type BoardDocument } from '../shared/index';
 import type { SessionHub } from './hub';
 import type { BoardStore } from './store';
 
 const BOARD_FILE_SUFFIX = '.json';
 
+function boardSnapshot(board: BoardDocument): string {
+  return JSON.stringify(BoardDocumentSchema.parse(board));
+}
+
 export interface BoardWatcher {
-  noteLocalChange(boardId: string, updatedAt: string | null): void;
+  noteLocalChange(boardId: string, board: BoardDocument | null): void;
   close(): void;
 }
 
@@ -57,8 +61,9 @@ export async function startBoardWatcher(
       const board = await store.get(id);
       if (closed) return;
       if (board) {
-        if (lastBroadcast.get(id) === board.updatedAt) return;
-        lastBroadcast.set(id, board.updatedAt);
+        const snapshot = boardSnapshot(board);
+        if (lastBroadcast.get(id) === snapshot) return;
+        lastBroadcast.set(id, snapshot);
         hub.broadcastBoardUpdated(board);
       } else {
         if (lastBroadcast.get(id) === null) return;
@@ -71,8 +76,8 @@ export async function startBoardWatcher(
   }
 
   return {
-    noteLocalChange(boardId: string, updatedAt: string | null) {
-      lastBroadcast.set(boardId, updatedAt);
+    noteLocalChange(boardId: string, board: BoardDocument | null) {
+      lastBroadcast.set(boardId, board ? boardSnapshot(board) : null);
     },
     close() {
       closed = true;

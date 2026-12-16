@@ -1,15 +1,20 @@
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createConnection, type AddressInfo } from 'node:net';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { ZodError } from 'zod';
 import { createWhiteboardServer } from '../../src/server/app';
+import { acquireDataDirLock } from '../../src/server/runtime';
 import { BoardStore } from '../../src/server/store';
 import {
   BoardDocumentSchema,
   BoardStateResponseSchema,
+  getBoardRevision,
   WsServerMessageSchema,
   type BoardDocument,
   type BoardSummary,
@@ -514,4 +519,226 @@ describe('port fallback', () => {
     expect(server.port).not.toBe(busyPort);
     expect((await call(server.url, 'GET', '/api/health')).status).toBe(200);
   });
+});
+
+describe('dataDir lifetime lock and revision compatibility', () => {
+  it('prevents two servers from opening the same dataDir concurrently and releases on close', async () => {
+    const dataDir = await makeTempDir();
+    const first = await createWhiteboardServer({ port: 0, dataDir });
+    let firstOpen = true;
+    onTestFinished(async () => {
+      if (firstOpen) await first.close();
+    });
+
+    await expect(createWhiteboardServer({ port: 0, dataDir })).rejects.toThrow(
+      /already locked by running server/,
+    );
+
+    await first.close();
+    firstOpen = false;
+
+    const second = await createWhiteboardServer({ port: 0, dataDir });
+    onTestFinished(() => second.close());
+    expect((await call(second.url, 'GET', '/api/health')).status).toBe(200);
+  });
+
+  it('recovers from a stale boards.lock left by a dead process, even under PID reuse or 6 concurrent starters', async () => {
+    const dataDir = await makeTempDir();
+    // Simulate PID reuse: `process.pid` IS alive, while `lockPort: 1` has no active beacon for `token`.
+    await writeFile(
+      path.join(dataDir, 'boards.lock'),
+      JSON.stringify({ pid: process.pid, token: 'crashed_token', lockPort: 1, acquiredAt: 1 }),
+    );
+
+    const attempts = await Promise.allSettled(
+      Array.from({ length: 6 }, () => acquireDataDirLock(dataDir)),
+    );
+    const winners = attempts.filter(
+      (res): res is PromiseFulfilledResult<() => Promise<void>> => res.status === 'fulfilled',
+    );
+    const losers = attempts.filter(
+      (res): res is PromiseRejectedResult => res.status === 'rejected',
+    );
+    onTestFinished(async () => {
+      for (const winner of winners) await winner.value();
+    });
+
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(5);
+    for (const loser of losers) {
+      expect(String(loser.reason)).toMatch(/already locked by running server/);
+    }
+
+    await winners[0]!.value();
+    const server = await createWhiteboardServer({ port: 0, dataDir });
+    onTestFinished(() => server.close());
+    expect((await call(server.url, 'GET', '/api/health')).status).toBe(200);
+  });
+
+  it('reads legacy v1 board files without revision and increments revision monotonically on writes', async () => {
+    const dataDir = await makeTempDir();
+    await mkdir(path.join(dataDir, 'boards'), { recursive: true });
+    const legacyFile = path.join(dataDir, 'boards', 'board_legacy1.json');
+    const legacyJson = {
+      version: 1,
+      id: 'board_legacy1',
+      title: 'Legacy Board',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2099-01-01T00:00:00.000Z',
+      elements: {},
+    };
+    await writeFile(legacyFile, JSON.stringify(legacyJson, null, 2));
+
+    const server = await createWhiteboardServer({ port: 0, dataDir });
+    onTestFinished(() => server.close());
+
+    const loaded = (await call(server.url, 'GET', '/api/boards/board_legacy1')).body.board;
+    expect(loaded.revision).toBeUndefined();
+    expect(getBoardRevision(loaded)).toBe(1);
+
+    const afterOps = (
+      await call(server.url, 'POST', '/api/boards/board_legacy1/operations', {
+        operations: [sticky('s1')],
+      })
+    ).body.board;
+    expect(afterOps.revision).toBe(2);
+
+    const afterPatch = (
+      await call(server.url, 'PATCH', '/api/boards/board_legacy1', { title: 'Upgraded' })
+    ).body.board;
+    expect(afterPatch.revision).toBe(3);
+  });
+
+  it('broadcasts external board file edits even when updatedAt moves backward and revision is unchanged', async () => {
+    const { url, dataDir } = await startTestServer();
+    const board = await createBoard(url);
+    const subscriber = await connectClient(url);
+    subscriber.send({ type: 'subscribe', boardId: board.id });
+    await subscriber.sync();
+
+    const file = path.join(dataDir, 'boards', `${board.id}.json`);
+    const olderClockEdit = {
+      ...board,
+      title: 'Edited With Older Clock',
+      updatedAt: '2020-01-01T00:00:00.000Z',
+    };
+    await writeFile(file, JSON.stringify(olderClockEdit, null, 2));
+    await vi.waitFor(() => {
+      expect(subscriber.messages).toContainEqual({ type: 'board:updated', board: olderClockEdit });
+    }, 3000);
+  });
+
+  it('survives rapid beacon socket resets, half-open clients on close, and SIGSTOP/SIGCONT (Ctrl-Z / fg) without lock theft or crash', async () => {
+    const dataDir = await makeTempDir();
+    const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
+    const cliEntry = path.join(packageRoot, 'src/cli/index.ts');
+
+    const child = spawn(
+      process.execPath,
+      ['--import', 'tsx', cliEntry, 'serve', '--port', '0', '--data-dir', dataDir],
+      { cwd: packageRoot, stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    let childAlive = true;
+    onTestFinished(() => {
+      if (childAlive) {
+        try {
+          child.kill('SIGCONT');
+          child.kill('SIGKILL');
+        } catch {
+          // exited
+        }
+      }
+    });
+
+    const [line] = (await new Promise<Buffer>((resolve) => child.stdout.once('data', resolve)))
+      .toString()
+      .split('\n');
+    const started = JSON.parse(line ?? '') as { url: string; pid: number };
+    const lockInfo = JSON.parse(await readFile(path.join(dataDir, 'boards.lock'), 'utf8')) as {
+      lockPort: number;
+    };
+
+    // 1. Rapid abrupt connects/destroys (nc -z style) against beacon port must never crash the server
+    await Promise.all(
+      Array.from(
+        { length: 120 },
+        () =>
+          new Promise<void>((resolve) => {
+            const sock = createConnection({ host: '127.0.0.1', port: lockInfo.lockPort }, () => {
+              sock.resetAndDestroy();
+              resolve();
+            });
+            sock.on('error', () => resolve());
+          }),
+      ),
+    );
+    expect((await call(started.url, 'GET', '/api/health')).status).toBe(200);
+
+    // 2. SIGSTOP (Ctrl-Z) must NOT allow a second starter to steal the lock, and SIGCONT (fg) must not crash
+    process.kill(started.pid, 'SIGSTOP');
+    await sleep(50);
+    await expect(acquireDataDirLock(dataDir)).rejects.toThrow(/already locked by running server/);
+    process.kill(started.pid, 'SIGCONT');
+    await sleep(50);
+    expect((await call(started.url, 'GET', '/api/health')).status).toBe(200);
+
+    // 3. Clean shutdown while a half-open probe client connects
+    const halfOpen = createConnection({ host: '127.0.0.1', port: lockInfo.lockPort });
+    halfOpen.on('error', () => undefined);
+    onTestFinished(() => {
+      halfOpen.destroy();
+    });
+    child.kill('SIGTERM');
+    await new Promise((resolve) => child.once('exit', resolve));
+    childAlive = false;
+  });
+
+  it(
+    'guarantees single ownership across leftover evict directories and concurrent shutdown handoffs',
+    { timeout: 15_000 },
+    async () => {
+      const dataDir = await makeTempDir();
+      const evictDir = path.join(dataDir, 'boards.lock.evict');
+      const pastTime = new Date(Date.now() - 20_000);
+      for (let round = 0; round < 10; round++) {
+        await mkdir(evictDir, { recursive: true });
+        const oldMarker = path.join(evictDir, 'crashed.owner');
+        await writeFile(oldMarker, '1');
+        await utimes(oldMarker, pastTime, pastTime);
+        await utimes(evictDir, pastTime, pastTime);
+        await writeFile(
+          path.join(dataDir, 'boards.lock'),
+          JSON.stringify({ pid: 999_999_999, token: `dead_${round}`, lockPort: 1, acquiredAt: 1 }),
+        );
+
+        const results = await Promise.allSettled(
+          Array.from({ length: 12 }, () => acquireDataDirLock(dataDir)),
+        );
+        const winners = results.filter(
+          (r): r is PromiseFulfilledResult<() => Promise<void>> => r.status === 'fulfilled',
+        );
+        const losers = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+        expect(winners).toHaveLength(1);
+        expect(losers).toHaveLength(11);
+        for (const loser of losers) {
+          expect(String(loser.reason)).toMatch(/already locked by running server/);
+        }
+
+        const handoff = await Promise.allSettled([
+          winners[0]!.value(),
+          acquireDataDirLock(dataDir),
+          acquireDataDirLock(dataDir),
+          acquireDataDirLock(dataDir),
+          acquireDataDirLock(dataDir),
+        ]);
+        const nextWinners = handoff
+          .slice(1)
+          .filter(
+            (r): r is PromiseFulfilledResult<() => Promise<void>> => r.status === 'fulfilled',
+          );
+        expect(nextWinners.length).toBeLessThanOrEqual(1);
+        for (const w of nextWinners) await w.value();
+      }
+    },
+  );
 });

@@ -3,7 +3,14 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { text } from 'node:stream/consumers';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import type { BoardSummary } from '../shared/index';
+import {
+  ApplyOperationsResponseSchema,
+  BoardStateResponseSchema,
+  CreateBoardResponseSchema,
+  DeleteBoardResponseSchema,
+  ListBoardsResponseSchema,
+  type BoardSummary,
+} from '../shared/index';
 import { runServer, type RunServerFlags } from '../server/run';
 import { ApiClient } from './client';
 import { CliError, UsageError } from './errors';
@@ -39,13 +46,13 @@ const commands: Record<string, Command> = {
     async run({ client }, input) {
       const { project } = input as { project?: string };
       const query = project === undefined ? '' : `?${new URLSearchParams({ project })}`;
-      print(await client.request('GET', `/api/boards${query}`));
+      print(await client.request('GET', `/api/boards${query}`, ListBoardsResponseSchema));
     },
   },
   projects: {
     options: {},
     async run({ client }) {
-      const { boards } = (await client.request('GET', '/api/boards')) as { boards: BoardSummary[] };
+      const { boards } = await client.request('GET', '/api/boards', ListBoardsResponseSchema);
       print(summarizeProjects(boards));
     },
   },
@@ -66,9 +73,7 @@ const commands: Record<string, Command> = {
       return { title, project: resolvedProject };
     },
     async run({ client, values }, input) {
-      const created = (await client.request('POST', '/api/boards', input)) as {
-        board: { id: string };
-      };
+      const created = await client.request('POST', '/api/boards', CreateBoardResponseSchema, input);
       print(created);
       if (values.open) await openInBrowser(client.boardUrl(created.board.id));
     },
@@ -78,7 +83,11 @@ const commands: Record<string, Command> = {
     takesBoardId: ({ focused }) => !focused,
     async run({ client, values, boardId }) {
       print(
-        await client.request('GET', values.focused ? '/api/boards/focused' : boardPath(boardId)),
+        await client.request(
+          'GET',
+          values.focused ? '/api/boards/focused' : boardPath(boardId),
+          BoardStateResponseSchema,
+        ),
       );
     },
   },
@@ -92,7 +101,14 @@ const commands: Record<string, Command> = {
       return Array.isArray(input) ? { operations: input } : input;
     },
     async run({ client, boardId }, input) {
-      print(await client.request('POST', `${boardPath(boardId)}/operations`, input));
+      print(
+        await client.request(
+          'POST',
+          `${boardPath(boardId)}/operations`,
+          ApplyOperationsResponseSchema,
+          input,
+        ),
+      );
     },
   },
   layout: {
@@ -110,21 +126,28 @@ const commands: Record<string, Command> = {
       return { operations: [{ op: 'layout', mode, direction, sectionId: section, gap: gapPx }] };
     },
     async run({ client, boardId }, input) {
-      print(await client.request('POST', `${boardPath(boardId)}/operations`, input));
+      print(
+        await client.request(
+          'POST',
+          `${boardPath(boardId)}/operations`,
+          ApplyOperationsResponseSchema,
+          input,
+        ),
+      );
     },
   },
   delete: {
     options: {},
     takesBoardId: always,
     async run({ client, boardId }) {
-      print(await client.request('DELETE', boardPath(boardId)));
+      print(await client.request('DELETE', boardPath(boardId), DeleteBoardResponseSchema));
     },
   },
   open: {
     options: {},
     takesBoardId: always,
     async run({ client, boardId }) {
-      await client.request('GET', boardPath(boardId));
+      await client.request('GET', boardPath(boardId), BoardStateResponseSchema);
       const url = client.boardUrl(boardId);
       await openInBrowser(url);
       print({ url });

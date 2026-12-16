@@ -1,0 +1,96 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { mainHelp } from '../src/cli/help';
+import { SERVER_VERSION } from '../src/server/app';
+import {
+  applyOperations,
+  BoardDocumentSchema,
+  BoardOperationSchema,
+  COLOR_TOKENS,
+  ConnectorHeadSchema,
+  createBoardDocument,
+  FontSizeSchema,
+  PropertyTypeSchema,
+  ShapeKindSchema,
+} from '../src/shared';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SKILL_PATH = path.join(ROOT_DIR, 'skills', 'agent-whiteboard', 'SKILL.md');
+const PACKAGE_JSON_PATH = path.join(ROOT_DIR, 'package.json');
+
+function extractOperationPayloads(markdown: string): string[] {
+  const payloads: string[] = [];
+  for (const match of markdown.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)) {
+    if (match[1]) payloads.push(match[1]);
+  }
+  for (const match of markdown.matchAll(/wb apply [^\n]*<<\s*'EOF'\r?\n([\s\S]*?)\r?\nEOF/g)) {
+    if (match[1]) payloads.push(match[1]);
+  }
+  return payloads;
+}
+
+describe('SKILL.md and package version contract', () => {
+  it('keeps SERVER_VERSION synchronized with package.json version', async () => {
+    const raw = await readFile(PACKAGE_JSON_PATH, 'utf8');
+    const pkg = JSON.parse(raw) as { version: string };
+    expect(SERVER_VERSION).toBe(pkg.version);
+  });
+
+  it('parses and executes every JSON operation example in SKILL.md cleanly', async () => {
+    const markdown = await readFile(SKILL_PATH, 'utf8');
+    const payloads = extractOperationPayloads(markdown);
+    expect(payloads.length).toBeGreaterThanOrEqual(3);
+
+    for (const payload of payloads) {
+      const parsedJson: unknown = JSON.parse(payload);
+      const operations = BoardOperationSchema.array().min(1).parse(parsedJson);
+      const initial = createBoardDocument({ title: 'Skill Contract Verification' });
+      const result = applyOperations(initial, operations);
+      expect(BoardDocumentSchema.parse(result.board)).toEqual(result.board);
+    }
+  });
+
+  it('documents every CLI subcommand, operation kind, and schema enum token', async () => {
+    const markdown = await readFile(SKILL_PATH, 'utf8');
+    const help = mainHelp();
+
+    const expectedCommands = [
+      'list',
+      'projects',
+      'create',
+      'get',
+      'apply',
+      'layout',
+      'open',
+      'delete',
+      'serve',
+    ];
+    for (const command of expectedCommands) {
+      expect(help).toContain(`wb ${command}`);
+      expect(markdown).toMatch(new RegExp(`\\bwb ${command}\\b`));
+    }
+
+    const opLiterals = BoardOperationSchema.options.map((option) => option.shape.op.value);
+    for (const op of opLiterals) {
+      expect(markdown).toContain(`"op": "${op}"`);
+    }
+
+    for (const color of COLOR_TOKENS) {
+      expect(markdown).toContain(`\`${color}\``);
+    }
+    for (const shape of ShapeKindSchema.options) {
+      expect(markdown).toContain(`"${shape}"`);
+    }
+    for (const size of FontSizeSchema.options) {
+      expect(markdown).toContain(`"${size}"`);
+    }
+    for (const head of ConnectorHeadSchema.options) {
+      expect(markdown).toContain(`"${head}"`);
+    }
+    for (const propType of PropertyTypeSchema.options) {
+      expect(markdown).toContain(`"${propType}"`);
+    }
+  });
+});

@@ -452,4 +452,34 @@ describe('server start', () => {
     expect(cssRes.headers.get('content-type')).toContain('text/css');
     expect(created.url).toBe(`${info!.url}/b/${created.board.id}`);
   });
+
+  it('fails fast with a clear message when WB_PORT targets a different port than the running dataDir server or when an error payload is null', async () => {
+    const dataDir = await makeTempDir();
+    const port1 = await getFreePort();
+    const port2 = await getFreePort();
+    stopSpawnedServers(dataDir);
+
+    await wb(['list'], { env: { WB_PORT: String(port1), WB_DATA_DIR: dataDir } });
+    const startedAt = Date.now();
+    const conflict = await wbError(['list'], {
+      env: { WB_PORT: String(port2), WB_DATA_DIR: dataDir },
+    });
+    expect(conflict.error).toContain('already served at');
+    expect(Date.now() - startedAt).toBeLessThan(3000);
+
+    const stub = createServer((req, res) => {
+      if (req.url === '/api/health') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, version: '0.1.0', focusedBoardId: null }));
+        return;
+      }
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end('null');
+    });
+    await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void stub.close());
+    const stubUrl = `http://127.0.0.1:${(stub.address() as AddressInfo).port}`;
+    const nullBodyErr = await wbError(['list'], { env: { WB_SERVER_URL: stubUrl } });
+    expect(nullBodyErr.error).toContain('GET /api/boards failed');
+  });
 });

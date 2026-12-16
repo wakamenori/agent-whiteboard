@@ -1,3 +1,5 @@
+import type { z } from 'zod';
+
 function extractErrorMessage(payload: unknown): string | undefined {
   if (!payload || typeof payload !== 'object') return undefined;
   const record = payload as Record<string, unknown>;
@@ -10,7 +12,12 @@ function extractErrorMessage(payload: unknown): string | undefined {
   return undefined;
 }
 
-export async function api<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
+export async function api<S extends z.ZodType>(
+  url: string,
+  schema: S,
+  method = 'GET',
+  body?: unknown,
+): Promise<z.output<S>> {
   const response = await fetch(url, {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : {},
@@ -20,7 +27,7 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
   if (!response.ok) {
     throw new Error(extractErrorMessage(result) ?? response.statusText);
   }
-  return result as T;
+  return schema.parse(result);
 }
 
 export function errorMessage(error: unknown) {

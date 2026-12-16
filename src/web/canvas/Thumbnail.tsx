@@ -1,5 +1,10 @@
 import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
-import { isBox, type BoardDocument, type BoardSummary } from '../../shared';
+import {
+  BoardStateResponseSchema,
+  isBox,
+  type BoardDocument,
+  type BoardSummary,
+} from '../../shared';
 import { api } from '../api';
 import { bounds, connection, palette } from './geometry';
 
@@ -11,7 +16,7 @@ export function Thumbnail(props: { board: BoardSummary }) {
     const observer = new IntersectionObserver(([entry]) => {
       if (!entry?.isIntersecting) return;
       observer.disconnect();
-      api<{ board: BoardDocument }>('/api/boards/' + props.board.id)
+      api('/api/boards/' + props.board.id, BoardStateResponseSchema)
         .then((result) => setBoard(result.board))
         .catch(() => {});
     });

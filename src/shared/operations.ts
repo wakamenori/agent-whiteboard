@@ -15,6 +15,7 @@ import {
   findReferenceProblem,
   getBoardLabels,
   getBoardProperties,
+  getBoardRevision,
   getElement,
   isCard,
   SectionElementSchema,
@@ -35,6 +36,7 @@ import {
   type ElementType,
   type LabelDefinition,
   type PropertyDefinition,
+  type UpdateBoardMetaInput,
   type UpsertElementInput,
 } from './schema';
 import { estimateElementSize, type Size } from './sizing';
@@ -91,8 +93,28 @@ export function createBoardDocument(
     project: input.project,
     createdAt: now,
     updatedAt: now,
+    revision: 1,
     elements: {},
   };
+}
+
+export function applyBoardMetaPatch(
+  doc: BoardDocument,
+  patch: UpdateBoardMetaInput,
+  now: string = new Date().toISOString(),
+): BoardDocument {
+  const board: BoardDocument = {
+    ...doc,
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    updatedAt: now,
+    revision: getBoardRevision(doc) + 1,
+  };
+  if (patch.project === null) {
+    delete board.project;
+  } else if (patch.project !== undefined) {
+    board.project = patch.project;
+  }
+  return board;
 }
 
 export function toBoardSummary(board: BoardDocument): BoardSummary {
@@ -183,6 +205,7 @@ export function applyOperations(
       ...(labels && { labels }),
       elements,
       updatedAt: now,
+      revision: getBoardRevision(doc) + 1,
     },
     createdIds: Object.keys(elements).filter((id) => !getElement(doc.elements, id)),
     deletedIds: Object.keys(doc.elements).filter((id) => !getElement(elements, id)),

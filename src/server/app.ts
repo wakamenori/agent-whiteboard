@@ -8,18 +8,25 @@ import {
   BoardOperationError,
   CreateBoardInputSchema,
   UpdateBoardMetaInputSchema,
+  type ApplyOperationsResponse,
   type BoardDocument,
   type BoardStateResponse,
+  type CreateBoardResponse,
+  type DeleteBoardResponse,
+  type HealthResponse,
+  type ListBoardsResponse,
+  type UpdateBoardResponse,
 } from '../shared/index';
 import { SessionHub } from './hub';
+import { acquireDataDirLock } from './runtime';
 import { serveStatic } from './static';
-import { BoardStore } from './store';
+import { BoardStore, resolveDataDir } from './store';
 import { startBoardWatcher, type BoardWatcher } from './watcher';
 
 export const DEFAULT_PORT = 43817;
 const MAX_PORT_FALLBACK_ATTEMPTS = 20;
 const MAX_REGISTERED_PORT = 49151;
-const VERSION = '0.1.0';
+export const SERVER_VERSION = '0.1.0';
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]'];
 const IS_BUILT_MODULE = fileURLToPath(import.meta.url).endsWith('.js');
@@ -43,9 +50,30 @@ export interface WhiteboardServer {
   close(): Promise<void>;
 }
 
+type ApiSuccessBody =
+  | HealthResponse
+  | ListBoardsResponse
+  | CreateBoardResponse
+  | BoardStateResponse
+  | UpdateBoardResponse
+  | ApplyOperationsResponse
+  | DeleteBoardResponse;
+
+interface ErrorBody {
+  error: string;
+  code?: string;
+  operationIndex?: number;
+  issues?: z.core.$ZodIssue[];
+}
+
 interface ApiResponse {
   status: number;
-  body: object;
+  body: ApiSuccessBody;
+}
+
+interface ApiErrorResponse {
+  status: number;
+  body: ErrorBody;
 }
 
 class HttpError extends Error {
@@ -68,7 +96,9 @@ export async function createWhiteboardServer(
     dataDir,
     webDistDir = DEFAULT_WEB_DIST_DIR,
   } = options;
-  const store = new BoardStore(dataDir);
+  const resolvedDataDir = resolveDataDir(dataDir);
+  const releaseDataDirLock = await acquireDataDirLock(resolvedDataDir);
+  const store = new BoardStore(resolvedDataDir);
   const hub = new SessionHub();
   let watcher: BoardWatcher | undefined;
   const webSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
@@ -94,7 +124,7 @@ export async function createWhiteboardServer(
       }
     })();
 
-    function sendJson(status: number, body: object): void {
+    function sendJson(status: number, body: ApiSuccessBody | ErrorBody): void {
       res
         .writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
         .end(JSON.stringify(body));
@@ -120,7 +150,7 @@ export async function createWhiteboardServer(
     const route = `${req.method} ${pathname}`;
     switch (route) {
       case 'GET /api/health':
-        return ok({ ok: true, version: VERSION, focusedBoardId: hub.getFocusedBoardId() });
+        return ok({ ok: true, version: SERVER_VERSION, focusedBoardId: hub.getFocusedBoardId() });
       case 'GET /api/boards': {
         const project = CreateBoardInputSchema.shape.project.parse(
           query.get('project') ?? undefined,
@@ -129,6 +159,7 @@ export async function createWhiteboardServer(
       }
       case 'POST /api/boards': {
         const board = await store.create(CreateBoardInputSchema.parse(await readJson(req)));
+        watcher?.noteLocalChange(board.id, board);
         return { status: 201, body: { board, url: `${url}/b/${board.id}` } };
       }
       case 'GET /api/boards/focused': {
@@ -148,14 +179,14 @@ export async function createWhiteboardServer(
         case 'PATCH ': {
           const patch = UpdateBoardMetaInputSchema.parse(await readJson(req));
           const board = requireBoard(await store.updateMeta(id, patch), id);
-          watcher?.noteLocalChange(board.id, board.updatedAt);
+          watcher?.noteLocalChange(board.id, board);
           hub.broadcastBoardUpdated(board);
           return ok({ board });
         }
         case 'POST /operations': {
           const { operations } = ApplyOperationsInputSchema.parse(await readJson(req));
           const result = requireBoard(await store.applyOperations(id, operations), id);
-          watcher?.noteLocalChange(result.board.id, result.board.updatedAt);
+          watcher?.noteLocalChange(result.board.id, result.board);
           hub.broadcastBoardUpdated(result.board);
           return ok(result);
         }
@@ -177,22 +208,39 @@ export async function createWhiteboardServer(
     return { board, selectedIds };
   }
 
-  await listenWithFallback(server, host, port, allowPortFallback);
-  const { port: boundPort } = server.address() as AddressInfo;
-  url = `http://127.0.0.1:${boundPort}`;
-  watcher = await startBoardWatcher(store, hub);
+  try {
+    await listenWithFallback(server, host, port, allowPortFallback);
+    const { port: boundPort } = server.address() as AddressInfo;
+    url = `http://127.0.0.1:${boundPort}`;
+    watcher = await startBoardWatcher(store, hub);
 
-  return {
-    port: boundPort,
-    url,
-    /** Lets running requests finish, but does not wait for open WebSockets. */
-    close: () =>
-      new Promise((resolve, reject) => {
-        watcher?.close();
-        server.close((error) => (error ? reject(error) : resolve()));
+    return {
+      port: boundPort,
+      url,
+      /** Lets running requests finish, but does not wait for open WebSockets. */
+      close: async () => {
+        try {
+          await new Promise<void>((resolve, reject) => {
+            watcher?.close();
+            server.close((error) => (error ? reject(error) : resolve()));
+            for (const client of webSockets.clients) client.terminate();
+          });
+        } finally {
+          await releaseDataDirLock();
+        }
+      },
+    };
+  } catch (error) {
+    watcher?.close();
+    if (server.listening) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
         for (const client of webSockets.clients) client.terminate();
-      }),
-  };
+      });
+    }
+    await releaseDataDirLock();
+    throw error;
+  }
 }
 
 /**
@@ -297,7 +345,7 @@ function isPortInUseError(error: unknown): boolean {
   );
 }
 
-function ok(body: object): ApiResponse {
+function ok(body: ApiSuccessBody): ApiResponse {
   return { status: 200, body };
 }
 
@@ -306,7 +354,7 @@ function requireBoard<T>(value: T | null, id: string): T {
   return value;
 }
 
-function toErrorResponse(error: unknown): ApiResponse {
+function toErrorResponse(error: unknown): ApiErrorResponse {
   if (error instanceof HttpError) return { status: error.status, body: { error: error.message } };
   if (error instanceof BoardOperationError) {
     const { code, message, operationIndex } = error;
