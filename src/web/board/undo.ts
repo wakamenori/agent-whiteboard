@@ -389,6 +389,7 @@ export function restore(
     if (!liveBeforeBatch || liveBeforeBatch.type !== element.type) continue;
 
     if (!liveWorking) {
+      // Only connectors cascade-deleted during Phase 3 same-ID type replacement can reach here.
       if (
         element.type === 'connector' &&
         old.type === 'connector' &&

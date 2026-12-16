@@ -71,6 +71,9 @@ export function createSession(id: string) {
     try {
       const state = await api(url, BoardStateResponseSchema);
       if (!board() && !selectionDirty) setSelection(state.selectedIds);
+      // Accept unconditionally when no WS broadcast or write occurred during the GET
+      // (supporting external cloud-sync replacements that lower or omit `revision`),
+      // while ignoring stale in-flight GETs that raced with a live WS update or write.
       if (!server || (wsEpoch === epoch && writeCount === writes)) {
         applyServerState(state.board);
       }
@@ -177,6 +180,7 @@ export function createSession(id: string) {
   function commit(change: Change, record = true) {
     const before = board()!;
     try {
+      // The optimistic board, undo history and server must agree on new definition ids.
       if (Array.isArray(change)) {
         change = change.map((op) => {
           if (op.op === 'defineProperty' && !op.property.id) {
@@ -212,6 +216,8 @@ export function createSession(id: string) {
     const stack = redo ? future() : past();
     const entry = stack.at(-1);
     if (!entry) return;
+    // When no local write is in flight, `board()` equals `server`. When a write is in flight,
+    // use `board()` so queued optimistic states compose sequentially.
     const current = !pending.length && server ? server : board()!;
     const destination = redo ? entry.after : entry.before;
     const origin = redo ? entry.before : entry.after;

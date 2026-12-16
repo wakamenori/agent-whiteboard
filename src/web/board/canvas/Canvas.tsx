@@ -13,7 +13,7 @@ import {
   type ShapeKind,
   type UpsertElementInput,
 } from '../../../shared';
-import { isEditableEventTarget, matchHistoryShortcut } from '../../ui/editKey';
+import { isEditableEventTarget } from '../../ui/editKey';
 import { createLabels } from '../LabelEditor';
 import type { Session } from '../session';
 import {
@@ -38,7 +38,12 @@ import {
   snapTarget,
   type Rect,
 } from './geometry';
-import { resolveShortcut, type Shortcut, type Tool } from './shortcuts';
+import {
+  prepareCanvasHistoryShortcut,
+  resolveShortcut,
+  type Shortcut,
+  type Tool,
+} from './shortcuts';
 import { Properties, Toolbar } from './Toolbar';
 import type { Viewport } from './viewport';
 
@@ -464,10 +469,7 @@ export function Canvas(props: {
   }
 
   function flushNudgeBeforeHistoryShortcut(event: KeyboardEvent) {
-    if (matchHistoryShortcut(event)) {
-      finishNudge();
-      if (gesture()) event.preventDefault();
-    }
+    prepareCanvasHistoryShortcut(event, Boolean(gesture()), finishNudge);
   }
 
   function keyDown(event: KeyboardEvent) {

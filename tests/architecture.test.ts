@@ -540,6 +540,14 @@ export function auditArchitecture(workspace: WorkspaceFiles): string[] {
         }
       }
 
+      if (isSrc && node.type === 'ImportSpecifier' && isRecord(node.imported)) {
+        if (node.imported.name === 'getBuiltinModule') {
+          violations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: importing getBuiltinModule is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
+          );
+        }
+      }
+
       if (isSrc && node.type === 'MemberExpression') {
         const propName = extractPropertyName(node);
         if (propName === 'getBuiltinModule') {
@@ -567,7 +575,7 @@ export function auditArchitecture(workspace: WorkspaceFiles): string[] {
           node.callee.type === 'MemberExpression' &&
           isRecord(node.callee.object) &&
           node.callee.object.type === 'Identifier' &&
-          node.callee.object.name === 'vi'
+          (node.callee.object.name === 'vi' || node.callee.object.name === 'vitest')
         ) {
           const helperName = extractPropertyName(node.callee);
           if (helperName === 'importActual' || helperName === 'importMock') {
@@ -576,7 +584,7 @@ export function auditArchitecture(workspace: WorkspaceFiles): string[] {
               imports.push({ specifier: arg0.value, offset: start });
             } else {
               violations.push(
-                `${filePosix}:${lineOfOffset(source, start)}: non-literal vi.${helperName}() is forbidden because it bypasses static dependency analysis.`,
+                `${filePosix}:${lineOfOffset(source, start)}: non-literal ${node.callee.object.name}.${helperName}() is forbidden because it bypasses static dependency analysis.`,
               );
             }
           }
@@ -888,13 +896,25 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         expectedPattern: /"\.runIf" is forbidden in tests/,
       },
       {
-        name: '{ skip: true } option object and ctx.skip() in tests/',
+        name: '{ skip: true } option object in tests/',
         file: 'tests/shared/bad.test.ts',
-        code: `import { it } from 'vitest';\nit('opt', { skip: true }, (ctx) => { ctx.skip(); });\n`,
+        code: `import { it } from 'vitest';\nit('opt', { skip: true }, () => {});\n`,
         expectedPattern: /"\{ skip: \.\.\. \}" test option is forbidden in tests/,
       },
       {
-        name: 'computed dynamic import and vi.importActual reaching server from tests/web',
+        name: 'ctx.skip() runtime skip call in tests/',
+        file: 'tests/shared/bad.test.ts',
+        code: `import { it } from 'vitest';\nit('ctx', (ctx) => { ctx.skip(); });\n`,
+        expectedPattern: /"\.skip\(\)" is forbidden in tests/,
+      },
+      {
+        name: 'computed dynamic import() in tests/web',
+        file: 'tests/web/bad.test.ts',
+        code: `const target = '../../src/server/store';\nexport const a = import(\`\${target}\`);\n`,
+        expectedPattern: /computed dynamic import\(\) is forbidden/,
+      },
+      {
+        name: 'vi.importActual reaching server from tests/web',
         file: 'tests/web/bad.test.ts',
         code: `import { vi } from 'vitest';\nexport const a = vi.importActual('../../src/server/store');\n`,
         expectedPattern: /tests\/web\/\*\* .* cannot import server\/CLI module/,

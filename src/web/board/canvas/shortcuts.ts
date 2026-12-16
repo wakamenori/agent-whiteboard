@@ -1,4 +1,16 @@
 import type { ShapeKind } from '../../../shared';
+import { matchHistoryShortcut, type HistoryKeyEvent } from '../../ui/editKey';
+
+export function prepareCanvasHistoryShortcut(
+  event: HistoryKeyEvent & { preventDefault(): void },
+  hasActiveGesture: boolean,
+  finishNudge: () => void,
+): void {
+  if (matchHistoryShortcut(event)) {
+    finishNudge();
+    if (hasActiveGesture) event.preventDefault();
+  }
+}
 
 export const TOOLS = ['select', 'hand', 'sticky', 'shape', 'text', 'section', 'connector'] as const;
 export type Tool = (typeof TOOLS)[number];
