@@ -2,21 +2,20 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
   COLOR_TOKENS,
   getBoardLabels,
+  type BoardDocument,
   type CardElement,
   type ColorToken,
   type LabelDefinition,
-} from '../shared';
-import { palette } from './canvas/geometry';
-import { Icon } from './icons';
-import { editKey } from './PropertyEditor';
+} from '../../shared';
+import { palette } from '../drawing/palette';
+import { editKey } from '../ui/editKey';
+import { Icon } from '../ui/icons';
 import type { Session } from './session';
 
 export type Labels = ReadonlyMap<string, LabelDefinition>;
 
-export function createLabels(getSession: () => Session) {
-  return createMemo(
-    () => new Map(getBoardLabels(getSession().board()!).map((label) => [label.id, label])),
-  );
+export function createLabels(board: () => BoardDocument) {
+  return createMemo(() => new Map(getBoardLabels(board()).map((label) => [label.id, label])));
 }
 
 export function LabelPill(props: {

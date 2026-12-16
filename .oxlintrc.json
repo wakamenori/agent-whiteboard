@@ -47,7 +47,15 @@
   },
   "overrides": [
     {
-      "files": ["src/shared/**/*.ts", "src/server/**/*.ts", "src/cli/**/*.ts"],
+      "files": [
+        "src/shared/**/*.ts",
+        "src/server/**/*.ts",
+        "src/cli/**/*.ts",
+        "src/web/board/undo.ts",
+        "src/web/board/card.ts",
+        "src/web/drawing/*.ts",
+        "src/web/board/table/tableUtils.ts"
+      ],
       "rules": {
         "typescript/no-non-null-assertion": "error"
       }

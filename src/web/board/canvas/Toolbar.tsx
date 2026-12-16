@@ -6,12 +6,11 @@ import {
   type BoardElement,
   type ElementPatch,
   type ShapeKind,
-} from '../../shared';
-import { Icon } from '../icons';
-import { palette } from './geometry';
+} from '../../../shared';
+import { palette } from '../../drawing/palette';
+import { Icon } from '../../ui/icons';
+import type { Layout } from './actions';
 import { SHAPE_KEYS, TOOL_KEYS, TOOLS, type Tool } from './shortcuts';
-
-export type Layout = 'LR' | 'TB' | 'grid';
 
 export function Toolbar(props: {
   active: Tool;

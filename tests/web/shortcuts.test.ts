@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { resolveShortcut, type ShortcutKeyEvent } from '../../src/web/canvas/shortcuts';
+import {
+  prepareCanvasHistoryShortcut,
+  resolveShortcut,
+  type ShortcutKeyEvent,
+} from '../../src/web/board/canvas/shortcuts';
 
 const press = (key: string, modifiers: Partial<ShortcutKeyEvent> = {}) =>
   resolveShortcut({
@@ -76,5 +80,35 @@ describe('resolveShortcut', () => {
     expect(press('R', { metaKey: true, shiftKey: true })).toBeUndefined();
     expect(press('s', { altKey: true })).toBeUndefined();
     expect(press('c')).toBeUndefined();
+  });
+
+  it('flushes active nudges and prevents Board undo while a canvas pointer gesture is active', () => {
+    let nudgesFlushed = 0;
+    let prevented = false;
+    const makeEvent = () => ({
+      defaultPrevented: false,
+      isComposing: false,
+      altKey: false,
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      key: 'z',
+      target: null,
+      preventDefault() {
+        prevented = true;
+      },
+    });
+
+    prepareCanvasHistoryShortcut(makeEvent(), false, () => {
+      nudgesFlushed++;
+    });
+    expect(nudgesFlushed).toBe(1);
+    expect(prevented).toBe(false);
+
+    prepareCanvasHistoryShortcut(makeEvent(), true, () => {
+      nudgesFlushed++;
+    });
+    expect(nudgesFlushed).toBe(2);
+    expect(prevented).toBe(true);
   });
 });

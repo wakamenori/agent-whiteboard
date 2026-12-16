@@ -16,8 +16,9 @@ import {
   type BoardOperation,
   type UpdateBoardMetaInput,
 } from '../../src/shared';
-import { editKey } from '../../src/web/editKey';
-import { createSession, metadataDiff, restore } from '../../src/web/session';
+import { createSession } from '../../src/web/board/session';
+import { metadataDiff, restore } from '../../src/web/board/undo';
+import { editKey, matchHistoryShortcut } from '../../src/web/ui/editKey';
 import { runSeededSteps, stepSeedArb } from '../shared/propertyGenerators';
 
 function normalizeElementsForComparison(
@@ -812,5 +813,28 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(prevented).toBe(true);
     expect(readDraft()).toBeUndefined();
     expect(saved).toEqual([]);
+  });
+
+  it('suppresses Board Cmd/Ctrl+Z when Canvas prevents default during an active pointer drag gesture', () => {
+    const baseEvent = {
+      isComposing: false,
+      altKey: false,
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      key: 'z',
+      target: null,
+    };
+    expect(matchHistoryShortcut({ ...baseEvent, defaultPrevented: false })).toEqual({
+      redo: false,
+    });
+    expect(matchHistoryShortcut({ ...baseEvent, shiftKey: true, defaultPrevented: false })).toEqual(
+      {
+        redo: true,
+      },
+    );
+    // When Canvas capture-phase listener sees an active gesture(), it calls event.preventDefault(),
+    // causing Board's bubble-phase listener to ignore Cmd/Ctrl+Z mid-drag.
+    expect(matchHistoryShortcut({ ...baseEvent, defaultPrevented: true })).toBeNull();
   });
 });

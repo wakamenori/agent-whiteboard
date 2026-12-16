@@ -5,8 +5,9 @@ import {
   type BoardDocument,
   type BoardSummary,
 } from '../../shared';
-import { api } from '../api';
-import { bounds, connection, palette } from './geometry';
+import { api } from '../ui/api';
+import { palette } from './palette';
+import { bounds, connection } from './previewGeometry';
 
 export function Thumbnail(props: { board: BoardSummary }) {
   let svg: SVGSVGElement | undefined;

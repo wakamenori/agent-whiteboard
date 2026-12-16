@@ -5,9 +5,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { z } from 'zod';
 import { ApiErrorResponseSchema, HealthResponseSchema } from '../shared/index';
-import { resolvePortConfig } from '../server/run';
-import { isProcessAlive, readServerInfo, withStartLock } from '../server/runtime';
-import { resolveDataDir } from '../server/store';
+import {
+  isProcessAlive,
+  readServerInfo,
+  resolveDataDir,
+  resolvePortConfig,
+  withStartLock,
+} from '../server/daemon';
 import { CliError } from './errors';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);

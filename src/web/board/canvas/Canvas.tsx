@@ -4,6 +4,7 @@ import {
   estimateElementSize,
   getElement,
   isBox,
+  type BoardDocument,
   type BoardElement,
   type BoardElements,
   type BoxElement,
@@ -11,7 +12,8 @@ import {
   type Point,
   type ShapeKind,
   type UpsertElementInput,
-} from '../../shared';
+} from '../../../shared';
+import { isEditableEventTarget } from '../../ui/editKey';
 import { createLabels } from '../LabelEditor';
 import type { Session } from '../session';
 import {
@@ -36,7 +38,12 @@ import {
   snapTarget,
   type Rect,
 } from './geometry';
-import { resolveShortcut, type Shortcut, type Tool } from './shortcuts';
+import {
+  prepareCanvasHistoryShortcut,
+  resolveShortcut,
+  type Shortcut,
+  type Tool,
+} from './shortcuts';
 import { Properties, Toolbar } from './Toolbar';
 import type { Viewport } from './viewport';
 
@@ -50,18 +57,21 @@ type Gesture = { pointer: number; start: Point } & (
 const point = (event: MouseEvent) => ({ x: event.clientX, y: event.clientY });
 const hitId = (target: EventTarget | null) =>
   target instanceof Element ? target.closest<HTMLElement>('[data-id]')?.dataset.id : undefined;
-const editingInput = (target: EventTarget | null) =>
-  target instanceof Element && !!target.closest('textarea,input,select,dialog,[contenteditable]');
+const editingInput = (target: EventTarget | null) => isEditableEventTarget(target);
 
-export function Canvas(props: { session: Session; viewport: Viewport }) {
+export function Canvas(props: {
+  board: () => BoardDocument;
+  session: Session;
+  viewport: Viewport;
+}) {
   const view = () => props.viewport.view();
   const world = (p: Point) => props.viewport.world(p);
   const screen = (p: Point) => props.viewport.screen(p);
   const select = (ids: string[]) => props.session.select(ids);
   const selection = () => props.session.selection();
   const commit: Session['commit'] = (change, record) => props.session.commit(change, record);
-  const elements = () => props.session.board()!.elements;
-  const labels = createLabels(() => props.session);
+  const elements = () => props.board().elements;
+  const labels = createLabels(() => props.board());
   const [tool, setTool] = createSignal<Tool>('select');
   const [kind, setKind] = createSignal<ShapeKind>('rounded');
   const [space, setSpace] = createSignal(false);
@@ -385,7 +395,8 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
         return nudge(shortcut.x, shortcut.y);
       case 'undo':
       case 'redo':
-        return props.session.travel(shortcut.type === 'redo');
+        // Board.tsx handles Cmd/Ctrl+Z across both Canvas and Table views.
+        return;
       case 'selectAll':
         choose('select');
         return select(Object.keys(elements()));
@@ -457,8 +468,14 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       }));
   }
 
+  function flushNudgeBeforeHistoryShortcut(event: KeyboardEvent) {
+    prepareCanvasHistoryShortcut(event, Boolean(gesture()), finishNudge);
+  }
+
   function keyDown(event: KeyboardEvent) {
-    if (event.isComposing || editingInput(event.target) || event.altKey) return;
+    if (event.defaultPrevented || event.isComposing || editingInput(event.target) || event.altKey) {
+      return;
+    }
     const key = event.key.toLowerCase();
     const shortcut = resolveShortcut(event);
     // Shift only changes the step, and Escape discards the move below.
@@ -501,12 +518,14 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       cancel();
     };
     el.addEventListener('wheel', wheel, { passive: false });
+    window.addEventListener('keydown', flushNudgeBeforeHistoryShortcut, { capture: true });
     window.addEventListener('keydown', keyDown);
     window.addEventListener('keyup', keyUp);
     window.addEventListener('blur', blur);
     return () => {
       finishNudge();
       el.removeEventListener('wheel', wheel);
+      window.removeEventListener('keydown', flushNudgeBeforeHistoryShortcut, { capture: true });
       window.removeEventListener('keydown', keyDown);
       window.removeEventListener('keyup', keyUp);
       window.removeEventListener('blur', blur);

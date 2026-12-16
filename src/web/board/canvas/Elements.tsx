@@ -14,9 +14,10 @@ import {
   type BoxElement,
   type ConnectorElement,
   type Point,
-} from '../../shared';
+} from '../../../shared';
+import { palette } from '../../drawing/palette';
 import { LabelPill, type Labels } from '../LabelEditor';
-import { connection, palette, type Rect } from './geometry';
+import { connection, type Rect } from './geometry';
 
 export function position(rect: Rect): JSX.CSSProperties {
   return {

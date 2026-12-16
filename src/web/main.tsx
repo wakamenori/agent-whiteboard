@@ -1,7 +1,7 @@
 import { createSignal, onSettled, Show } from 'solid-js';
 import { render } from '@solidjs/web';
-import { Home } from './Home';
-import { Board } from './Board';
+import { Board } from './board/Board';
+import { Home } from './home/Home';
 import './styles.css';
 
 function App() {

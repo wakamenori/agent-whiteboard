@@ -1,22 +1,14 @@
-import { createSignal, flush as flushSignals, onSettled } from 'solid-js';
-import { nanoid } from 'nanoid';
 import {
-  applyBoardMetaPatch,
   applyOperations,
-  ApplyOperationsResponseSchema,
-  BoardStateResponseSchema,
   findPropertyValueProblem,
   getAncestorSectionIds,
   getBoardLabels,
   getBoardProperties,
-  getBoardRevision,
   getElement,
   inCreationOrder,
   isBox,
   isCard,
   propertyValue,
-  UpdateBoardResponseSchema,
-  WsServerMessageSchema,
   type BoardDocument,
   type BoardElement,
   type BoardElements,
@@ -29,14 +21,9 @@ import {
   type LabelDefinition,
   type PropertyDefinition,
   type UpdateBoardMetaInput,
-  type WsClientMessage,
-} from '../shared';
-import { api, errorMessage, navigate } from './api';
+} from '../../shared';
 
-type Change = BoardOperation[] | UpdateBoardMetaInput;
-type Entry = { before: BoardDocument; after: BoardDocument; metadata: boolean };
-
-function deepEqual(a: unknown, b: unknown): boolean {
+export function deepEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b)) {
     return true;
@@ -266,7 +253,7 @@ function mergeCascadeDeletedConnector(
   return merged;
 }
 
-// Restore just the fields affected by this action, preserving unrelated and subsequent live changes.
+/** Restore just the fields affected by this action, preserving unrelated and subsequent live changes. */
 export function restore(
   from: BoardDocument,
   to: BoardDocument,
@@ -333,7 +320,6 @@ export function restore(
     }
   }
 
-  // Identify elements in `from` absent in `to` that were not edited by a third party in `current`.
   const uncontestedPureDeleteIds = new Set<string>();
   for (const [id, fromEl] of Object.entries(from.elements)) {
     if (getElement(to.elements, id)) continue;
@@ -633,236 +619,3 @@ export function restore(
 
   return operations;
 }
-
-export function createSession(id: string) {
-  const url = '/api/boards/' + id;
-  const [board, setBoard] = createSignal<BoardDocument>();
-  const [selection, setSelection] = createSignal<string[]>([]);
-  const [online, setOnline] = createSignal(false);
-  const [error, setError] = createSignal('');
-  const [past, setPast] = createSignal<Entry[]>([]);
-  const [future, setFuture] = createSignal<Entry[]>([]);
-  const pending: Change[] = [];
-  let server: BoardDocument | undefined;
-  let socket: WebSocket | undefined;
-  let closed = false;
-  let retry = 500;
-  let timer: number;
-  let selectionDirty = false;
-  let wsEpoch = 0;
-  let lastWsResetEpoch = 0;
-  let writeCount = 0;
-
-  function send(message: WsClientMessage) {
-    if (socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify(message));
-      return true;
-    }
-    return false;
-  }
-
-  function select(ids: string[]) {
-    setSelection(ids);
-    flushSignals();
-    selectionDirty = !send({ type: 'selection', boardId: id, selectedIds: ids });
-  }
-
-  function display(doc: BoardDocument) {
-    setBoard(doc);
-    const kept = selection().filter((key) => getElement(doc.elements, key));
-    if (kept.length !== selection().length) select(kept);
-    else flushSignals();
-  }
-
-  function applyServerState(doc: BoardDocument) {
-    server = doc;
-    if (!pending.length) display(server);
-  }
-
-  async function refresh() {
-    const epoch = wsEpoch;
-    const writes = writeCount;
-    try {
-      const state = await api(url, BoardStateResponseSchema);
-      if (!board() && !selectionDirty) setSelection(state.selectedIds);
-      // Accept unconditionally when no WS broadcast or write occurred during the GET
-      // (supporting external cloud-sync replacements that lower or omit `revision`),
-      // while rejecting stale in-flight GETs that raced with a live WS update or write.
-      if (!server || (wsEpoch === epoch && writeCount === writes)) {
-        applyServerState(state.board);
-      }
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
-
-  function focus() {
-    send({ type: 'subscribe', boardId: id });
-    send({ type: 'focus', boardId: id });
-    if (selectionDirty) select(selection());
-  }
-
-  function connect() {
-    socket = new WebSocket(
-      `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`,
-    );
-    socket.onopen = () => {
-      retry = 500;
-      setOnline(true);
-      focus();
-      void refresh();
-    };
-    socket.onmessage = (event) => {
-      if (typeof event.data !== 'string') return;
-      let raw: unknown;
-      try {
-        raw = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      const parsed = WsServerMessageSchema.safeParse(raw);
-      if (!parsed.success) return;
-      const message = parsed.data;
-      if (message.type === 'board:updated') {
-        if (message.board.id === id) {
-          wsEpoch++;
-          if (
-            server &&
-            (getBoardRevision(message.board) < getBoardRevision(server) ||
-              (getBoardRevision(message.board) === getBoardRevision(server) &&
-                !deepEqual(message.board, server)))
-          ) {
-            lastWsResetEpoch = wsEpoch;
-          }
-          applyServerState(message.board);
-        }
-      } else if (message.boardId === id) {
-        if (message.type === 'board:deleted') navigate('/');
-        else if (!selectionDirty) setSelection(message.selectedIds);
-      }
-    };
-    socket.onclose = () => {
-      setOnline(false);
-      if (closed) return;
-      timer = window.setTimeout(connect, retry);
-      retry = Math.min(retry * 2, 15000);
-    };
-  }
-
-  onSettled(() => {
-    void refresh();
-    connect();
-    window.addEventListener('focus', focus);
-    return () => {
-      closed = true;
-      window.clearTimeout(timer);
-      socket?.close();
-      window.removeEventListener('focus', focus);
-    };
-  });
-
-  // Serialize writes, keeping optimistic edits visible through socket echoes and HTTP responses.
-  async function drainPending() {
-    while (pending.length) {
-      const change = pending[0]!;
-      const epoch = wsEpoch;
-      writeCount++;
-      try {
-        const result = Array.isArray(change)
-          ? await api(url + '/operations', ApplyOperationsResponseSchema, 'POST', {
-              operations: change,
-            })
-          : await api(url, UpdateBoardResponseSchema, 'PATCH', change);
-        if (
-          !server ||
-          wsEpoch === epoch ||
-          (lastWsResetEpoch <= epoch && getBoardRevision(result.board) > getBoardRevision(server))
-        ) {
-          server = result.board;
-        }
-      } catch (err) {
-        setError(errorMessage(err));
-        setPast([]);
-        setFuture([]);
-        await refresh();
-      }
-      pending.shift();
-    }
-    if (server) display(server);
-  }
-
-  function commit(change: Change, record = true) {
-    const before = board()!;
-    try {
-      // The optimistic board, undo history and server must agree on new definition ids.
-      if (Array.isArray(change)) {
-        change = change.map((op) => {
-          if (op.op === 'defineProperty' && !op.property.id) {
-            return { ...op, property: { ...op.property, id: 'prop_' + nanoid(8) } };
-          }
-          if (op.op === 'defineLabel' && !op.label.id) {
-            return { ...op, label: { ...op.label, id: 'lbl_' + nanoid(8) } };
-          }
-          return op;
-        });
-      }
-      const after = Array.isArray(change)
-        ? applyOperations(before, change).board
-        : applyBoardMetaPatch(before, change);
-      if (record) {
-        setPast((entries) => [
-          ...entries.slice(-99),
-          { before, after, metadata: !Array.isArray(change) },
-        ]);
-        setFuture([]);
-      }
-      pending.push(change);
-      display(after);
-      if (pending.length === 1) void drainPending();
-      return true;
-    } catch (err) {
-      setError(errorMessage(err));
-      return false;
-    }
-  }
-
-  function travel(redo = false) {
-    const stack = redo ? future() : past();
-    const entry = stack.at(-1);
-    if (!entry) return;
-    // When no local write is in flight, `board()` equals `server`. When a write is in flight,
-    // use `board()` so queued optimistic states compose sequentially.
-    const current = !pending.length && server ? server : board()!;
-    const destination = redo ? entry.after : entry.before;
-    const origin = redo ? entry.before : entry.after;
-    const change = entry.metadata
-      ? metadataDiff(origin, destination, current)
-      : restore(origin, destination, current);
-    const isNoOp = Array.isArray(change) ? change.length === 0 : Object.keys(change).length === 0;
-    if (isNoOp || commit(change, false)) {
-      (redo ? setFuture : setPast)(stack.slice(0, -1));
-      (redo ? setPast : setFuture)((entries) => [...entries, entry]);
-    }
-  }
-
-  function rename(title: string, project: string) {
-    const patch = metadataDiff(board()!, { title, project: project || null });
-    if (Object.keys(patch).length) commit(patch);
-  }
-
-  return {
-    board,
-    selection,
-    select,
-    online,
-    error,
-    setError,
-    commit,
-    travel,
-    rename,
-    canUndo: () => !!past().length,
-    canRedo: () => !!future().length,
-  };
-}
-
-export type Session = ReturnType<typeof createSession>;

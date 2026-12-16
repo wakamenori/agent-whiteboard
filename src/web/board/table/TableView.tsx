@@ -1,19 +1,27 @@
-import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
   getBoardLabels,
   getElement,
+  getSectionTitle,
   isCard,
+  type BoardDocument,
   type CardElement,
   type PropertyDefinition,
-} from '../shared';
-import { palette } from './canvas/geometry';
-import { Icon } from './icons';
-import { CardLabelPicker, createLabels, LabelManager, LabelPill, type Labels } from './LabelEditor';
-import { AddProperty, createDefinitions, editKey, PropertyInput } from './PropertyEditor';
-import type { Session } from './session';
+} from '../../../shared';
+import { palette } from '../../drawing/palette';
+import { editKey } from '../../ui/editKey';
+import { Icon } from '../../ui/icons';
+import {
+  CardLabelPicker,
+  createLabels,
+  LabelManager,
+  LabelPill,
+  type Labels,
+} from '../LabelEditor';
+import { AddProperty, createDefinitions, PropertyInput } from '../PropertyEditor';
+import type { Session } from '../session';
 import {
   filterCardsByLabels,
-  sectionTitle,
   sortCards,
   type CardSort,
   type LabelFilter,
@@ -89,10 +97,10 @@ function LabelCell(props: { session: Session; card: CardElement; labels: Labels 
   );
 }
 
-export function TableView(props: { session: Session }) {
-  const elements = () => props.session.board()!.elements;
-  const definitions = createDefinitions(() => props.session);
-  const labels = createLabels(() => props.session);
+export function TableView(props: { board: () => BoardDocument; session: Session }) {
+  const elements = () => props.board().elements;
+  const definitions = createDefinitions(() => props.board());
+  const labels = createLabels(() => props.board());
   const cards = createMemo(() => Object.values(elements()).filter(isCard));
   const counts = createMemo(() => {
     const byId = new Map<string, number>();
@@ -121,27 +129,9 @@ export function TableView(props: { session: Session }) {
       elements(),
       definitions(),
       sort(),
-      getBoardLabels(props.session.board()!),
+      getBoardLabels(props.board()),
     ).map((card) => card.id),
   );
-
-  onSettled(() => {
-    function undo(event: KeyboardEvent) {
-      if (
-        event.isComposing ||
-        event.altKey ||
-        !(event.metaKey || event.ctrlKey) ||
-        event.key.toLowerCase() !== 'z'
-      )
-        return;
-      if (event.target instanceof Element && event.target.closest('input,textarea,select,dialog'))
-        return;
-      event.preventDefault();
-      props.session.travel(event.shiftKey);
-    }
-    window.addEventListener('keydown', undo);
-    return () => window.removeEventListener('keydown', undo);
-  });
 
   function Header(column: { field: SortKey; label: string; property?: PropertyDefinition }) {
     const direction = () => (sort()?.key === column.field ? sort()?.direction : undefined);
@@ -264,7 +254,7 @@ export function TableView(props: { session: Session }) {
                       <td>
                         <CardText session={props.session} card={card()} />
                       </td>
-                      <td class="section-cell">{sectionTitle(card(), elements()) || '—'}</td>
+                      <td class="section-cell">{getSectionTitle(card(), elements()) || '—'}</td>
                       <LabelCell session={props.session} card={card()} labels={labels()} />
                       <For each={definitions()}>
                         {(property) => (

@@ -17,13 +17,14 @@ import {
   type ListBoardsResponse,
   type UpdateBoardResponse,
 } from '../shared/index';
+import { DEFAULT_PORT } from './daemon';
 import { SessionHub } from './hub';
 import { acquireDataDirLock } from './runtime';
 import { serveStatic } from './static';
 import { BoardStore, resolveDataDir } from './store';
 import { startBoardWatcher, type BoardWatcher } from './watcher';
 
-export const DEFAULT_PORT = 43817;
+export { DEFAULT_PORT };
 const MAX_PORT_FALLBACK_ATTEMPTS = 20;
 const MAX_REGISTERED_PORT = 49151;
 export const SERVER_VERSION = '0.1.0';
