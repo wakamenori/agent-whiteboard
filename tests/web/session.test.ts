@@ -302,6 +302,26 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
     expect(normalizeElementsForComparison(redone.elements)).toEqual(
       normalizeElementsForComparison(after.elements),
     );
+
+    // Swap types of BOTH an endpoint and its connector under the same IDs in one batch
+    const swapBefore = applyOperations(createBoardDocument({ title: 'SwapBoth' }), [
+      { op: 'upsert', element: { id: 'x', type: 'shape', text: 'Endpoint X' } },
+      { op: 'upsert', element: { id: 'y', type: 'sticky', text: 'Endpoint Y' } },
+      { op: 'upsert', element: { id: 'z', type: 'sticky', text: 'Endpoint Z' } },
+    ]).board;
+    const swapAfter = applyOperations(swapBefore, [
+      { op: 'delete', id: 'x' },
+      { op: 'delete', id: 'y' },
+      { op: 'upsert', element: { id: 'y', type: 'shape', text: 'Replaced Y' } },
+      { op: 'upsert', element: { id: 'x', type: 'connector', fromId: 'y', toId: 'z' } },
+    ]).board;
+    const swapUndone = applyOperations(
+      swapAfter,
+      BoardOperationSchema.array().parse(restore(swapAfter, swapBefore, swapAfter)),
+    ).board;
+    expect(normalizeElementsForComparison(swapUndone.elements)).toEqual(
+      normalizeElementsForComparison(swapBefore.elements),
+    );
   });
 
   it('undoes multi-step text resize, label order, and -0 coordinate chains completely back to empty', () => {

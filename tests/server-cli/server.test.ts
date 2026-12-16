@@ -1,7 +1,10 @@
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createConnection, type AddressInfo } from 'node:net';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { ZodError } from 'zod';
@@ -623,5 +626,99 @@ describe('dataDir lifetime lock and revision compatibility', () => {
     await vi.waitFor(() => {
       expect(subscriber.messages).toContainEqual({ type: 'board:updated', board: olderClockEdit });
     }, 3000);
+  });
+
+  it('survives rapid beacon socket resets, half-open clients on close, and SIGSTOP/SIGCONT (Ctrl-Z / fg) without lock theft or crash', async () => {
+    const dataDir = await makeTempDir();
+    const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
+    const cliEntry = path.join(packageRoot, 'src/cli/index.ts');
+
+    const child = spawn(
+      process.execPath,
+      ['--import', 'tsx', cliEntry, 'serve', '--port', '0', '--data-dir', dataDir],
+      { cwd: packageRoot, stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    let childAlive = true;
+    onTestFinished(() => {
+      if (childAlive) {
+        try {
+          child.kill('SIGCONT');
+          child.kill('SIGKILL');
+        } catch {
+          // exited
+        }
+      }
+    });
+
+    const [line] = (await new Promise<Buffer>((resolve) => child.stdout.once('data', resolve)))
+      .toString()
+      .split('\n');
+    const started = JSON.parse(line ?? '') as { url: string; pid: number };
+    const lockInfo = JSON.parse(await readFile(path.join(dataDir, 'boards.lock'), 'utf8')) as {
+      lockPort: number;
+    };
+
+    // 1. Rapid abrupt connects/destroys (nc -z style) against beacon port must never crash the server
+    await Promise.all(
+      Array.from(
+        { length: 120 },
+        () =>
+          new Promise<void>((resolve) => {
+            const sock = createConnection({ host: '127.0.0.1', port: lockInfo.lockPort }, () => {
+              sock.resetAndDestroy();
+              resolve();
+            });
+            sock.on('error', () => resolve());
+          }),
+      ),
+    );
+    expect((await call(started.url, 'GET', '/api/health')).status).toBe(200);
+
+    // 2. SIGSTOP (Ctrl-Z) must NOT allow a second starter to steal the lock, and SIGCONT (fg) must not crash
+    process.kill(started.pid, 'SIGSTOP');
+    await sleep(50);
+    await expect(acquireDataDirLock(dataDir)).rejects.toThrow(/already locked by running server/);
+    process.kill(started.pid, 'SIGCONT');
+    await sleep(50);
+    expect((await call(started.url, 'GET', '/api/health')).status).toBe(200);
+
+    // 3. Clean shutdown while a half-open probe client connects
+    const halfOpen = createConnection({ host: '127.0.0.1', port: lockInfo.lockPort });
+    halfOpen.on('error', () => undefined);
+    onTestFinished(() => {
+      halfOpen.destroy();
+    });
+    child.kill('SIGTERM');
+    await new Promise((resolve) => child.once('exit', resolve));
+    childAlive = false;
+
+    // 4. Leftover stale boards.lock.evict + stale boards.lock under 10 concurrent starters yields 1 winner & 9 clean errors
+    const evictDir = path.join(dataDir, 'boards.lock.evict');
+    await mkdir(evictDir, { recursive: true });
+    const oldMarker = path.join(evictDir, 'crashed.owner');
+    await writeFile(oldMarker, '1');
+    const pastTime = new Date(Date.now() - 20_000);
+    await utimes(oldMarker, pastTime, pastTime);
+    await utimes(evictDir, pastTime, pastTime);
+    await writeFile(
+      path.join(dataDir, 'boards.lock'),
+      JSON.stringify({ pid: 999_999_999, token: 'dead', lockPort: 1, acquiredAt: 1 }),
+    );
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 10 }, () => acquireDataDirLock(dataDir)),
+    );
+    const winners = results.filter(
+      (r): r is PromiseFulfilledResult<() => Promise<void>> => r.status === 'fulfilled',
+    );
+    const losers = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    onTestFinished(async () => {
+      for (const w of winners) await w.value();
+    });
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(9);
+    for (const loser of losers) {
+      expect(String(loser.reason)).toMatch(/already locked by running server/);
+    }
   });
 });

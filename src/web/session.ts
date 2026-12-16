@@ -371,7 +371,7 @@ export function restore(
       }
       return false;
     });
-    if (!blockedByThirdParty) {
+    if (!blockedByThirdParty && getElement(working.elements, id)) {
       pushOp({ op: 'delete', id });
     }
   }
@@ -650,6 +650,7 @@ export function createSession(id: string) {
   let timer: number;
   let selectionDirty = false;
   let wsEpoch = 0;
+  let lastWsResetEpoch = 0;
   let writeCount = 0;
 
   function send(message: WsClientMessage) {
@@ -689,7 +690,10 @@ export function createSession(id: string) {
       // while rejecting stale in-flight GETs that raced with a live WS update or write.
       if (!server || (wsEpoch === epoch && writeCount === writes)) {
         applyServerState(state.board);
-      } else if (getBoardRevision(state.board) > getBoardRevision(server)) {
+      } else if (
+        lastWsResetEpoch <= epoch &&
+        getBoardRevision(state.board) > getBoardRevision(server)
+      ) {
         applyServerState(state.board);
       }
     } catch (err) {
@@ -727,6 +731,9 @@ export function createSession(id: string) {
       if (message.type === 'board:updated') {
         if (message.board.id === id) {
           wsEpoch++;
+          if (server && getBoardRevision(message.board) <= getBoardRevision(server)) {
+            lastWsResetEpoch = wsEpoch;
+          }
           applyServerState(message.board);
         }
       } else if (message.boardId === id) {
@@ -769,7 +776,7 @@ export function createSession(id: string) {
         if (
           !server ||
           wsEpoch === epoch ||
-          getBoardRevision(result.board) > getBoardRevision(server)
+          (lastWsResetEpoch <= epoch && getBoardRevision(result.board) > getBoardRevision(server))
         ) {
           server = result.board;
         }
