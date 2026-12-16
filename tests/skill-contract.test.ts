@@ -148,7 +148,9 @@ describe('SKILL.md and package version contract', () => {
       .filter((line) => !/^\s*#/.test(line))
       .join('\n');
     expect(activeCi).toMatch(/^on:\n  push:\n    branches:\n      - main\n  pull_request:\s*$/m);
-    expect(activeCi).not.toMatch(/^\s*if:\s*false\b/m);
+    expect(activeCi).not.toMatch(/^\s*if:\s*(?:false|\$\{\{\s*false\s*\}\})/m);
+    expect(activeCi).not.toMatch(/^\s*continue-on-error:\s*true\b/m);
+    expect(activeCi).not.toMatch(/^\s*types:\s*\[/m);
     expect(activeCi).toMatch(/^\s*node-version-file:\s*mise\.toml\s*$/m);
     expect(activeCi).toMatch(/^\s*run:\s*pnpm install --frozen-lockfile\s*$/m);
     expect(activeCi).toMatch(/^\s*run:\s*pnpm run check\s*$/m);

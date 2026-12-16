@@ -47,21 +47,25 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   );
 }
 
+export interface BoardMetadataSnapshot {
+  title: string;
+  project?: string | null;
+}
+
 export function metadataDiff(
   from: BoardDocument,
-  to: UpdateBoardMetaInput,
+  to: BoardMetadataSnapshot,
   current: BoardDocument = from,
 ): UpdateBoardMetaInput {
   const patch: UpdateBoardMetaInput = {};
-  if (to.title !== undefined && from.title !== to.title && current.title === from.title) {
+  if (from.title !== to.title && current.title === from.title) {
     patch.title = to.title;
   }
-  if (
-    to.project !== undefined &&
-    (from.project ?? null) !== (to.project ?? null) &&
-    (current.project ?? null) === (from.project ?? null)
-  ) {
-    patch.project = to.project ?? null;
+  const fromProject = from.project ?? null;
+  const toProject = to.project ?? null;
+  const currentProject = current.project ?? null;
+  if (fromProject !== toProject && currentProject === fromProject) {
+    patch.project = toProject;
   }
   return patch;
 }
