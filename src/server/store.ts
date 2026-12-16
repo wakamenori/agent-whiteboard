@@ -27,7 +27,7 @@ export function resolveDataDir(dataDir?: string): string {
  * does not exist and throw a `ZodError` for an id that could never exist.
  */
 export class BoardStore {
-  private readonly boardsDir: string;
+  readonly boardsDir: string;
   /** Last queued write per board. Each write starts once the previous one has settled. */
   private readonly writeQueues = new Map<string, Promise<unknown>>();
 

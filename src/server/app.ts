@@ -14,6 +14,7 @@ import {
 import { SessionHub } from './hub';
 import { serveStatic } from './static';
 import { BoardStore } from './store';
+import { startBoardWatcher, type BoardWatcher } from './watcher';
 
 export const DEFAULT_PORT = 4173;
 const VERSION = '0.1.0';
@@ -55,6 +56,7 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
   const { port = DEFAULT_PORT, host = '127.0.0.1', dataDir, webDistDir = DEFAULT_WEB_DIST_DIR } = options;
   const store = new BoardStore(dataDir);
   const hub = new SessionHub();
+  let watcher: BoardWatcher | undefined;
   const webSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
   let url = '';
 
@@ -118,17 +120,20 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
         case 'PATCH ': {
           const patch = UpdateBoardMetaInputSchema.parse(await readJson(req));
           const board = requireBoard(await store.updateMeta(id, patch), id);
+          watcher?.noteLocalChange(board.id, board.updatedAt);
           hub.broadcastBoardUpdated(board);
           return ok({ board });
         }
         case 'POST /operations': {
           const { operations } = ApplyOperationsInputSchema.parse(await readJson(req));
           const result = requireBoard(await store.applyOperations(id, operations), id);
+          watcher?.noteLocalChange(result.board.id, result.board.updatedAt);
           hub.broadcastBoardUpdated(result.board);
           return ok(result);
         }
         case 'DELETE ':
           requireBoard((await store.delete(id)) || null, id);
+          watcher?.noteLocalChange(id, null);
           hub.broadcastBoardDeleted(id);
           return ok({ deleted: true, id });
       }
@@ -151,6 +156,7 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
   });
   const { port: boundPort } = server.address() as AddressInfo;
   url = `http://127.0.0.1:${boundPort}`;
+  watcher = await startBoardWatcher(store, hub);
 
   return {
     port: boundPort,
@@ -158,6 +164,7 @@ export async function createWhiteboardServer(options: WhiteboardServerOptions = 
     /** Lets running requests finish, but does not wait for open WebSockets. */
     close: () =>
       new Promise((resolve, reject) => {
+        watcher?.close();
         server.close((error) => (error ? reject(error) : resolve()));
         for (const client of webSockets.clients) client.terminate();
       }),

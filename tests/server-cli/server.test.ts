@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -364,6 +364,30 @@ describe('WebSocket', () => {
 
     expect(log).toHaveBeenCalledTimes(2);
     expect((await call(url, 'GET', '/api/health')).body.focusedBoardId).toBe(id);
+  });
+
+  it('broadcasts external board file edits and deletions (e.g. cloud sync) to subscribers', async () => {
+    const { url, dataDir } = await startTestServer();
+    const board = await createBoard(url);
+    const subscriber = await connectClient(url);
+    subscriber.send({ type: 'subscribe', boardId: board.id });
+    await subscriber.sync();
+
+    const file = path.join(dataDir, 'boards', `${board.id}.json`);
+    const synced = {
+      ...board,
+      title: 'Synced from another Mac',
+      updatedAt: '2099-01-01T00:00:00.000Z',
+    };
+    await writeFile(file, JSON.stringify(synced, null, 2));
+    await vi.waitFor(() => {
+      expect(subscriber.messages).toContainEqual({ type: 'board:updated', board: synced });
+    }, 3000);
+
+    await rm(file);
+    await vi.waitFor(() => {
+      expect(subscriber.messages).toContainEqual({ type: 'board:deleted', boardId: board.id });
+    }, 3000);
   });
 });
 

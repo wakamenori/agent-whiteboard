@@ -1,0 +1,80 @@
+import { watch, type FSWatcher } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { BoardIdSchema } from '../shared/index';
+import type { SessionHub } from './hub';
+import type { BoardStore } from './store';
+
+const BOARD_FILE_SUFFIX = '.json';
+
+export interface BoardWatcher {
+  noteLocalChange(boardId: string, updatedAt: string | null): void;
+  close(): void;
+}
+
+/**
+ * Watches `<dataDir>/boards/` so external edits (e.g. iCloud Drive or Google Drive
+ * syncing a board JSON from another machine) push live updates to open browsers.
+ */
+export async function startBoardWatcher(
+  store: BoardStore,
+  hub: SessionHub,
+  debounceMs = 120,
+): Promise<BoardWatcher> {
+  await mkdir(store.boardsDir, { recursive: true });
+  const timers = new Map<string, NodeJS.Timeout>();
+  const lastBroadcast = new Map<string, string | null>();
+  let closed = false;
+
+  const watcher: FSWatcher = watch(store.boardsDir, { persistent: false }, (_eventType, filename) => {
+    if (closed || !filename) return;
+    const name = filename.toString();
+    if (!name.endsWith(BOARD_FILE_SUFFIX)) return;
+    const id = name.slice(0, -BOARD_FILE_SUFFIX.length);
+    if (!BoardIdSchema.safeParse(id).success) return;
+
+    const existing = timers.get(id);
+    if (existing) clearTimeout(existing);
+    timers.set(
+      id,
+      setTimeout(() => {
+        timers.delete(id);
+        void syncBoard(id);
+      }, debounceMs),
+    );
+  });
+
+  watcher.on('error', (error) => {
+    if (!closed) console.error(`board watcher error: ${error.message}`);
+  });
+
+  async function syncBoard(id: string): Promise<void> {
+    if (closed) return;
+    try {
+      const board = await store.get(id);
+      if (closed) return;
+      if (board) {
+        if (lastBroadcast.get(id) === board.updatedAt) return;
+        lastBroadcast.set(id, board.updatedAt);
+        hub.broadcastBoardUpdated(board);
+      } else {
+        if (lastBroadcast.get(id) === null) return;
+        lastBroadcast.set(id, null);
+        hub.broadcastBoardDeleted(id);
+      }
+    } catch {
+      // Ignore transient partial/corrupt files while a cloud sync client is mid-write.
+    }
+  }
+
+  return {
+    noteLocalChange(boardId: string, updatedAt: string | null) {
+      lastBroadcast.set(boardId, updatedAt);
+    },
+    close() {
+      closed = true;
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      watcher.close();
+    },
+  };
+}
