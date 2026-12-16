@@ -10,6 +10,7 @@ import { BoardStore } from '../../src/server/store';
 import {
   BoardDocumentSchema,
   BoardStateResponseSchema,
+  getBoardRevision,
   WsServerMessageSchema,
   type BoardDocument,
   type BoardSummary,
@@ -513,5 +514,91 @@ describe('port fallback', () => {
     onTestFinished(() => server.close());
     expect(server.port).not.toBe(busyPort);
     expect((await call(server.url, 'GET', '/api/health')).status).toBe(200);
+  });
+});
+
+describe('dataDir lifetime lock and revision compatibility', () => {
+  it('prevents two servers from opening the same dataDir concurrently and releases on close', async () => {
+    const dataDir = await makeTempDir();
+    const first = await createWhiteboardServer({ port: 0, dataDir });
+    let firstOpen = true;
+    onTestFinished(async () => {
+      if (firstOpen) await first.close();
+    });
+
+    await expect(createWhiteboardServer({ port: 0, dataDir })).rejects.toThrow(
+      /already locked by running server/,
+    );
+
+    await first.close();
+    firstOpen = false;
+
+    const second = await createWhiteboardServer({ port: 0, dataDir });
+    onTestFinished(() => second.close());
+    expect((await call(second.url, 'GET', '/api/health')).status).toBe(200);
+  });
+
+  it('recovers from a stale boards.lock left by a dead process', async () => {
+    const dataDir = await makeTempDir();
+    await writeFile(
+      path.join(dataDir, 'boards.lock'),
+      JSON.stringify({ pid: 999_999_999, token: 'dead', acquiredAt: 1 }),
+    );
+    const server = await createWhiteboardServer({ port: 0, dataDir });
+    onTestFinished(() => server.close());
+    expect((await call(server.url, 'GET', '/api/health')).status).toBe(200);
+  });
+
+  it('reads legacy v1 board files without revision and increments revision monotonically on writes', async () => {
+    const dataDir = await makeTempDir();
+    await mkdir(path.join(dataDir, 'boards'), { recursive: true });
+    const legacyFile = path.join(dataDir, 'boards', 'board_legacy1.json');
+    const legacyJson = {
+      version: 1,
+      id: 'board_legacy1',
+      title: 'Legacy Board',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2099-01-01T00:00:00.000Z',
+      elements: {},
+    };
+    await writeFile(legacyFile, JSON.stringify(legacyJson, null, 2));
+
+    const server = await createWhiteboardServer({ port: 0, dataDir });
+    onTestFinished(() => server.close());
+
+    const loaded = (await call(server.url, 'GET', '/api/boards/board_legacy1')).body.board;
+    expect(loaded.revision).toBeUndefined();
+    expect(getBoardRevision(loaded)).toBe(1);
+
+    const afterOps = (
+      await call(server.url, 'POST', '/api/boards/board_legacy1/operations', {
+        operations: [sticky('s1')],
+      })
+    ).body.board;
+    expect(afterOps.revision).toBe(2);
+
+    const afterPatch = (
+      await call(server.url, 'PATCH', '/api/boards/board_legacy1', { title: 'Upgraded' })
+    ).body.board;
+    expect(afterPatch.revision).toBe(3);
+  });
+
+  it('broadcasts external board file edits even when updatedAt moves backward and revision is unchanged', async () => {
+    const { url, dataDir } = await startTestServer();
+    const board = await createBoard(url);
+    const subscriber = await connectClient(url);
+    subscriber.send({ type: 'subscribe', boardId: board.id });
+    await subscriber.sync();
+
+    const file = path.join(dataDir, 'boards', `${board.id}.json`);
+    const olderClockEdit = {
+      ...board,
+      title: 'Edited With Older Clock',
+      updatedAt: '2020-01-01T00:00:00.000Z',
+    };
+    await writeFile(file, JSON.stringify(olderClockEdit, null, 2));
+    await vi.waitFor(() => {
+      expect(subscriber.messages).toContainEqual({ type: 'board:updated', board: olderClockEdit });
+    }, 3000);
   });
 });

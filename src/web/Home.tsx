@@ -1,5 +1,10 @@
 import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
-import type { BoardDocument, BoardSummary } from '../shared';
+import {
+  CreateBoardResponseSchema,
+  DeleteBoardResponseSchema,
+  ListBoardsResponseSchema,
+  type BoardSummary,
+} from '../shared';
 import { api, errorMessage, navigate } from './api';
 import { BoardForm } from './BoardForm';
 import { Icon, Logo } from './icons';
@@ -36,7 +41,7 @@ export function Home() {
   async function refresh() {
     const current = ++request;
     try {
-      const result = await api<{ boards: BoardSummary[] }>('/api/boards');
+      const result = await api('/api/boards', ListBoardsResponseSchema);
       if (request !== current) return;
       const sorted = [...result.boards].sort(
         (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
@@ -63,7 +68,7 @@ export function Home() {
   async function remove(board: BoardSummary) {
     if (!confirm(`Delete “${board.title}”? This cannot be undone.`)) return;
     try {
-      await api('/api/boards/' + board.id, 'DELETE');
+      await api('/api/boards/' + board.id, DeleteBoardResponseSchema, 'DELETE');
       await refresh();
     } catch (err) {
       setError(errorMessage(err));
@@ -71,7 +76,7 @@ export function Home() {
   }
 
   async function create(title: string, projectName: string) {
-    const { board } = await api<{ board: BoardDocument }>('/api/boards', 'POST', {
+    const { board } = await api('/api/boards', CreateBoardResponseSchema, 'POST', {
       title,
       project: projectName || undefined,
     });

@@ -3,6 +3,8 @@ import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import type { z } from 'zod';
+import { HealthResponseSchema } from '../shared/index';
 import { resolvePortConfig } from '../server/run';
 import { isProcessAlive, readServerInfo, withStartLock } from '../server/runtime';
 import { resolveDataDir } from '../server/store';
@@ -64,7 +66,12 @@ export class ApiClient {
     return `${this.baseUrl}/b/${encodeURIComponent(boardId)}`;
   }
 
-  async request(method: string, pathname: string, body?: unknown): Promise<unknown> {
+  async request<S extends z.ZodType>(
+    method: string,
+    pathname: string,
+    schema: S,
+    body?: unknown,
+  ): Promise<z.output<S>> {
     const response = await fetch(`${this.baseUrl}${pathname}`, {
       method,
       headers: body === undefined ? undefined : { 'content-type': 'application/json' },
@@ -86,7 +93,13 @@ export class ApiClient {
         ...details,
       });
     }
-    return payload;
+    const parsed = schema.safeParse(payload);
+    if (!parsed.success) {
+      throw new CliError(`malformed response from ${describeRequest(method, pathname)}`, {
+        status: response.status,
+      });
+    }
+    return parsed.data;
   }
 }
 
@@ -103,12 +116,8 @@ async function probeServer(baseUrl: string): Promise<ProbeStatus> {
   } catch {
     return 'down';
   }
-  const health = (await response.json().catch(() => null)) as {
-    ok?: unknown;
-    version?: unknown;
-  } | null;
-  if (health?.ok === true && typeof health.version === 'string') return 'whiteboard';
-  return 'other';
+  const health: unknown = await response.json().catch(() => null);
+  return HealthResponseSchema.safeParse(health).success ? 'whiteboard' : 'other';
 }
 
 /** Throws if something other than a whiteboard server answers, because starting one there cannot work. */
