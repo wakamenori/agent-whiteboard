@@ -1,4 +1,4 @@
-import type { ShapeKind } from '../../shared';
+import type { ShapeKind } from '../../../shared';
 
 export const TOOLS = ['select', 'hand', 'sticky', 'shape', 'text', 'section', 'connector'] as const;
 export type Tool = (typeof TOOLS)[number];

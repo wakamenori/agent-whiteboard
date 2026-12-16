@@ -16,8 +16,9 @@ import {
   type BoardOperation,
   type UpdateBoardMetaInput,
 } from '../../src/shared';
-import { editKey } from '../../src/web/editKey';
-import { createSession, metadataDiff, restore } from '../../src/web/session';
+import { createSession } from '../../src/web/board/session';
+import { metadataDiff, restore } from '../../src/web/board/undo';
+import { editKey } from '../../src/web/ui/editKey';
 import { runSeededSteps, stepSeedArb } from '../shared/propertyGenerators';
 
 function normalizeElementsForComparison(

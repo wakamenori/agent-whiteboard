@@ -15,7 +15,7 @@ import {
   membershipOperations,
   moveOperations,
   resize,
-} from '../../src/web/canvas/actions';
+} from '../../src/web/board/canvas/actions';
 
 const size = { width: 100, height: 100 };
 const { board } = applyOperations(createBoardDocument({ title: 'Sections' }), [

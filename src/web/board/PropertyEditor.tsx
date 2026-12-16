@@ -2,21 +2,21 @@ import { createMemo, createSignal, onSettled, Show } from 'solid-js';
 import {
   getBoardProperties,
   PropertyTypeSchema,
+  propertyValue,
+  type BoardDocument,
   type CardElement,
   type PropertyDefinition,
-} from '../shared';
-import { editKey } from './editKey';
-import { Icon } from './icons';
+} from '../../shared';
+import { editKey } from '../ui/editKey';
+import { Icon } from '../ui/icons';
+import { parsePropertyInput } from './card';
 import type { Session } from './session';
-import { parsePropertyInput, propertyValue } from './tableUtils';
-
-export { editKey };
 
 // Keep editors mounted when a server echo replaces the board with equivalent definitions.
-export function createDefinitions(getSession: () => Session) {
+export function createDefinitions(board: () => BoardDocument) {
   return createMemo((previous: PropertyDefinition[] | undefined) => {
     const prev = previous ?? [];
-    const definitions = getBoardProperties(getSession().board()!);
+    const definitions = getBoardProperties(board());
     return definitions.map(
       (p) => prev.find((old) => old.id === p.id && old.name === p.name && old.type === p.type) ?? p,
     );

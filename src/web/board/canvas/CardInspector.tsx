@@ -1,16 +1,15 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { getElement, isCard } from '../../shared';
-import { Icon } from '../icons';
+import { getElement, getSectionTitle, isCard, type BoardDocument } from '../../../shared';
+import { palette } from '../../drawing/palette';
+import { Icon } from '../../ui/icons';
 import { CardLabelPicker, createLabels, LabelManager } from '../LabelEditor';
 import { AddProperty, createDefinitions, PropertyInput } from '../PropertyEditor';
 import type { Session } from '../session';
-import { sectionTitle } from '../tableUtils';
-import { palette } from './geometry';
 
-export function CardInspector(props: { session: Session }) {
-  const elements = () => props.session.board()!.elements;
-  const definitions = createDefinitions(() => props.session);
-  const labels = createLabels(() => props.session);
+export function CardInspector(props: { board: () => BoardDocument; session: Session }) {
+  const elements = () => props.board().elements;
+  const definitions = createDefinitions(() => props.board());
+  const labels = createLabels(() => props.board());
   const selected = createMemo(() => {
     const [id] = props.session.selection();
     const item = id && props.session.selection().length === 1 && getElement(elements(), id);
@@ -38,7 +37,7 @@ export function CardInspector(props: { session: Session }) {
                 <strong>{card().text || 'Untitled'}</strong>
                 <Icon name="down" size={16} />
               </summary>
-              <Show when={sectionTitle(card(), elements())}>
+              <Show when={getSectionTitle(card(), elements())}>
                 {(title) => (
                   <div class="inspector-section">
                     <Icon name="section" size={15} />

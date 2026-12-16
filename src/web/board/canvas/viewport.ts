@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js';
-import { isBox, type BoardElements, type Point } from '../../shared';
+import { isBox, type BoardElements, type Point } from '../../../shared';
 import { bounds, center } from './geometry';
 
 const limit = (zoom: number) => Math.min(5, Math.max(0.02, zoom));

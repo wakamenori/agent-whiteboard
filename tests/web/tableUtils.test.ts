@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyOperations, createBoardDocument, getBoardProperties, isCard } from '../../src/shared';
-import {
-  filterCardsByLabels,
-  parsePropertyInput,
-  sortCards,
-  type SortKey,
-} from '../../src/web/tableUtils';
+import { parsePropertyInput } from '../../src/web/board/card';
+import { filterCardsByLabels, sortCards, type SortKey } from '../../src/web/board/table/tableUtils';
 
 describe('parsePropertyInput', () => {
   it('clears blank values and preserves non-blank text verbatim', () => {

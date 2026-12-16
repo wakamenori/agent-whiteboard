@@ -4,11 +4,11 @@ import {
   DeleteBoardResponseSchema,
   ListBoardsResponseSchema,
   type BoardSummary,
-} from '../shared';
-import { api, errorMessage, navigate } from './api';
-import { BoardForm } from './BoardForm';
-import { Icon, Logo } from './icons';
-import { Thumbnail } from './canvas/Thumbnail';
+} from '../../shared';
+import { Thumbnail } from '../drawing/Thumbnail';
+import { api, errorMessage, navigate } from '../ui/api';
+import { BoardForm } from '../ui/BoardForm';
+import { Icon, Logo } from '../ui/icons';
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 

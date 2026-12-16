@@ -1,117 +1,26 @@
 import {
-  getElement,
   isBox,
   LABEL_FONT_PX,
   measureText,
   type BoardElements,
   type BoxElement,
-  type ColorToken,
   type ConnectorElement,
   type Point,
   type Size,
-} from '../../shared';
+} from '../../../shared';
+import {
+  bezierPoint,
+  bezierTangent,
+  bounds,
+  center,
+  connection,
+  curve,
+  getBox,
+  type EdgeRoute,
+  type Rect,
+} from '../../drawing/previewGeometry';
 
-export type Rect = Point & Size;
-export interface EdgeRoute {
-  path: string;
-  mid: Point;
-  start: Point;
-  end: Point;
-  c1: Point;
-  c2: Point;
-}
-
-export const palette: Record<
-  ColorToken,
-  { fill: string; ink: string; text: string; bold?: boolean }
-> = {
-  // Row 1: FigJam light / pastel tones
-  white: { fill: '#ffffff', ink: '#8b92a6', text: '#1e2238' },
-  gray: { fill: '#e6e8f0', ink: '#555c70', text: '#1e2238' },
-  red: { fill: '#ffc7c2', ink: '#cf363c', text: '#1e2238' },
-  orange: { fill: '#ffc899', ink: '#c95c16', text: '#1e2238' },
-  yellow: { fill: '#ffea89', ink: '#a77009', text: '#1e2238' },
-  green: { fill: '#b1edcc', ink: '#178359', text: '#1e2238' },
-  teal: { fill: '#a3ece4', ink: '#0d7d74', text: '#1e2238' },
-  blue: { fill: '#bfdfff', ink: '#2361be', text: '#1e2238' },
-  purple: { fill: '#d6c6ff', ink: '#7342ce', text: '#1e2238' },
-  pink: { fill: '#ffc4dc', ink: '#c73b7e', text: '#1e2238' },
-  // Row 2: FigJam bold / vivid tones
-  black: { fill: '#222638', ink: '#121420', text: '#ffffff', bold: true },
-  'gray-bold': { fill: '#666d82', ink: '#464c5e', text: '#ffffff', bold: true },
-  'red-bold': { fill: '#e5484d', ink: '#b42329', text: '#ffffff', bold: true },
-  'orange-bold': { fill: '#f07c24', ink: '#c0550a', text: '#ffffff', bold: true },
-  'yellow-bold': { fill: '#f2b824', ink: '#b58107', text: '#1e2238', bold: true },
-  'green-bold': { fill: '#1f9d63', ink: '#136e44', text: '#ffffff', bold: true },
-  'teal-bold': { fill: '#0d9488', ink: '#08675f', text: '#ffffff', bold: true },
-  'blue-bold': { fill: '#2f74e0', ink: '#1c50a8', text: '#ffffff', bold: true },
-  'purple-bold': { fill: '#7c4dff', ink: '#572bc7', text: '#ffffff', bold: true },
-  'pink-bold': { fill: '#db3f8c', ink: '#a62364', text: '#ffffff', bold: true },
-};
-
-export function bounds(boxes: Rect[]): Rect {
-  const x = Math.min(...boxes.map((box) => box.x));
-  const y = Math.min(...boxes.map((box) => box.y));
-  return {
-    x,
-    y,
-    width: Math.max(...boxes.map((box) => box.x + box.width)) - x,
-    height: Math.max(...boxes.map((box) => box.y + box.height)) - y,
-  };
-}
-
-export function center(box: Rect): Point {
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-}
-
-export function bezierPoint(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
-  const u = 1 - t;
-  const tt = t * t;
-  const uu = u * u;
-  return {
-    x: uu * u * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + tt * t * p3.x,
-    y: uu * u * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + tt * t * p3.y,
-  };
-}
-
-function bezierTangent(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
-  const u = 1 - t;
-  return {
-    x: 3 * u * u * (p1.x - p0.x) + 6 * u * t * (p2.x - p1.x) + 3 * t * t * (p3.x - p2.x),
-    y: 3 * u * u * (p1.y - p0.y) + 6 * u * t * (p2.y - p1.y) + 3 * t * t * (p3.y - p2.y),
-  };
-}
-
-export function curve(from: Rect, to: Rect): EdgeRoute {
-  const a = center(from);
-  const b = center(to);
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const horizontal =
-    Math.abs(dx) - (from.width + to.width) / 2 >= Math.abs(dy) - (from.height + to.height) / 2;
-  const sx = horizontal ? Math.sign(dx || 1) : 0;
-  const sy = horizontal ? 0 : Math.sign(dy || 1);
-  const start = { x: a.x + (sx * from.width) / 2, y: a.y + (sy * from.height) / 2 };
-  const end = { x: b.x - (sx * to.width) / 2, y: b.y - (sy * to.height) / 2 };
-  const span = Math.max(24, Math.abs(horizontal ? end.x - start.x : end.y - start.y) / 2);
-  const c1 = { x: start.x + sx * span, y: start.y + sy * span };
-  const c2 = { x: end.x - sx * span, y: end.y - sy * span };
-  const mid = bezierPoint(start, c1, c2, end, 0.5);
-  const path = `M${start.x},${start.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${end.x},${end.y}`;
-  return { path, mid, start, end, c1, c2 };
-}
-
-export function getBox(elements: BoardElements, id?: string): BoxElement | undefined {
-  const el = id ? getElement(elements, id) : undefined;
-  return el && isBox(el) ? el : undefined;
-}
-
-export function connection(elements: BoardElements, edge: ConnectorElement): EdgeRoute | undefined {
-  const from = getBox(elements, edge.fromId);
-  const to = getBox(elements, edge.toId);
-  if (from && to) return curve(from, to);
-  return undefined;
-}
+export { bezierPoint, bounds, center, connection, curve, getBox, type EdgeRoute, type Rect };
 
 const LABEL_PAD_X = 20;
 const LABEL_PAD_Y = 10;

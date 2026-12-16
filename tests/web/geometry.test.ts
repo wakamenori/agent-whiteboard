@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardElements, ConnectorElement } from '../../src/shared';
-import { resize } from '../../src/web/canvas/actions';
-import { connection, resolveEdgeLabelPositions, snapTarget } from '../../src/web/canvas/geometry';
+import { resize } from '../../src/web/board/canvas/actions';
+import {
+  connection,
+  resolveEdgeLabelPositions,
+  snapTarget,
+} from '../../src/web/board/canvas/geometry';
 
 describe('resolveEdgeLabelPositions', () => {
   it('keeps an unobstructed connector label at the curve midpoint', () => {

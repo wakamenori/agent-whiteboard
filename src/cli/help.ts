@@ -1,4 +1,4 @@
-import { DEFAULT_PORT } from '../server/app';
+import { DEFAULT_PORT } from '../server/daemon';
 import {
   COLOR_TOKENS,
   ConnectorHeadSchema,

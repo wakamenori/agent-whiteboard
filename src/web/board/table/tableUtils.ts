@@ -1,12 +1,11 @@
 import {
-  getElement,
+  getSectionTitle,
+  propertyValue,
   type BoardElements,
   type CardElement,
   type LabelDefinition,
   type PropertyDefinition,
-  type PropertyPatchValue,
-  type PropertyType,
-} from '../shared';
+} from '../../../shared';
 
 export type SortKey = 'text' | 'section' | 'labels' | `prop:${string}`;
 export type CardSort = { key: SortKey; direction: 'asc' | 'desc' };
@@ -17,29 +16,6 @@ export function filterCardsByLabels(cards: CardElement[], filter: LabelFilter) {
   if (!filter.length) return cards;
   const selected = new Set(filter);
   return cards.filter((card) => card.labelIds?.some((id) => selected.has(id)));
-}
-
-export function parsePropertyInput(
-  type: PropertyType,
-  raw: string,
-): { ok: true; value: PropertyPatchValue } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: null };
-  if (type === 'text') return { ok: true, value: raw };
-  const value = Number(trimmed);
-  if (!Number.isFinite(value) || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) {
-    return { ok: false, error: 'Enter a finite number' };
-  }
-  return { ok: true, value };
-}
-
-export function sectionTitle(card: CardElement, elements: BoardElements) {
-  const section = card.sectionId && getElement(elements, card.sectionId);
-  return section && section.type === 'section' ? section.title : undefined;
-}
-
-export function propertyValue(card: CardElement, id: string) {
-  return card.properties && Object.hasOwn(card.properties, id) ? card.properties[id] : undefined;
 }
 
 export function sortCards(
@@ -63,7 +39,7 @@ export function sortCards(
   }
   const value = (card: CardElement) => {
     if (key === 'text') return card.text;
-    if (key === 'section') return sectionTitle(card, elements);
+    if (key === 'section') return getSectionTitle(card, elements);
     if (key === 'labels') return labelNames.get(card.id);
     return property && propertyValue(card, property.id);
   };

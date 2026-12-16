@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveShortcut, type ShortcutKeyEvent } from '../../src/web/canvas/shortcuts';
+import { resolveShortcut, type ShortcutKeyEvent } from '../../src/web/board/canvas/shortcuts';
 
 const press = (key: string, modifiers: Partial<ShortcutKeyEvent> = {}) =>
   resolveShortcut({

@@ -1,12 +1,12 @@
 import { createEffect, createSignal, onSettled, Show } from 'solid-js';
-import { navigate } from './api';
-import { BoardForm } from './BoardForm';
+import { navigate } from '../ui/api';
+import { BoardForm } from '../ui/BoardForm';
+import { Icon } from '../ui/icons';
 import { Canvas } from './canvas/Canvas';
 import { CardInspector } from './canvas/CardInspector';
 import { createViewport } from './canvas/viewport';
-import { Icon } from './icons';
 import { createSession } from './session';
-import { TableView } from './TableView';
+import { TableView } from './table/TableView';
 
 export function Board(props: { id: string }) {
   const session = createSession(props.id);
@@ -38,7 +38,32 @@ export function Board(props: { id: string }) {
       window.prompt('Copy Board ID', props.id);
     }
   }
-  onSettled(() => () => window.clearTimeout(timer));
+  onSettled(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (
+        event.isComposing ||
+        event.altKey ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.key.toLowerCase() !== 'z' ||
+        !session.board()
+      ) {
+        return;
+      }
+      if (
+        event.target instanceof Element &&
+        event.target.closest('textarea,input,select,dialog,[contenteditable]')
+      ) {
+        return;
+      }
+      event.preventDefault();
+      session.travel(event.shiftKey);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  });
 
   return (
     <main class="board">
@@ -56,9 +81,9 @@ export function Board(props: { id: string }) {
       >
         {(doc) => (
           <>
-            <Show when={!table()} fallback={<TableView session={session} />}>
-              <Canvas session={session} viewport={viewport} />
-              <CardInspector session={session} />
+            <Show when={!table()} fallback={<TableView board={doc} session={session} />}>
+              <Canvas board={doc} session={session} viewport={viewport} />
+              <CardInspector board={doc} session={session} />
             </Show>
             <header class="topbar">
               <div class="panel identity">

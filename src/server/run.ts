@@ -1,25 +1,13 @@
-import { createWhiteboardServer, DEFAULT_PORT } from './app';
+import { createWhiteboardServer } from './app';
+import { resolveDataDir, resolvePortConfig, type PortConfig } from './daemon';
 import { removeServerInfoIfOwned, writeServerInfo } from './runtime';
-import { resolveDataDir } from './store';
+
+export type { PortConfig };
+export { resolvePortConfig };
 
 export interface RunServerFlags {
   port?: string;
   'data-dir'?: string;
-}
-
-export interface PortConfig {
-  port: number;
-  /** True when the user explicitly set `--port` or `WB_PORT`. */
-  explicit: boolean;
-}
-
-/** `--port`, then `WB_PORT`, then the default. */
-export function resolvePortConfig(flag?: string): PortConfig {
-  const explicitValue = flag ?? (process.env.WB_PORT || undefined);
-  const value = explicitValue ?? String(DEFAULT_PORT);
-  const port = Number(value);
-  if (!/^\d+$/.test(value) || port > 65535) throw new Error(`invalid port "${value}"`);
-  return { port, explicit: explicitValue !== undefined };
 }
 
 /** Runs the server in this process until SIGINT or SIGTERM. */

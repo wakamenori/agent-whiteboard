@@ -10,9 +10,10 @@ import {
   type BoardOperation,
   type BoxElement,
   type Point,
-} from '../../shared';
+} from '../../../shared';
 import { center, sectionAt, type Rect } from './geometry';
-import type { Layout } from './Toolbar';
+
+export type Layout = 'LR' | 'TB' | 'grid';
 
 export function expanded(elements: BoardElements, items: BoardElement[]) {
   const ids = new Set(
