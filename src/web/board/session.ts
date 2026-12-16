@@ -228,6 +228,7 @@ export function createSession(id: string) {
     if (isNoOp || commit(change, false)) {
       (redo ? setFuture : setPast)(stack.slice(0, -1));
       (redo ? setPast : setFuture)((entries) => [...entries, entry]);
+      flushSignals();
     }
   }
 

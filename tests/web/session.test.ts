@@ -242,17 +242,26 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
     expect(merged.elements.item).toMatchObject({ type: 'text', text: 'Replaced as plain text' });
   });
 
-  it('preserves concurrent metadata edits in metadataDiff', () => {
-    const before = createBoardDocument({ title: 'Initial', project: 'proj-a' });
-    const after = applyBoardMetaPatch(before, { title: 'User Title', project: 'proj-b' });
-    const live = applyBoardMetaPatch(after, { title: 'Agent Title' });
+  it('preserves concurrent metadata edits and clears unassigned projects in metadataDiff', () => {
+    const beforeAssigned = createBoardDocument({ title: 'Initial', project: 'proj-a' });
+    const afterAssigned = applyBoardMetaPatch(beforeAssigned, {
+      title: 'User Title',
+      project: 'proj-b',
+    });
+    const liveAssigned = applyBoardMetaPatch(afterAssigned, { title: 'Agent Title' });
+    expect(metadataDiff(afterAssigned, beforeAssigned, liveAssigned)).toEqual({
+      project: 'proj-a',
+    });
 
-    const diff = metadataDiff(
-      after,
-      { title: before.title, project: before.project ?? null },
-      live,
-    );
-    expect(diff).toEqual({ project: 'proj-a' });
+    const beforeUnassigned = createBoardDocument({ title: 'Initial' });
+    const afterSetProject = applyBoardMetaPatch(beforeUnassigned, {
+      title: 'User Title',
+      project: 'proj-b',
+    });
+    const liveConcurrentTitle = applyBoardMetaPatch(afterSetProject, { title: 'Agent Title' });
+    expect(metadataDiff(afterSetProject, beforeUnassigned, liveConcurrentTitle)).toEqual({
+      project: null,
+    });
   });
 
   it('deletes a newly created node when undoing a batch that also repointed an existing connector to it', () => {
@@ -836,5 +845,59 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     // When Canvas capture-phase listener sees an active gesture(), it calls event.preventDefault(),
     // causing Board's bubble-phase listener to ignore Cmd/Ctrl+Z mid-drag.
     expect(matchHistoryShortcut({ ...baseEvent, defaultPrevented: true })).toBeNull();
+  });
+
+  it('undoes and redoes setting and clearing project metadata on an unassigned board end-to-end', async () => {
+    let serverBoard = createBoardDocument({ title: 'Unassigned Board' });
+    const patches: UpdateBoardMetaInput[] = [];
+
+    installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        patches.push(patch);
+        serverBoard = applyBoardMetaPatch(serverBoard, patch);
+        return new Response(JSON.stringify({ board: serverBoard }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
+    });
+
+    let dispose!: () => void;
+    const session = createRoot((d) => {
+      dispose = d;
+      return createSession(serverBoard.id);
+    });
+    onTestFinished(() => dispose());
+    flush();
+
+    for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+    expect(session.board()?.project).toBeUndefined();
+
+    // 1. Assign project on unassigned board -> Undo must send { project: null } -> Redo restores 'alpha'
+    session.rename('Unassigned Board', 'alpha');
+    expect(session.board()?.project).toBe('alpha');
+    session.travel(false);
+    expect(session.board()?.project).toBeUndefined();
+    session.travel(true);
+    expect(session.board()?.project).toBe('alpha');
+
+    // 2. Clear project back to unassigned -> Undo restores 'alpha' -> Redo sends { project: null }
+    session.rename('Unassigned Board', '');
+    expect(session.board()?.project).toBeUndefined();
+    session.travel(false);
+    expect(session.board()?.project).toBe('alpha');
+    session.travel(true);
+    expect(session.board()?.project).toBeUndefined();
+
+    for (let i = 0; i < 50 && patches.length < 6; i++) await sleep(10);
+    expect(patches).toEqual([
+      { project: 'alpha' },
+      { project: null },
+      { project: 'alpha' },
+      { project: null },
+      { project: 'alpha' },
+      { project: null },
+    ]);
+    expect(serverBoard.project).toBeUndefined();
   });
 });

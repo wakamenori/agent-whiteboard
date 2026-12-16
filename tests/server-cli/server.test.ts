@@ -703,9 +703,13 @@ describe('dataDir lifetime lock and revision compatibility', () => {
       for (let round = 0; round < 10; round++) {
         await mkdir(evictDir, { recursive: true });
         const oldMarker = path.join(evictDir, 'crashed.owner');
-        await writeFile(oldMarker, '1');
-        await utimes(oldMarker, pastTime, pastTime);
-        await utimes(evictDir, pastTime, pastTime);
+        // Alternate between fresh dead-PID markers (exercising immediate dead-PID eviction)
+        // and aged markers (exercising mtime-based stale eviction).
+        await writeFile(oldMarker, round % 2 === 0 ? '999999999' : '1');
+        if (round % 2 === 1) {
+          await utimes(oldMarker, pastTime, pastTime);
+          await utimes(evictDir, pastTime, pastTime);
+        }
         await writeFile(
           path.join(dataDir, 'boards.lock'),
           JSON.stringify({ pid: 999_999_999, token: `dead_${round}`, lockPort: 1, acquiredAt: 1 }),
