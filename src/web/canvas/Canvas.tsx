@@ -6,7 +6,7 @@ import {
 } from '../../shared';
 import { createLabels } from '../LabelEditor';
 import type { Session } from '../session';
-import { arrange, duplicate, expanded, moveOperations, resize } from './actions';
+import { adopt, arrange, duplicate, expanded, membershipOperations, moveOperations, outerParent, resize } from './actions';
 import { Box, content, Edge, position } from './Elements';
 import { bounds, center, connection, curve, getBox, resolveEdgeLabelPositions, sectionAt, snapTarget, type Rect } from './geometry';
 import { Properties, shortcuts, Toolbar, type Tool } from './Toolbar';
@@ -120,10 +120,12 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       id, ...size, x: Math.round(at.x - size.width / 2), y: Math.round(at.y - size.height / 2),
       sectionId: sectionAt(elements(), at),
     };
+    if (type === 'section') common.sectionId = outerParent(elements(), common);
     const element: UpsertElementInput = type === 'section' ? { ...common, type, title: 'Section' }
       : type === 'shape' ? { ...common, type, text: '', shape: kind() }
       : { ...common, type, text: '' };
-    if (commit([{ op: 'upsert', element }])) {
+    const contents = type === 'section' ? membershipOperations(elements(), common) : [];
+    if (commit([{ op: 'upsert', element }, ...contents])) {
       choose('select');
       select([id]);
       setEditing(getElement(elements(), id));
@@ -205,7 +207,7 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
       return;
     }
     if (!selection().includes(item.id)) select([item.id]);
-    if (isBox(item)) begin({ ...base, type: 'move', boxes: expanded(elements(), selected()).filter(isBox) });
+    if (isBox(item)) begin({ ...base, type: 'move', boxes: expanded(adopt(elements(), selected()), selected()).filter(isBox) });
   }
 
   function move(event: PointerEvent) {

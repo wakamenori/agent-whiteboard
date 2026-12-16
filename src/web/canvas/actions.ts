@@ -11,7 +11,59 @@ export function expanded(elements: BoardElements, items: BoardElement[]) {
   return Object.values(elements).filter(e => ids.has(e.id));
 }
 
+type Area = Rect & Pick<BoxElement, 'id' | 'sectionId'>;
+
+const encloses = (outer: Rect, inner: Rect) => inner.x >= outer.x && inner.y >= outer.y
+  && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
+
+/** The closest parent that the section does not enclose. A section started inside another one may outgrow it. */
+export function outerParent(elements: BoardElements, section: Area): string | null {
+  let id = section.sectionId ?? null;
+  while (id) {
+    const parent = getElement(elements, id);
+    if (!parent || !isBox(parent) || !encloses(section, parent)) break;
+    id = parent.sectionId ?? null;
+  }
+  return id;
+}
+
+/** Boxes fully inside a section that share its parent. Contents of inner sections stay with those sections. */
+function enclosed(elements: BoardElements, section: Area) {
+  return Object.values(elements).filter(isBox).filter(e => e.id !== section.id
+    && (e.sectionId ?? null) === (section.sectionId ?? null) && encloses(section, e));
+}
+
+/** Treats everything the given sections enclose as their contents, even if it was never assigned to them. */
+export function adopt(elements: BoardElements, items: BoardElement[]): BoardElements {
+  const result = { ...elements };
+  // Inner sections claim their contents before the sections around them do.
+  const sections = items.filter(isBox).filter(e => e.type === 'section')
+    .sort((a, b) => a.width * a.height - b.width * b.height);
+  for (const { id } of sections) {
+    const current = getElement(result, id);
+    if (!current || !isBox(current)) continue;
+    const section = { ...current, sectionId: outerParent(result, current) };
+    result[id] = section;
+    for (const e of enclosed(result, section)) result[e.id] = { ...e, sectionId: id };
+  }
+  return result;
+}
+
+/** Updates what belongs to a section after its area was created or changed. */
+export function membershipOperations(elements: BoardElements, section: Area): BoardOperation[] {
+  const left = Object.values(elements).filter(isBox).filter(e => {
+    const { x, y } = center(e);
+    return e.sectionId === section.id && (x < section.x || y < section.y
+      || x > section.x + section.width || y > section.y + section.height);
+  });
+  return [
+    ...enclosed(elements, section).map((e): BoardOperation => ({ op: 'update', id: e.id, patch: { sectionId: section.id } })),
+    ...left.map((e): BoardOperation => ({ op: 'update', id: e.id, patch: { sectionId: section.sectionId ?? null } })),
+  ];
+}
+
 export function duplicate(elements: BoardElements, items: BoardElement[]) {
+  elements = adopt(elements, items);
   const originals = expanded(elements, items);
   const copies = new Map(originals.map(e => [e.id, e.type + '_' + nanoid(10)]));
   for (const e of Object.values(elements)) {
@@ -65,16 +117,23 @@ export function resize(box: BoxElement, handle: string, delta: Point): BoxElemen
 export function moveOperations(elements: BoardElements, moved: BoardElements, resizing: boolean): BoardOperation[] {
   const moving = new Set(Object.keys(moved));
   const operations: BoardOperation[] = [];
-  for (const e of Object.values(moved).filter(isBox)) {
+  const depth = (e: BoxElement) => getAncestorSectionIds(moved, e.id).length;
+  // Parents go first, so that a section leaves one it used to be in before taking it in.
+  for (const e of Object.values(moved).filter(isBox).sort((a, b) => depth(a) - depth(b))) {
     const current = getElement(elements, e.id);
     if (!current || !isBox(current)) continue;
     const { x, y, width, height } = e;
     const patch: Partial<Rect> & { sectionId?: string | null } = resizing ? { x, y, width, height } : { x, y };
-    if (!resizing && !(e.sectionId && moving.has(e.sectionId))) {
-      const sectionId = sectionAt(elements, center(e), moving);
-      if (sectionId !== (e.sectionId ?? null)) patch.sectionId = sectionId;
-    }
+    const movesWithParent = !!e.sectionId && moving.has(e.sectionId);
+    let sectionId = resizing || movesWithParent ? e.sectionId ?? null : sectionAt(elements, center(e), moving);
+    if (e.type === 'section' && !movesWithParent) sectionId = outerParent(elements, { ...e, sectionId });
+    if (sectionId !== (current.sectionId ?? null)) patch.sectionId = sectionId;
     operations.push({ op: 'update', id: e.id, patch });
+    if (e.type === 'section' && !movesWithParent) {
+      // Contents that move along keep their place in the section, so only the others can join or leave it.
+      const others = Object.fromEntries(Object.entries(elements).filter(([id]) => !moving.has(id)));
+      operations.push(...membershipOperations(others, { ...e, sectionId }));
+    }
   }
   return operations;
 }
