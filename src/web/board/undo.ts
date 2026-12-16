@@ -267,6 +267,7 @@ export function restore(
     operations.push(op);
   };
 
+  // Phase 1: Ensure property definitions required by `to` exist with compatible types.
   const fromProps = new Map(getBoardProperties(from).map((prop) => [prop.id, prop]));
   const toProps = new Map(getBoardProperties(to).map((prop) => [prop.id, prop]));
   for (const [id, toProp] of toProps) {
@@ -293,6 +294,7 @@ export function restore(
     }
   }
 
+  // Phase 2: Ensure label definitions required by `to` exist.
   const fromLabels = new Map(getBoardLabels(from).map((label) => [label.id, label]));
   const toLabels = new Map(getBoardLabels(to).map((label) => [label.id, label]));
   for (const [id, toLabel] of toLabels) {
@@ -328,6 +330,8 @@ export function restore(
     }
   }
 
+  // Phase 3 (Pass A): Delete same-ID elements whose `type` changed between `from` and `to`,
+  // provided the element was not concurrently modified and no third-party element depends on it.
   for (const [id, fromEl] of Object.entries(from.elements)) {
     const toEl = getElement(to.elements, id);
     if (!toEl || fromEl.type === toEl.type) continue;
@@ -358,6 +362,9 @@ export function restore(
     }
   }
 
+  // Phase 4 (Pass B): Upsert restored elements and update surviving elements in `to` creation order.
+  // Running updates BEFORE pure deletions repoints existing connectors and moves children out of
+  // sections before Phase 5 deletes elements that were only present in `from`.
   for (const element of inCreationOrder(to.elements, Object.values(to.elements))) {
     const { id } = element;
     const old = getElement(from.elements, id);
@@ -512,6 +519,8 @@ export function restore(
       Object.assign(patch, { [field]: toVal });
     }
 
+    // Pin dimensions when text/shape/fontSize changes so `fitToText` neither drifts uncontested
+    // user dimensions nor overwrites a concurrent third-party resize.
     if (
       isBox(element) &&
       isBox(liveBeforeBatch) &&
@@ -532,6 +541,7 @@ export function restore(
       }
     }
 
+    // Pin `zIndex` on section updates so `raiseAboveParentSection` cannot drift uncontested zIndex.
     if (
       element.type === 'section' &&
       Object.keys(patch).length > 0 &&
@@ -546,6 +556,8 @@ export function restore(
     }
   }
 
+  // Phase 5 (Pass C): Delete uncontested elements present in `from` and absent in `to`,
+  // keeping any node/section that a surviving element in `working` still depends on.
   const candidateDeleteIds = new Set(
     [...uncontestedPureDeleteIds].filter((id) => getElement(working.elements, id) !== undefined),
   );
@@ -577,6 +589,7 @@ export function restore(
     }
   }
 
+  // Phase 6: Delete definitions removed in `to` that are untouched and unused in `working`.
   for (const [id, fromProp] of fromProps) {
     if (toProps.has(id)) continue;
     const liveProp = getBoardProperties(working).find((prop) => prop.id === id);

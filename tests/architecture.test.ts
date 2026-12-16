@@ -25,6 +25,11 @@ function isFsBuiltinSpecifier(specifier: string): boolean {
   return bare === 'fs' || bare.startsWith('fs/');
 }
 
+function isModuleBuiltinSpecifier(specifier: string): boolean {
+  const bare = specifier.startsWith('node:') ? specifier.slice(5) : specifier;
+  return bare === 'module' || bare.startsWith('module/');
+}
+
 function packageRootName(specifier: string): string {
   if (specifier.startsWith('@')) {
     const parts = specifier.split('/');
@@ -48,6 +53,21 @@ const BOARD_SLICE_SHARED_TARGETS = new Set([
 ]);
 
 const PURE_BOARD_LOGIC_FILES = new Set(['src/web/board/undo.ts', 'src/web/board/card.ts']);
+
+const PURE_CANVAS_LOGIC_FILES = new Set([
+  'src/web/board/canvas/actions.ts',
+  'src/web/board/canvas/geometry.ts',
+  'src/web/board/canvas/shortcuts.ts',
+]);
+
+const DIRECT_BOARD_ROOT_FILES = new Set([
+  'src/web/board/Board.tsx',
+  'src/web/board/session.ts',
+  'src/web/board/undo.ts',
+  'src/web/board/card.ts',
+  'src/web/board/PropertyEditor.tsx',
+  'src/web/board/LabelEditor.tsx',
+]);
 
 interface ImportRef {
   specifier: string;
@@ -88,16 +108,21 @@ function resolveRelativeTarget(
   return null;
 }
 
-function unwrapParens(node: Record<string, unknown>): Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function unwrapCastWrappers(node: Record<string, unknown>): Record<string, unknown> {
   let current = node;
-  while (current.type === 'ParenthesizedExpression' && isRecord(current.expression)) {
+  while (
+    (current.type === 'ParenthesizedExpression' ||
+      current.type === 'TSNonNullExpression' ||
+      current.type === 'TSSatisfiesExpression') &&
+    isRecord(current.expression)
+  ) {
     current = current.expression;
   }
   return current;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }
 
 function walkAst(node: unknown, visit: (entry: Record<string, unknown>) => void): void {
@@ -116,7 +141,7 @@ function walkAst(node: unknown, visit: (entry: Record<string, unknown>) => void)
 }
 
 const TEST_RUNNER_ROOTS = new Set(['describe', 'it', 'test', 'suite']);
-const FORBIDDEN_TEST_MODIFIERS = new Set(['only', 'skip', 'todo', 'skipIf']);
+const FORBIDDEN_TEST_MODIFIERS = new Set(['only', 'skip', 'todo', 'skipIf', 'runIf']);
 
 function isTestRunnerRoot(node: Record<string, unknown>): boolean {
   if (node.type === 'Identifier' && typeof node.name === 'string') {
@@ -131,6 +156,32 @@ function isTestRunnerRoot(node: Record<string, unknown>): boolean {
   return false;
 }
 
+function extractPropertyName(node: Record<string, unknown>): string | null {
+  if (!node.computed && isRecord(node.property) && typeof node.property.name === 'string') {
+    return node.property.name;
+  }
+  if (node.computed && isRecord(node.property) && typeof node.property.value === 'string') {
+    return node.property.value;
+  }
+  return null;
+}
+
+/** Ensures every file under `src/` lives in an explicitly governed decision-owner directory. */
+function classifySourceFile(filePosix: string): string | null {
+  if (!filePosix.startsWith('src/')) return null;
+  if (/^src\/shared\/[^/]+\.ts$/.test(filePosix)) return null;
+  if (/^src\/server\/[^/]+\.ts$/.test(filePosix)) return null;
+  if (/^src\/cli\/[^/]+\.ts$/.test(filePosix)) return null;
+  if (filePosix === 'src/web/main.tsx' || filePosix === 'src/web/styles.css') return null;
+  if (/^src\/web\/ui\/[^/]+\.tsx?$/.test(filePosix)) return null;
+  if (/^src\/web\/drawing\/[^/]+\.tsx?$/.test(filePosix)) return null;
+  if (/^src\/web\/home\/[^/]+\.tsx?$/.test(filePosix)) return null;
+  if (DIRECT_BOARD_ROOT_FILES.has(filePosix)) return null;
+  if (/^src\/web\/board\/canvas\/[^/]+\.tsx?$/.test(filePosix)) return null;
+  if (/^src\/web\/board\/table\/[^/]+\.tsx?$/.test(filePosix)) return null;
+  return `Unclassified source module "${filePosix}"; place every src/ file inside an explicitly governed layer (src/shared/*, src/server/*, src/cli/*, or src/web/{ui,drawing,home,board/{.,canvas,table}}).`;
+}
+
 function checkEdgeAllowed(
   fromPosix: string,
   specifier: string,
@@ -140,12 +191,14 @@ function checkEdgeAllowed(
   const isNode = !isInternal && isNodeBuiltinSpecifier(specifier);
   const pkg = !isInternal && !isNode ? packageRootName(specifier) : null;
 
-  // 1. Enforce `node:` prefix whenever Node builtins are imported anywhere in the repo.
   if (isNode && !specifier.startsWith('node:')) {
     return `Bare Node builtin "${specifier}" is forbidden; use "node:${specifier}" (if this layer allows Node APIs).`;
   }
 
-  // 2. Outside `src/shared/**`, internal imports into `src/shared/**` MUST go through `src/shared/index.ts`.
+  if (fromPosix.startsWith('src/') && isNode && isModuleBuiltinSpecifier(specifier)) {
+    return `"${specifier}" (createRequire) is forbidden in src/** because it can bypass static module boundaries.`;
+  }
+
   if (
     resolvedInternal &&
     resolvedInternal.startsWith('src/shared/') &&
@@ -155,7 +208,6 @@ function checkEdgeAllowed(
     return `Direct import of "${resolvedInternal}" bypasses the shared domain public boundary; import from "src/shared" (src/shared/index.ts) instead.`;
   }
 
-  // 3. Layer-specific rules
   if (fromPosix.startsWith('src/shared/')) {
     if (isNode) {
       return `Node builtin "${specifier}" is forbidden in src/shared/** (pure runtime-agnostic domain core). Move OS/IO work to src/server/** or src/cli/**.`;
@@ -220,7 +272,6 @@ function checkEdgeAllowed(
       return `External package "${specifier}" is not allowed in src/web/** (allowed: solid-js, @solidjs/web, nanoid, zod).`;
     }
 
-    // Pure `.ts` modules inside drawing / board slices must never depend on `.tsx` view components.
     if (fromPosix.endsWith('.ts') && resolvedInternal?.endsWith('.tsx')) {
       return `Pure TypeScript module "${fromPosix}" cannot import JSX component "${resolvedInternal}" (.ts -> .tsx forbidden); extract shared types/functions into a .ts module.`;
     }
@@ -276,6 +327,12 @@ function checkEdgeAllowed(
     }
 
     if (fromPosix.startsWith('src/web/board/canvas/')) {
+      if (
+        PURE_CANVAS_LOGIC_FILES.has(fromPosix) &&
+        (pkg === 'solid-js' || pkg === '@solidjs/web')
+      ) {
+        return `Pure canvas logic module "${fromPosix}" cannot import "${specifier}"; keep geometry, actions, and shortcuts framework-free.`;
+      }
       const allowed =
         resolvedInternal === 'src/shared/index.ts' ||
         resolvedInternal?.startsWith('src/web/ui/') ||
@@ -316,24 +373,27 @@ function checkEdgeAllowed(
       return null;
     }
 
-    if (fromPosix.startsWith('src/web/board/')) {
+    if (DIRECT_BOARD_ROOT_FILES.has(fromPosix)) {
       const allowed =
         resolvedInternal === 'src/shared/index.ts' ||
         resolvedInternal?.startsWith('src/web/ui/') ||
         resolvedInternal?.startsWith('src/web/drawing/') ||
         (resolvedInternal !== null &&
-          resolvedInternal.startsWith('src/web/board/') &&
-          resolvedInternal !== 'src/web/board/Board.tsx' &&
-          !resolvedInternal.startsWith('src/web/board/canvas/') &&
-          !resolvedInternal.startsWith('src/web/board/table/'));
+          DIRECT_BOARD_ROOT_FILES.has(resolvedInternal) &&
+          resolvedInternal !== 'src/web/board/Board.tsx');
       if (resolvedInternal && !allowed) {
         return `Shared board module "${fromPosix}" cannot import "${resolvedInternal}"; only Board.tsx composes canvas/ and table/ slices.`;
       }
       return null;
     }
+
+    return `Unclassified web module "${fromPosix}"; place web files in ui/, drawing/, home/, or board/.`;
   }
 
-  // 4. Test layer boundaries
+  if (fromPosix.startsWith('src/')) {
+    return `Unclassified source module "${fromPosix}"; place source files in shared/, server/, cli/, or web/.`;
+  }
+
   if (fromPosix.startsWith('tests/shared/')) {
     if (isNode) {
       return `tests/shared/** ("${fromPosix}") tests pure domain invariants and must not import Node builtin "${specifier}".`;
@@ -378,6 +438,11 @@ export function auditArchitecture(workspace: WorkspaceFiles): string[] {
   const knownPaths = new Set(workspace.files.keys());
 
   for (const [filePosix, source] of workspace.files) {
+    const classificationProblem = classifySourceFile(filePosix);
+    if (classificationProblem) {
+      violations.push(`${filePosix}:1: ${classificationProblem}`);
+    }
+
     if (!filePosix.endsWith('.ts') && !filePosix.endsWith('.tsx')) continue;
 
     const parsed = parseSync(filePosix, source);
@@ -388,7 +453,6 @@ export function auditArchitecture(workspace: WorkspaceFiles): string[] {
     const isSrc = filePosix.startsWith('src/');
     const isTest = filePosix.startsWith('tests/');
 
-    // 1. `src/shared/index.ts` must remain a pure re-export barrel with zero implementation logic.
     if (filePosix === 'src/shared/index.ts') {
       for (const stmt of parsed.program.body) {
         const record: unknown = stmt;
@@ -407,9 +471,14 @@ export function auditArchitecture(workspace: WorkspaceFiles): string[] {
       }
     }
 
-    // 2. Loophole scan on `src/**`: forbid inline linter/TS suppressions.
     if (isSrc) {
       for (const comment of parsed.comments) {
+        if (comment.type === 'Line' && /^\s*\/\s*<reference\b/.test(comment.value)) {
+          const line = lineOfOffset(source, comment.start);
+          violations.push(
+            `${filePosix}:${line}: triple-slash "<reference ... />" directives are forbidden in src/**; configure ambient types through tsconfig.{shared,node,web}.json.`,
+          );
+        }
         const match =
           /(?:^|[^A-Za-z0-9_-])(oxlint-disable|eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error)\b/.exec(
             comment.value,
@@ -423,8 +492,6 @@ export function auditArchitecture(workspace: WorkspaceFiles): string[] {
       }
     }
 
-    // 3. Collect all module references (`import`, `export ... from`, dynamic `import()`, `require()`)
-    // plus AST loophole checks (`as unknown as` in `src/**` and `.only/.skip/.todo/.skipIf` in `tests/**`).
     const imports: ImportRef[] = [];
 
     walkAst(parsed.program, (node) => {
@@ -440,56 +507,130 @@ export function auditArchitecture(workspace: WorkspaceFiles): string[] {
         imports.push({ specifier: node.source.value, offset: start });
       }
 
+      if (node.type === 'TSImportType') {
+        if (isRecord(node.source) && typeof node.source.value === 'string') {
+          imports.push({ specifier: node.source.value, offset: start });
+        } else {
+          violations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: non-literal import(...) type is forbidden.`,
+          );
+        }
+      }
+
       if (node.type === 'ImportExpression') {
         if (isRecord(node.source) && typeof node.source.value === 'string') {
           imports.push({ specifier: node.source.value, offset: start });
-        } else if (isSrc) {
+        } else {
           violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: computed dynamic import() is forbidden in src/** because it bypasses static dependency analysis.`,
+            `${filePosix}:${lineOfOffset(source, start)}: computed dynamic import() is forbidden because it bypasses static dependency analysis.`,
           );
         }
       }
 
       if (
-        node.type === 'CallExpression' &&
-        isRecord(node.callee) &&
-        node.callee.type === 'Identifier' &&
-        node.callee.name === 'require'
+        node.type === 'MemberExpression' &&
+        isRecord(node.object) &&
+        node.object.type === 'MetaProperty'
       ) {
-        if (isSrc) {
+        const metaProp = extractPropertyName(node);
+        if (metaProp === 'glob' || metaProp === 'globEager') {
           violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: CommonJS require() is forbidden in src/**; use static ESM imports.`,
+            `${filePosix}:${lineOfOffset(source, start)}: import.meta.${metaProp}() is forbidden because it bypasses explicit module dependency edges.`,
           );
-        } else if (Array.isArray(node.arguments) && isRecord(node.arguments[0])) {
-          const arg0 = node.arguments[0];
-          if (typeof arg0.value === 'string') {
-            imports.push({ specifier: arg0.value, offset: start });
+        }
+      }
+
+      if (isSrc && node.type === 'MemberExpression') {
+        const propName = extractPropertyName(node);
+        if (propName === 'getBuiltinModule') {
+          violations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: process.getBuiltinModule() is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
+          );
+        }
+      }
+
+      if (node.type === 'CallExpression' && isRecord(node.callee)) {
+        if (node.callee.type === 'Identifier' && node.callee.name === 'require') {
+          if (isSrc) {
+            violations.push(
+              `${filePosix}:${lineOfOffset(source, start)}: CommonJS require() is forbidden in src/**; use static ESM imports.`,
+            );
+          } else if (Array.isArray(node.arguments) && isRecord(node.arguments[0])) {
+            const arg0 = node.arguments[0];
+            if (typeof arg0.value === 'string') {
+              imports.push({ specifier: arg0.value, offset: start });
+            }
+          }
+        }
+
+        if (
+          node.callee.type === 'MemberExpression' &&
+          isRecord(node.callee.object) &&
+          node.callee.object.type === 'Identifier' &&
+          node.callee.object.name === 'vi'
+        ) {
+          const helperName = extractPropertyName(node.callee);
+          if (helperName === 'importActual' || helperName === 'importMock') {
+            const arg0 = Array.isArray(node.arguments) ? node.arguments[0] : undefined;
+            if (isRecord(arg0) && typeof arg0.value === 'string') {
+              imports.push({ specifier: arg0.value, offset: start });
+            } else {
+              violations.push(
+                `${filePosix}:${lineOfOffset(source, start)}: non-literal vi.${helperName}() is forbidden because it bypasses static dependency analysis.`,
+              );
+            }
+          }
+        }
+
+        if (isTest && isTestRunnerRoot(node.callee) && Array.isArray(node.arguments)) {
+          for (const arg of node.arguments) {
+            if (!isRecord(arg) || arg.type !== 'ObjectExpression' || !Array.isArray(arg.properties))
+              continue;
+            for (const prop of arg.properties) {
+              if (!isRecord(prop) || !isRecord(prop.key)) continue;
+              const keyName =
+                typeof prop.key.name === 'string'
+                  ? prop.key.name
+                  : typeof prop.key.value === 'string'
+                    ? prop.key.value
+                    : null;
+              if (keyName && FORBIDDEN_TEST_MODIFIERS.has(keyName)) {
+                violations.push(
+                  `${filePosix}:${lineOfOffset(source, start)}: "{ ${keyName}: ... }" test option is forbidden in tests/**; every committed test must run unconditionally.`,
+                );
+              }
+            }
+          }
+        }
+
+        if (isTest && node.callee.type === 'MemberExpression') {
+          const methodName = extractPropertyName(node.callee);
+          if (methodName === 'skip') {
+            violations.push(
+              `${filePosix}:${lineOfOffset(source, start)}: ".skip()" is forbidden in tests/**; every committed test must run unconditionally.`,
+            );
           }
         }
       }
 
       if (isSrc && (node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion')) {
-        const inner = isRecord(node.expression) ? unwrapParens(node.expression) : null;
+        const inner = isRecord(node.expression) ? unwrapCastWrappers(node.expression) : null;
         if (
           inner &&
           (inner.type === 'TSAsExpression' || inner.type === 'TSTypeAssertion') &&
           isRecord(inner.typeAnnotation) &&
           (inner.typeAnnotation.type === 'TSUnknownKeyword' ||
-            inner.typeAnnotation.type === 'TSAnyKeyword')
+            inner.typeAnnotation.type === 'TSAnyKeyword' ||
+            inner.typeAnnotation.type === 'TSNeverKeyword')
         ) {
           violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: double type assertion ("as unknown as ...") is forbidden in src/**; parse with a Zod schema or narrow with a type guard.`,
+            `${filePosix}:${lineOfOffset(source, start)}: double type assertion ("as unknown/never/any as ...") is forbidden in src/**; parse with a Zod schema or narrow with a type guard.`,
           );
         }
       }
 
       if (isTest && node.type === 'MemberExpression' && isRecord(node.object)) {
-        const propName =
-          !node.computed && isRecord(node.property) && typeof node.property.name === 'string'
-            ? node.property.name
-            : node.computed && isRecord(node.property) && typeof node.property.value === 'string'
-              ? node.property.value
-              : null;
+        const propName = extractPropertyName(node);
         if (propName && FORBIDDEN_TEST_MODIFIERS.has(propName) && isTestRunnerRoot(node.object)) {
           violations.push(
             `${filePosix}:${lineOfOffset(source, start)}: ".${propName}" is forbidden in tests/**; every committed test must run unconditionally.`,
@@ -581,6 +722,12 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         expectedPattern: /Node builtin "node:path" is forbidden in src\/shared/,
       },
       {
+        name: 'triple-slash reference types directive in src/shared',
+        file: 'src/shared/bad.ts',
+        code: `/// <reference types="node" />\nexport const x = 1;\n`,
+        expectedPattern: /triple-slash "<reference \.\.\. \/>" directives are forbidden in src/,
+      },
+      {
         name: 'implementation logic inside src/shared/index.ts barrel',
         file: 'src/shared/index.ts',
         code: `export * from './schema';\nexport const leakedImpl = 42;\n`,
@@ -599,6 +746,18 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         expectedPattern: /confine disk IO to store\.ts, runtime\.ts, watcher\.ts, or static\.ts/,
       },
       {
+        name: 'createRequire(node:module) bypass in src/server/app.ts',
+        file: 'src/server/app.ts',
+        code: `import { createRequire } from 'node:module';\nexport const r = createRequire;\n`,
+        expectedPattern: /"node:module" \(createRequire\) is forbidden in src/,
+      },
+      {
+        name: 'process.getBuiltinModule bypass in src/server/app.ts',
+        file: 'src/server/app.ts',
+        code: `export const fsMod = process.getBuiltinModule('node:fs');\n`,
+        expectedPattern: /process\.getBuiltinModule\(\) is forbidden in src/,
+      },
+      {
         name: 'CLI importing BoardStore directly instead of src/server/daemon.ts',
         file: 'src/cli/client.ts',
         code: `import { BoardStore } from '../server/store';\nexport const x = BoardStore;\n`,
@@ -609,6 +768,12 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         file: 'src/cli/client.ts',
         code: `import { runServer } from '../server/run';\nexport const x = runServer;\n`,
         expectedPattern: /exclusively via src\/server\/daemon\.ts/,
+      },
+      {
+        name: 'unclassified stray file under src/extra or src/web root',
+        file: 'src/web/strayHelper.ts',
+        code: `export const x = 1;\n`,
+        expectedPattern: /Unclassified source module "src\/web\/strayHelper\.ts"/,
       },
       {
         name: 'Node builtin inside browser layer src/web',
@@ -635,11 +800,30 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         expectedPattern: /board-editing state and slices .* are isolated from home/,
       },
       {
+        name: 'TSImportType import("../board/session").Session bypass from home/',
+        file: 'src/web/home/Home.tsx',
+        code: `export type Leaked = import('../board/session').Session;\n`,
+        expectedPattern: /board-editing state and slices .* are isolated from home/,
+      },
+      {
+        name: 'import.meta.glob bypass from home/',
+        file: 'src/web/home/Home.tsx',
+        code: `export const leaked = import.meta.glob('../board/*.ts');\n`,
+        expectedPattern: /import\.meta\.glob\(\) is forbidden/,
+      },
+      {
         name: 'pure undo.ts importing solid-js',
         file: 'src/web/board/undo.ts',
         code: `import { createSignal } from 'solid-js';\nexport const x = createSignal;\n`,
         expectedPattern:
           /Pure board logic "src\/web\/board\/undo\.ts" cannot import external\/UI package "solid-js"/,
+      },
+      {
+        name: 'pure canvas logic shortcuts.ts importing solid-js',
+        file: 'src/web/board/canvas/shortcuts.ts',
+        code: `import { createSignal } from 'solid-js';\nexport const x = createSignal;\n`,
+        expectedPattern:
+          /Pure canvas logic module "src\/web\/board\/canvas\/shortcuts\.ts" cannot import "solid-js"/,
       },
       {
         name: 'pure card.ts importing JSX component',
@@ -685,10 +869,11 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         expectedPattern: /inline suppression "@ts-ignore" is forbidden in src/,
       },
       {
-        name: 'double cast via unknown (as unknown as T) in src/',
+        name: 'double cast via unknown/satisfies/non-null/never in src/',
         file: 'src/cli/errors.ts',
-        code: `export const x = ('hello' as unknown) as number;\n`,
-        expectedPattern: /double type assertion \("as unknown as \.\.\."\) is forbidden in src/,
+        code: `export const x = (('hello' as unknown satisfies unknown)! as never) as number;\n`,
+        expectedPattern:
+          /double type assertion \("as unknown\/never\/any as \.\.\."\) is forbidden in src/,
       },
       {
         name: 'it.only in tests/',
@@ -697,10 +882,22 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         expectedPattern: /"\.only" is forbidden in tests/,
       },
       {
-        name: 'describe.skipIf in tests/',
+        name: 'it.runIf in tests/',
         file: 'tests/shared/bad.test.ts',
-        code: `import { describe } from 'vitest';\ndescribe.skipIf(true)('skipped', () => {});\n`,
-        expectedPattern: /"\.skipIf" is forbidden in tests/,
+        code: `import { it } from 'vitest';\nit.runIf(false)('conditional', () => {});\n`,
+        expectedPattern: /"\.runIf" is forbidden in tests/,
+      },
+      {
+        name: '{ skip: true } option object and ctx.skip() in tests/',
+        file: 'tests/shared/bad.test.ts',
+        code: `import { it } from 'vitest';\nit('opt', { skip: true }, (ctx) => { ctx.skip(); });\n`,
+        expectedPattern: /"\{ skip: \.\.\. \}" test option is forbidden in tests/,
+      },
+      {
+        name: 'computed dynamic import and vi.importActual reaching server from tests/web',
+        file: 'tests/web/bad.test.ts',
+        code: `import { vi } from 'vitest';\nexport const a = vi.importActual('../../src/server/store');\n`,
+        expectedPattern: /tests\/web\/\*\* .* cannot import server\/CLI module/,
       },
       {
         name: 'ws imported inside tests/web (breaks browser-condition Solid test project)',

@@ -13,6 +13,7 @@ import {
   type ShapeKind,
   type UpsertElementInput,
 } from '../../../shared';
+import { isEditableEventTarget, matchHistoryShortcut } from '../../ui/editKey';
 import { createLabels } from '../LabelEditor';
 import type { Session } from '../session';
 import {
@@ -51,8 +52,7 @@ type Gesture = { pointer: number; start: Point } & (
 const point = (event: MouseEvent) => ({ x: event.clientX, y: event.clientY });
 const hitId = (target: EventTarget | null) =>
   target instanceof Element ? target.closest<HTMLElement>('[data-id]')?.dataset.id : undefined;
-const editingInput = (target: EventTarget | null) =>
-  target instanceof Element && !!target.closest('textarea,input,select,dialog,[contenteditable]');
+const editingInput = (target: EventTarget | null) => isEditableEventTarget(target);
 
 export function Canvas(props: {
   board: () => BoardDocument;
@@ -464,14 +464,9 @@ export function Canvas(props: {
   }
 
   function flushNudgeBeforeHistoryShortcut(event: KeyboardEvent) {
-    if (
-      !event.isComposing &&
-      !editingInput(event.target) &&
-      !event.altKey &&
-      (event.metaKey || event.ctrlKey) &&
-      event.key.toLowerCase() === 'z'
-    ) {
+    if (matchHistoryShortcut(event)) {
       finishNudge();
+      if (gesture()) event.preventDefault();
     }
   }
 

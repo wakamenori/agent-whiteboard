@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onSettled, Show } from 'solid-js';
 import { navigate } from '../ui/api';
 import { BoardForm } from '../ui/BoardForm';
+import { matchHistoryShortcut } from '../ui/editKey';
 import { Icon } from '../ui/icons';
 import { Canvas } from './canvas/Canvas';
 import { CardInspector } from './canvas/CardInspector';
@@ -40,23 +41,11 @@ export function Board(props: { id: string }) {
   }
   onSettled(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (
-        event.isComposing ||
-        event.altKey ||
-        !(event.metaKey || event.ctrlKey) ||
-        event.key.toLowerCase() !== 'z' ||
-        !session.board()
-      ) {
-        return;
-      }
-      if (
-        event.target instanceof Element &&
-        event.target.closest('textarea,input,select,dialog,[contenteditable]')
-      ) {
-        return;
-      }
+      if (!session.board()) return;
+      const matched = matchHistoryShortcut(event);
+      if (!matched) return;
       event.preventDefault();
-      session.travel(event.shiftKey);
+      session.travel(matched.redo);
     }
     window.addEventListener('keydown', onKeyDown);
     return () => {
