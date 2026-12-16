@@ -433,219 +433,243 @@ function checkEdgeAllowed(
   return null;
 }
 
+interface SingleFileAnalysis {
+  localViolations: string[];
+  imports: ImportRef[];
+}
+
+const singleFileCache = new Map<string, { source: string; analysis: SingleFileAnalysis }>();
+
+function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysis {
+  const cached = singleFileCache.get(filePosix);
+  if (cached?.source === source) return cached.analysis;
+
+  const localViolations: string[] = [];
+  const imports: ImportRef[] = [];
+
+  const classificationProblem = classifySourceFile(filePosix);
+  if (classificationProblem) {
+    localViolations.push(`${filePosix}:1: ${classificationProblem}`);
+  }
+
+  if (!filePosix.endsWith('.ts') && !filePosix.endsWith('.tsx')) {
+    const analysis: SingleFileAnalysis = { localViolations, imports };
+    singleFileCache.set(filePosix, { source, analysis });
+    return analysis;
+  }
+
+  const parsed = parseSync(filePosix, source);
+  for (const err of parsed.errors) {
+    localViolations.push(`${filePosix}: syntax parse error: ${err.message}`);
+  }
+
+  const isSrc = filePosix.startsWith('src/');
+  const isTest = filePosix.startsWith('tests/');
+
+  if (filePosix === 'src/shared/index.ts') {
+    for (const stmt of parsed.program.body) {
+      const record: unknown = stmt;
+      if (!isRecord(record)) continue;
+      const isPureReExport =
+        record.type === 'ExportAllDeclaration' ||
+        (record.type === 'ExportNamedDeclaration' &&
+          record.declaration === null &&
+          record.source !== null);
+      if (!isPureReExport) {
+        const line = lineOfOffset(source, Number(record.start ?? 0));
+        localViolations.push(
+          `${filePosix}:${line}: src/shared/index.ts is a public barrel and must contain only re-exports; move implementation code to schema.ts, operations.ts, layout.ts, or sizing.ts.`,
+        );
+      }
+    }
+  }
+
+  if (isSrc) {
+    for (const comment of parsed.comments) {
+      if (comment.type === 'Line' && /^\s*\/\s*<reference\b/.test(comment.value)) {
+        const line = lineOfOffset(source, comment.start);
+        localViolations.push(
+          `${filePosix}:${line}: triple-slash "<reference ... />" directives are forbidden in src/**; configure ambient types through tsconfig.{shared,node,web}.json.`,
+        );
+      }
+      const match =
+        /(?:^|[^A-Za-z0-9_-])(oxlint-disable|eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error)\b/.exec(
+          comment.value,
+        );
+      if (match?.[1]) {
+        const line = lineOfOffset(source, comment.start);
+        localViolations.push(
+          `${filePosix}:${line}: inline suppression "${match[1]}" is forbidden in src/**; fix the underlying type or lint violation at the boundary.`,
+        );
+      }
+    }
+  }
+
+  walkAst(parsed.program, (node) => {
+    const start = typeof node.start === 'number' ? node.start : 0;
+
+    if (
+      (node.type === 'ImportDeclaration' ||
+        node.type === 'ExportAllDeclaration' ||
+        node.type === 'ExportNamedDeclaration') &&
+      isRecord(node.source) &&
+      typeof node.source.value === 'string'
+    ) {
+      imports.push({ specifier: node.source.value, offset: start });
+    }
+
+    if (node.type === 'TSImportType') {
+      if (isRecord(node.source) && typeof node.source.value === 'string') {
+        imports.push({ specifier: node.source.value, offset: start });
+      } else {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: non-literal import(...) type is forbidden.`,
+        );
+      }
+    }
+
+    if (node.type === 'ImportExpression') {
+      if (isRecord(node.source) && typeof node.source.value === 'string') {
+        imports.push({ specifier: node.source.value, offset: start });
+      } else {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: computed dynamic import() is forbidden because it bypasses static dependency analysis.`,
+        );
+      }
+    }
+
+    if (
+      node.type === 'MemberExpression' &&
+      isRecord(node.object) &&
+      node.object.type === 'MetaProperty'
+    ) {
+      const metaProp = extractPropertyName(node);
+      if (metaProp === 'glob' || metaProp === 'globEager') {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: import.meta.${metaProp}() is forbidden because it bypasses explicit module dependency edges.`,
+        );
+      }
+    }
+
+    if (isSrc && node.type === 'ImportSpecifier' && isRecord(node.imported)) {
+      if (node.imported.name === 'getBuiltinModule') {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: importing getBuiltinModule is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
+        );
+      }
+    }
+
+    if (isSrc && node.type === 'MemberExpression') {
+      const propName = extractPropertyName(node);
+      if (propName === 'getBuiltinModule') {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: process.getBuiltinModule() is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
+        );
+      }
+    }
+
+    if (node.type === 'CallExpression' && isRecord(node.callee)) {
+      if (node.callee.type === 'Identifier' && node.callee.name === 'require') {
+        if (isSrc) {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: CommonJS require() is forbidden in src/**; use static ESM imports.`,
+          );
+        } else if (Array.isArray(node.arguments) && isRecord(node.arguments[0])) {
+          const arg0 = node.arguments[0];
+          if (typeof arg0.value === 'string') {
+            imports.push({ specifier: arg0.value, offset: start });
+          }
+        }
+      }
+
+      if (
+        node.callee.type === 'MemberExpression' &&
+        isRecord(node.callee.object) &&
+        node.callee.object.type === 'Identifier' &&
+        (node.callee.object.name === 'vi' || node.callee.object.name === 'vitest')
+      ) {
+        const helperName = extractPropertyName(node.callee);
+        if (helperName === 'importActual' || helperName === 'importMock') {
+          const arg0 = Array.isArray(node.arguments) ? node.arguments[0] : undefined;
+          if (isRecord(arg0) && typeof arg0.value === 'string') {
+            imports.push({ specifier: arg0.value, offset: start });
+          } else {
+            localViolations.push(
+              `${filePosix}:${lineOfOffset(source, start)}: non-literal ${node.callee.object.name}.${helperName}() is forbidden because it bypasses static dependency analysis.`,
+            );
+          }
+        }
+      }
+
+      if (isTest && isTestRunnerRoot(node.callee) && Array.isArray(node.arguments)) {
+        for (const arg of node.arguments) {
+          if (!isRecord(arg) || arg.type !== 'ObjectExpression' || !Array.isArray(arg.properties))
+            continue;
+          for (const prop of arg.properties) {
+            if (!isRecord(prop) || !isRecord(prop.key)) continue;
+            const keyName =
+              typeof prop.key.name === 'string'
+                ? prop.key.name
+                : typeof prop.key.value === 'string'
+                  ? prop.key.value
+                  : null;
+            if (keyName && FORBIDDEN_TEST_MODIFIERS.has(keyName)) {
+              localViolations.push(
+                `${filePosix}:${lineOfOffset(source, start)}: "{ ${keyName}: ... }" test option is forbidden in tests/**; every committed test must run unconditionally.`,
+              );
+            }
+          }
+        }
+      }
+
+      if (isTest && node.callee.type === 'MemberExpression') {
+        const methodName = extractPropertyName(node.callee);
+        if (methodName === 'skip') {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: ".skip()" is forbidden in tests/**; every committed test must run unconditionally.`,
+          );
+        }
+      }
+    }
+
+    if (isSrc && (node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion')) {
+      const inner = isRecord(node.expression) ? unwrapCastWrappers(node.expression) : null;
+      if (
+        inner &&
+        (inner.type === 'TSAsExpression' || inner.type === 'TSTypeAssertion') &&
+        isRecord(inner.typeAnnotation) &&
+        (inner.typeAnnotation.type === 'TSUnknownKeyword' ||
+          inner.typeAnnotation.type === 'TSAnyKeyword' ||
+          inner.typeAnnotation.type === 'TSNeverKeyword')
+      ) {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: double type assertion ("as unknown/never/any as ...") is forbidden in src/**; parse with a Zod schema or narrow with a type guard.`,
+        );
+      }
+    }
+
+    if (isTest && node.type === 'MemberExpression' && isRecord(node.object)) {
+      const propName = extractPropertyName(node);
+      if (propName && FORBIDDEN_TEST_MODIFIERS.has(propName) && isTestRunnerRoot(node.object)) {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: ".${propName}" is forbidden in tests/**; every committed test must run unconditionally.`,
+        );
+      }
+    }
+  });
+
+  const analysis: SingleFileAnalysis = { localViolations, imports };
+  singleFileCache.set(filePosix, { source, analysis });
+  return analysis;
+}
+
 export function auditArchitecture(workspace: WorkspaceFiles): string[] {
   const violations: string[] = [];
   const knownPaths = new Set(workspace.files.keys());
 
   for (const [filePosix, source] of workspace.files) {
-    const classificationProblem = classifySourceFile(filePosix);
-    if (classificationProblem) {
-      violations.push(`${filePosix}:1: ${classificationProblem}`);
-    }
-
-    if (!filePosix.endsWith('.ts') && !filePosix.endsWith('.tsx')) continue;
-
-    const parsed = parseSync(filePosix, source);
-    for (const err of parsed.errors) {
-      violations.push(`${filePosix}: syntax parse error: ${err.message}`);
-    }
-
-    const isSrc = filePosix.startsWith('src/');
-    const isTest = filePosix.startsWith('tests/');
-
-    if (filePosix === 'src/shared/index.ts') {
-      for (const stmt of parsed.program.body) {
-        const record: unknown = stmt;
-        if (!isRecord(record)) continue;
-        const isPureReExport =
-          record.type === 'ExportAllDeclaration' ||
-          (record.type === 'ExportNamedDeclaration' &&
-            record.declaration === null &&
-            record.source !== null);
-        if (!isPureReExport) {
-          const line = lineOfOffset(source, Number(record.start ?? 0));
-          violations.push(
-            `${filePosix}:${line}: src/shared/index.ts is a public barrel and must contain only re-exports; move implementation code to schema.ts, operations.ts, layout.ts, or sizing.ts.`,
-          );
-        }
-      }
-    }
-
-    if (isSrc) {
-      for (const comment of parsed.comments) {
-        if (comment.type === 'Line' && /^\s*\/\s*<reference\b/.test(comment.value)) {
-          const line = lineOfOffset(source, comment.start);
-          violations.push(
-            `${filePosix}:${line}: triple-slash "<reference ... />" directives are forbidden in src/**; configure ambient types through tsconfig.{shared,node,web}.json.`,
-          );
-        }
-        const match =
-          /(?:^|[^A-Za-z0-9_-])(oxlint-disable|eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error)\b/.exec(
-            comment.value,
-          );
-        if (match?.[1]) {
-          const line = lineOfOffset(source, comment.start);
-          violations.push(
-            `${filePosix}:${line}: inline suppression "${match[1]}" is forbidden in src/**; fix the underlying type or lint violation at the boundary.`,
-          );
-        }
-      }
-    }
-
-    const imports: ImportRef[] = [];
-
-    walkAst(parsed.program, (node) => {
-      const start = typeof node.start === 'number' ? node.start : 0;
-
-      if (
-        (node.type === 'ImportDeclaration' ||
-          node.type === 'ExportAllDeclaration' ||
-          node.type === 'ExportNamedDeclaration') &&
-        isRecord(node.source) &&
-        typeof node.source.value === 'string'
-      ) {
-        imports.push({ specifier: node.source.value, offset: start });
-      }
-
-      if (node.type === 'TSImportType') {
-        if (isRecord(node.source) && typeof node.source.value === 'string') {
-          imports.push({ specifier: node.source.value, offset: start });
-        } else {
-          violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: non-literal import(...) type is forbidden.`,
-          );
-        }
-      }
-
-      if (node.type === 'ImportExpression') {
-        if (isRecord(node.source) && typeof node.source.value === 'string') {
-          imports.push({ specifier: node.source.value, offset: start });
-        } else {
-          violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: computed dynamic import() is forbidden because it bypasses static dependency analysis.`,
-          );
-        }
-      }
-
-      if (
-        node.type === 'MemberExpression' &&
-        isRecord(node.object) &&
-        node.object.type === 'MetaProperty'
-      ) {
-        const metaProp = extractPropertyName(node);
-        if (metaProp === 'glob' || metaProp === 'globEager') {
-          violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: import.meta.${metaProp}() is forbidden because it bypasses explicit module dependency edges.`,
-          );
-        }
-      }
-
-      if (isSrc && node.type === 'ImportSpecifier' && isRecord(node.imported)) {
-        if (node.imported.name === 'getBuiltinModule') {
-          violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: importing getBuiltinModule is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
-          );
-        }
-      }
-
-      if (isSrc && node.type === 'MemberExpression') {
-        const propName = extractPropertyName(node);
-        if (propName === 'getBuiltinModule') {
-          violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: process.getBuiltinModule() is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
-          );
-        }
-      }
-
-      if (node.type === 'CallExpression' && isRecord(node.callee)) {
-        if (node.callee.type === 'Identifier' && node.callee.name === 'require') {
-          if (isSrc) {
-            violations.push(
-              `${filePosix}:${lineOfOffset(source, start)}: CommonJS require() is forbidden in src/**; use static ESM imports.`,
-            );
-          } else if (Array.isArray(node.arguments) && isRecord(node.arguments[0])) {
-            const arg0 = node.arguments[0];
-            if (typeof arg0.value === 'string') {
-              imports.push({ specifier: arg0.value, offset: start });
-            }
-          }
-        }
-
-        if (
-          node.callee.type === 'MemberExpression' &&
-          isRecord(node.callee.object) &&
-          node.callee.object.type === 'Identifier' &&
-          (node.callee.object.name === 'vi' || node.callee.object.name === 'vitest')
-        ) {
-          const helperName = extractPropertyName(node.callee);
-          if (helperName === 'importActual' || helperName === 'importMock') {
-            const arg0 = Array.isArray(node.arguments) ? node.arguments[0] : undefined;
-            if (isRecord(arg0) && typeof arg0.value === 'string') {
-              imports.push({ specifier: arg0.value, offset: start });
-            } else {
-              violations.push(
-                `${filePosix}:${lineOfOffset(source, start)}: non-literal ${node.callee.object.name}.${helperName}() is forbidden because it bypasses static dependency analysis.`,
-              );
-            }
-          }
-        }
-
-        if (isTest && isTestRunnerRoot(node.callee) && Array.isArray(node.arguments)) {
-          for (const arg of node.arguments) {
-            if (!isRecord(arg) || arg.type !== 'ObjectExpression' || !Array.isArray(arg.properties))
-              continue;
-            for (const prop of arg.properties) {
-              if (!isRecord(prop) || !isRecord(prop.key)) continue;
-              const keyName =
-                typeof prop.key.name === 'string'
-                  ? prop.key.name
-                  : typeof prop.key.value === 'string'
-                    ? prop.key.value
-                    : null;
-              if (keyName && FORBIDDEN_TEST_MODIFIERS.has(keyName)) {
-                violations.push(
-                  `${filePosix}:${lineOfOffset(source, start)}: "{ ${keyName}: ... }" test option is forbidden in tests/**; every committed test must run unconditionally.`,
-                );
-              }
-            }
-          }
-        }
-
-        if (isTest && node.callee.type === 'MemberExpression') {
-          const methodName = extractPropertyName(node.callee);
-          if (methodName === 'skip') {
-            violations.push(
-              `${filePosix}:${lineOfOffset(source, start)}: ".skip()" is forbidden in tests/**; every committed test must run unconditionally.`,
-            );
-          }
-        }
-      }
-
-      if (isSrc && (node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion')) {
-        const inner = isRecord(node.expression) ? unwrapCastWrappers(node.expression) : null;
-        if (
-          inner &&
-          (inner.type === 'TSAsExpression' || inner.type === 'TSTypeAssertion') &&
-          isRecord(inner.typeAnnotation) &&
-          (inner.typeAnnotation.type === 'TSUnknownKeyword' ||
-            inner.typeAnnotation.type === 'TSAnyKeyword' ||
-            inner.typeAnnotation.type === 'TSNeverKeyword')
-        ) {
-          violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: double type assertion ("as unknown/never/any as ...") is forbidden in src/**; parse with a Zod schema or narrow with a type guard.`,
-          );
-        }
-      }
-
-      if (isTest && node.type === 'MemberExpression' && isRecord(node.object)) {
-        const propName = extractPropertyName(node);
-        if (propName && FORBIDDEN_TEST_MODIFIERS.has(propName) && isTestRunnerRoot(node.object)) {
-          violations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: ".${propName}" is forbidden in tests/**; every committed test must run unconditionally.`,
-          );
-        }
-      }
-    });
+    const { localViolations, imports } = analyzeSingleFile(filePosix, source);
+    violations.push(...localViolations);
 
     for (const ref of imports) {
       const line = lineOfOffset(source, ref.offset);
@@ -934,5 +958,5 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         expect.arrayContaining([expect.stringMatching(testCase.expectedPattern)]),
       );
     }
-  });
+  }, 15_000);
 });

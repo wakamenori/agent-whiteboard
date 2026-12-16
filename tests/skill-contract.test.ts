@@ -19,6 +19,8 @@ import {
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILL_PATH = path.join(ROOT_DIR, 'skills', 'agent-whiteboard', 'SKILL.md');
 const PACKAGE_JSON_PATH = path.join(ROOT_DIR, 'package.json');
+const MISE_TOML_PATH = path.join(ROOT_DIR, 'mise.toml');
+const CI_WORKFLOW_PATH = path.join(ROOT_DIR, '.github', 'workflows', 'ci.yml');
 
 function extractOperationPayloads(markdown: string): string[] {
   const payloads: string[] = [];
@@ -92,5 +94,63 @@ describe('SKILL.md and package version contract', () => {
     for (const propType of PropertyTypeSchema.options) {
       expect(markdown).toContain(`"${propType}"`);
     }
+  });
+
+  it('keeps package.json check gate, mise.toml toolchain pins, and CI workflow synchronized', async () => {
+    const [rawPkg, rawMise, rawCi] = await Promise.all([
+      readFile(PACKAGE_JSON_PATH, 'utf8'),
+      readFile(MISE_TOML_PATH, 'utf8'),
+      readFile(CI_WORKFLOW_PATH, 'utf8'),
+    ]);
+    const pkg = JSON.parse(rawPkg) as {
+      packageManager?: string;
+      engines?: { node?: string };
+      scripts?: Record<string, string>;
+    };
+
+    expect(pkg.scripts?.['check']).toBe(
+      'pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build:check',
+    );
+    expect(pkg.scripts?.['format:check']).toBe('oxfmt --check');
+    expect(pkg.scripts?.['lint']).toContain('--type-aware');
+    expect(pkg.scripts?.['lint']).toContain('--deny-warnings');
+    expect(pkg.scripts?.['test']).toContain('vitest run');
+    expect(pkg.scripts?.['test']).toContain('--allowOnly=false');
+    expect(pkg.scripts?.['build:check']).toBe('node scripts/build.mjs --check');
+    for (const project of ['tsconfig.shared.json', 'tsconfig.node.json', 'tsconfig.web.json']) {
+      expect(pkg.scripts?.['typecheck']).toContain(project);
+    }
+    expect(pkg.scripts?.['typecheck']).toMatch(/&&\s*tsc --noEmit$/);
+
+    const parseSemver = (version: string): [number, number, number] | null => {
+      const match = version.match(/^(\d+)\.(\d+)\.(\d+)$/);
+      return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+    };
+    const compareSemver = (a: [number, number, number], b: [number, number, number]): number =>
+      a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+    const pnpmMatch = rawMise.match(/^pnpm\s*=\s*"([^"]+)"/m);
+    const nodeMatch = rawMise.match(/^node\s*=\s*"([^"]+)"/m);
+    const minNodeMatch = pkg.engines?.node?.match(/^>=(\d+\.\d+\.\d+)$/);
+    expect(pnpmMatch?.[1]).toBeTruthy();
+    expect(pkg.packageManager).toBe(`pnpm@${pnpmMatch?.[1] ?? ''}`);
+
+    const miseNode = parseSemver(nodeMatch?.[1] ?? '');
+    const engineNode = parseSemver(minNodeMatch?.[1] ?? '');
+    expect(miseNode).not.toBeNull();
+    expect(engineNode).not.toBeNull();
+    expect(compareSemver(miseNode ?? [0, 0, 0], engineNode ?? [999, 0, 0])).toBeGreaterThanOrEqual(
+      0,
+    );
+
+    const activeCi = rawCi
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*#/.test(line))
+      .join('\n');
+    expect(activeCi).toMatch(/^on:\n  push:\n    branches:\n      - main\n  pull_request:\s*$/m);
+    expect(activeCi).not.toMatch(/^\s*if:\s*false\b/m);
+    expect(activeCi).toMatch(/^\s*node-version-file:\s*mise\.toml\s*$/m);
+    expect(activeCi).toMatch(/^\s*run:\s*pnpm install --frozen-lockfile\s*$/m);
+    expect(activeCi).toMatch(/^\s*run:\s*pnpm run check\s*$/m);
   });
 });
