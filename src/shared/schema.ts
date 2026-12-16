@@ -16,7 +16,31 @@ export const LabelIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127
 // Board ids may become file names, so dots and colons are not allowed.
 export const BoardIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, 'invalid board id');
 
-export const COLOR_TOKENS = ['yellow', 'blue', 'green', 'pink', 'purple', 'orange', 'gray', 'white'] as const;
+export const LIGHT_COLOR_TOKENS = [
+  'white',
+  'gray',
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'teal',
+  'blue',
+  'purple',
+  'pink',
+] as const;
+export const BOLD_COLOR_TOKENS = [
+  'black',
+  'gray-bold',
+  'red-bold',
+  'orange-bold',
+  'yellow-bold',
+  'green-bold',
+  'teal-bold',
+  'blue-bold',
+  'purple-bold',
+  'pink-bold',
+] as const;
+export const COLOR_TOKENS = [...LIGHT_COLOR_TOKENS, ...BOLD_COLOR_TOKENS] as const;
 export const ColorTokenSchema = z.enum(COLOR_TOKENS);
 export const ShapeKindSchema = z.enum(['rectangle', 'rounded', 'ellipse', 'diamond']);
 export const FontSizeSchema = z.enum(['sm', 'md', 'lg', 'xl']);

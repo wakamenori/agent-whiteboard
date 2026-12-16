@@ -24,7 +24,7 @@ export function CardInspector(props: { session: Session }) {
     return <aside class="panel inspector" aria-label="Card properties">
       <details open>
         <summary>
-          <span class="card-kind" style={{ background: palette[card().color].fill }}>
+          <span class="card-kind" style={{ background: palette[card().color].fill, color: palette[card().color].text }}>
             {card().type === 'sticky' ? 'Sticky' : 'Shape'}
           </span>
           <strong>{card().text || 'Untitled'}</strong>

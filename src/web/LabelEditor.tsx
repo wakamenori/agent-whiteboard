@@ -19,8 +19,8 @@ export function LabelPill(props: {
   onRemove?: () => void;
 }) {
   const color = () => palette[props.label.color];
-  const pill = () => <span class="label-pill" title={props.label.name}
-    style={{ '--label-fill': color().fill, '--label-ink': color().ink }}>
+  const pill = () => <span class="label-pill" classList={{ bold: !!color().bold }} title={props.label.name}
+    style={{ '--label-fill': color().fill, '--label-ink': color().ink, '--label-text': color().text }}>
     <span class="label-dot" />
     <span class="label-name">{props.label.name}</span>
     <Show when={props.count !== undefined}><span class="label-count">{props.count}</span></Show>

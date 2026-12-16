@@ -68,10 +68,12 @@ export function Properties(props: {
   const single = () => props.items.length === 1 ? props.items[0] : undefined;
   return <div class="panel properties" role="toolbar" aria-label="Selection properties"
     style={{ '--anchor-x': props.x + 'px', '--anchor-y': props.y + 'px' }}>
-    <For each={COLOR_TOKENS}>{token =>
-      <button class="swatch" title={token} aria-label={token} aria-pressed={props.items.every(item => item.color === token)}
-        style={{ '--color': palette[token].fill }} onClick={() => props.update({ color: token })} />
-    }</For>
+    <div class="swatch-grid">
+      <For each={COLOR_TOKENS}>{token =>
+        <button class="swatch" title={token} aria-label={token} aria-pressed={props.items.every(item => item.color === token)}
+          style={{ '--color': palette[token].fill }} onClick={() => props.update({ color: token })} />
+      }</For>
+    </div>
     <Show when={single()}>{item => {
       const shape = () => { const e = item(); return e.type === 'shape' && e.shape; };
       const size = () => { const e = item(); return e.type === 'text' && e.fontSize; };

@@ -43,7 +43,9 @@ wb serve [--port 4173] [--data-dir <dir>]
 
 ## Operation schema
 
-Allowed `color` tokens: `yellow`, `blue`, `green`, `pink`, `purple`, `orange`, `gray`, `white`.
+Allowed `color` tokens:
+- Light (pastel): `white`, `gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`
+- Bold (vivid): `black`, `gray-bold`, `red-bold`, `orange-bold`, `yellow-bold`, `green-bold`, `teal-bold`, `blue-bold`, `purple-bold`, `pink-bold`
 
 - **Section**: `{ "op": "upsert", "element": { "id": "sec1", "type": "section", "title": "Overview", "color": "blue" } }`
 - **Shape**: `{ "op": "upsert", "element": { "id": "n1", "type": "shape", "shape": "rectangle"|"rounded"|"ellipse"|"diamond", "text": "...", "color": "white", "sectionId": "sec1" } }`

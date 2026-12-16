@@ -214,7 +214,7 @@ describe('input schemas', () => {
   it.each([
     ['unknown op', { op: 'explode', id: 'a' }],
     ['unknown element type', { op: 'upsert', element: { type: 'image', text: 'x' } }],
-    ['unknown color', { op: 'upsert', element: { type: 'sticky', text: 'x', color: 'red' } }],
+    ['unknown color', { op: 'upsert', element: { type: 'sticky', text: 'x', color: 'chartreuse' } }],
     ['connector without endpoints', { op: 'upsert', element: { type: 'connector', fromId: 'a' } }],
     ['misspelled field', { op: 'upsert', element: { type: 'sticky', text: 'x', sectionID: 's' } }],
     ['non-positive size', { op: 'update', id: 'a', patch: { width: 0 } }],

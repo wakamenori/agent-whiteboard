@@ -266,7 +266,7 @@ describe('schemas', () => {
     expect(accepts({ op: 'deleteLabel', id: 'bug' })).toBe(true);
 
     expect(accepts({ op: 'defineLabel', label: { name: '  ', color: 'pink' } })).toBe(false);
-    expect(accepts({ op: 'defineLabel', label: { name: 'Bug', color: 'red' } })).toBe(false);
+    expect(accepts({ op: 'defineLabel', label: { name: 'Bug', color: 'chartreuse' } })).toBe(false);
     expect(accepts({ op: 'defineLabel', label: { id: 'bad id', name: 'Bug', color: 'pink' } })).toBe(false);
     expect(accepts({ op: 'defineLabel', label: { name: 'Bug' } })).toBe(false);
     expect(accepts(sticky('a', { addLabelIds: ['bug'] }))).toBe(false);

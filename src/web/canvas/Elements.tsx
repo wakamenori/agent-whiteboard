@@ -64,12 +64,12 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
   };
   const style = createMemo((): JSX.CSSProperties => {
     const e = item();
-    const { fill, ink } = palette[e.color];
+    const { fill, ink, text } = palette[e.color];
     const factor = e.type === 'shape' ? SHAPE_INSCRIBE_FACTOR[e.shape] : 1;
     return {
       ...position(e), 'z-index': props.editing ? 2147483647 : e.zIndex,
       'font-size': (e.type === 'text' ? TEXT_FONT_PX[e.fontSize] : BODY_FONT_PX) + 'px',
-      'line-height': LINE_HEIGHT, '--fill': fill, '--ink': ink,
+      'line-height': LINE_HEIGHT, '--fill': fill, '--ink': ink, '--text': text,
       '--inset': 100 / factor + '%',
       '--header': SECTION_HEADER_HEIGHT + 'px', '--gutter': SECTION_PADDING + 'px',
     };
