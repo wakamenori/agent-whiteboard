@@ -12,6 +12,7 @@ import {
   getBoardRevision,
   getElement,
   inCreationOrder,
+  isBox,
   isCard,
   propertyValue,
   UpdateBoardResponseSchema,
@@ -23,6 +24,7 @@ import {
   type CardElement,
   type CardProperties,
   type CardPropertiesPatch,
+  type ConnectorElement,
   type ElementPatch,
   type LabelDefinition,
   type PropertyDefinition,
@@ -35,7 +37,10 @@ type Change = BoardOperation[] | UpdateBoardMetaInput;
 type Entry = { before: BoardDocument; after: BoardDocument; metadata: boolean };
 
 function deepEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b)) {
+    return true;
+  }
   if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
   if (Array.isArray(a) || Array.isArray(b)) {
     return (
@@ -78,16 +83,27 @@ function resolveSurvivingSectionId(
   sectionId: string | null | undefined,
   sourceElements: BoardElements,
   targetElements: BoardElements,
+  selfId?: string,
 ): string | null {
   let candidate = sectionId ?? null;
   const visited = new Set<string>();
   while (candidate && !visited.has(candidate)) {
     visited.add(candidate);
-    const target = getElement(targetElements, candidate);
-    if (target?.type === 'section') return candidate;
+    if (isValidSectionTarget(targetElements, selfId ?? '', candidate)) {
+      return candidate;
+    }
     candidate = getElement(sourceElements, candidate)?.sectionId ?? null;
   }
   return null;
+}
+
+function normalizeElementShape(element: BoardElement): BoardElement {
+  const sectionId = element.sectionId ?? null;
+  if (element.type === 'connector') {
+    const { label, ...rest } = element;
+    return label ? { ...rest, label, sectionId } : { ...rest, sectionId };
+  }
+  return { ...element, sectionId };
 }
 
 function projectElementToBoard(
@@ -101,14 +117,11 @@ function projectElementToBoard(
     element.sectionId,
     sourceElements,
     targetBoard.elements,
+    element.id,
   );
 
   if (!isCard(element)) {
-    return {
-      ...element,
-      sectionId: projectedSectionId,
-      ...(element.type === 'connector' && element.label === '' ? { label: undefined } : {}),
-    };
+    return normalizeElementShape({ ...element, sectionId: projectedSectionId });
   }
 
   const { properties, labelIds, ...rest } = element;
@@ -127,6 +140,10 @@ function projectElementToBoard(
   };
 }
 
+function elementsMatch(a: BoardElement, b: BoardElement): boolean {
+  return deepEqual(normalizeElementShape(a), normalizeElementShape(b));
+}
+
 function isValidSectionTarget(
   elements: BoardElements,
   elementId: string,
@@ -136,7 +153,7 @@ function isValidSectionTarget(
   if (sectionId === elementId) return false;
   const target = getElement(elements, sectionId);
   if (target?.type !== 'section') return false;
-  return !getAncestorSectionIds(elements, sectionId).includes(elementId);
+  return !elementId || !getAncestorSectionIds(elements, sectionId).includes(elementId);
 }
 
 function isValidConnectorEndpoint(elements: BoardElements, endpointId: string): boolean {
@@ -153,6 +170,7 @@ function normalizeScalarField(element: BoardElement, field: string): unknown {
 
 function sanitizeRestoredElement(
   element: BoardElement,
+  sourceElements: BoardElements,
   workingElements: BoardElements,
   liveProps: PropertyDefinition[],
   liveLabels: Map<string, LabelDefinition>,
@@ -165,9 +183,12 @@ function sanitizeRestoredElement(
       return null;
     }
   }
-  const sectionId = isValidSectionTarget(workingElements, element.id, element.sectionId)
-    ? (element.sectionId ?? null)
-    : null;
+  const sectionId = resolveSurvivingSectionId(
+    element.sectionId,
+    sourceElements,
+    workingElements,
+    element.id,
+  );
 
   if (!isCard(element)) {
     return { ...element, sectionId };
@@ -189,6 +210,62 @@ function sanitizeRestoredElement(
   };
 }
 
+function isPropertyUncontestedOnCards(
+  from: BoardDocument,
+  current: BoardDocument,
+  propertyId: string,
+): boolean {
+  for (const liveEl of Object.values(current.elements)) {
+    if (!isCard(liveEl)) continue;
+    const fromEl = getElement(from.elements, liveEl.id);
+    const fromVal = fromEl && isCard(fromEl) ? propertyValue(fromEl, propertyId) : undefined;
+    if (!deepEqual(propertyValue(liveEl, propertyId), fromVal)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mergeCascadeDeletedConnector(
+  old: ConnectorElement,
+  target: ConnectorElement,
+  liveBeforeBatch: ConnectorElement,
+  projectedOld: ConnectorElement,
+): ConnectorElement {
+  const merged: ConnectorElement = { ...liveBeforeBatch };
+  for (const field of [
+    'fromId',
+    'toId',
+    'label',
+    'startHead',
+    'endHead',
+    'color',
+    'sectionId',
+    'zIndex',
+  ] as const) {
+    const oldVal = normalizeScalarField(old, field);
+    const toVal = normalizeScalarField(target, field);
+    if (deepEqual(oldVal, toVal)) continue;
+    if (
+      !deepEqual(
+        normalizeScalarField(liveBeforeBatch, field),
+        normalizeScalarField(projectedOld, field),
+      )
+    ) {
+      continue;
+    }
+    if (field === 'label') {
+      if (target.label) merged.label = target.label;
+      else delete merged.label;
+    } else if (field === 'sectionId') {
+      merged.sectionId = target.sectionId ?? null;
+    } else {
+      Object.assign(merged, { [field]: target[field] });
+    }
+  }
+  return merged;
+}
+
 // Restore just the fields affected by this action, preserving unrelated and subsequent live changes.
 export function restore(
   from: BoardDocument,
@@ -203,6 +280,7 @@ export function restore(
     operations.push(op);
   };
 
+  // Phase 1: Ensure property definitions required by `to` exist with compatible types.
   const fromProps = new Map(getBoardProperties(from).map((prop) => [prop.id, prop]));
   const toProps = new Map(getBoardProperties(to).map((prop) => [prop.id, prop]));
   for (const [id, toProp] of toProps) {
@@ -210,6 +288,16 @@ export function restore(
     const liveProp = getBoardProperties(working).find((prop) => prop.id === id);
     if (!fromProp) {
       if (!liveProp) pushOp({ op: 'defineProperty', property: toProp });
+    } else if (fromProp.type !== toProp.type) {
+      if (
+        liveProp &&
+        liveProp.type === fromProp.type &&
+        liveProp.name === fromProp.name &&
+        isPropertyUncontestedOnCards(from, current, id)
+      ) {
+        pushOp({ op: 'deleteProperty', id });
+        pushOp({ op: 'defineProperty', property: toProp });
+      }
     } else if (
       fromProp.name !== toProp.name &&
       liveProp?.type === toProp.type &&
@@ -219,6 +307,7 @@ export function restore(
     }
   }
 
+  // Phase 2: Ensure label definitions required by `to` exist.
   const fromLabels = new Map(getBoardLabels(from).map((label) => [label.id, label]));
   const toLabels = new Map(getBoardLabels(to).map((label) => [label.id, label]));
   for (const [id, toLabel] of toLabels) {
@@ -244,65 +333,98 @@ export function restore(
     }
   }
 
-  const candidateDeleteIds = new Set<string>();
+  // Identify elements in `from` absent in `to` that were not edited by a third party in `current`.
+  const uncontestedPureDeleteIds = new Set<string>();
   for (const [id, fromEl] of Object.entries(from.elements)) {
     if (getElement(to.elements, id)) continue;
     const liveEl = getElement(current.elements, id);
-    if (!liveEl) continue;
-    const projectedFrom = projectElementToBoard(fromEl, from.elements, current);
-    const normalizedLive =
-      liveEl.type === 'connector' && liveEl.label === '' ? { ...liveEl, label: undefined } : liveEl;
-    if (deepEqual(projectedFrom, normalizedLive)) {
-      candidateDeleteIds.add(id);
+    if (!liveEl || liveEl.type !== fromEl.type) continue;
+    if (elementsMatch(projectElementToBoard(fromEl, from.elements, current), liveEl)) {
+      uncontestedPureDeleteIds.add(id);
     }
   }
 
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const element of Object.values(current.elements)) {
-      if (element.type !== 'connector' || candidateDeleteIds.has(element.id)) continue;
-      if (candidateDeleteIds.has(element.fromId)) {
-        candidateDeleteIds.delete(element.fromId);
-        changed = true;
-      }
-      if (candidateDeleteIds.has(element.toId)) {
-        candidateDeleteIds.delete(element.toId);
-        changed = true;
-      }
-    }
-  }
+  // Phase 3 (Pass A): Delete same-ID elements whose `type` changed between `from` and `to`,
+  // provided the element was not concurrently modified and no third-party element depends on it.
+  for (const [id, fromEl] of Object.entries(from.elements)) {
+    const toEl = getElement(to.elements, id);
+    if (!toEl || fromEl.type === toEl.type) continue;
+    const liveEl = getElement(current.elements, id);
+    if (!liveEl || liveEl.type !== fromEl.type) continue;
+    if (!elementsMatch(projectElementToBoard(fromEl, from.elements, current), liveEl)) continue;
 
-  for (const id of candidateDeleteIds) {
-    if (getElement(working.elements, id)) {
+    const blockedByThirdParty = Object.values(working.elements).some((other) => {
+      if (other.id === id || uncontestedPureDeleteIds.has(other.id)) return false;
+      if (
+        other.type === 'connector' &&
+        (other.fromId === id || other.toId === id) &&
+        !getElement(to.elements, other.id)
+      ) {
+        return true;
+      }
+      if (
+        fromEl.type === 'section' &&
+        other.sectionId === id &&
+        !getElement(to.elements, other.id)
+      ) {
+        return true;
+      }
+      return false;
+    });
+    if (!blockedByThirdParty) {
       pushOp({ op: 'delete', id });
     }
   }
 
+  // Phase 4 (Pass B): Upsert restored elements and update surviving elements in `to` creation order.
+  // Running updates BEFORE pure deletions repoints existing connectors and moves children out of
+  // sections before Phase 5 deletes elements that were only present in `from`.
   for (const element of inCreationOrder(to.elements, Object.values(to.elements))) {
     const { id } = element;
     const old = getElement(from.elements, id);
+    const liveBeforeBatch = getElement(current.elements, id);
+    const liveWorking = getElement(working.elements, id);
     const liveProps = getBoardProperties(working);
     const liveLabels = new Map(getBoardLabels(working).map((label) => [label.id, label]));
 
-    if (!old) {
-      if (getElement(working.elements, id)) continue;
-      const restored = sanitizeRestoredElement(element, working.elements, liveProps, liveLabels);
+    if (!old || old.type !== element.type) {
+      if (liveWorking) continue;
+      const restored = sanitizeRestoredElement(
+        element,
+        to.elements,
+        working.elements,
+        liveProps,
+        liveLabels,
+      );
       if (restored) pushOp({ op: 'upsert', element: restored });
       continue;
     }
 
-    const liveBeforeBatch = getElement(current.elements, id);
-    const liveWorking = getElement(working.elements, id);
-    if (!liveBeforeBatch || !liveWorking) continue;
-    if (
-      old.type !== element.type ||
-      liveWorking.type !== element.type ||
-      liveBeforeBatch.type !== element.type
-    ) {
+    if (!liveBeforeBatch || liveBeforeBatch.type !== element.type) continue;
+
+    if (!liveWorking) {
+      // Only connectors cascade-deleted during Phase 3 same-ID type replacement can reach here.
+      if (
+        element.type === 'connector' &&
+        old.type === 'connector' &&
+        liveBeforeBatch.type === 'connector'
+      ) {
+        const projectedOld = projectElementToBoard(old, from.elements, current) as ConnectorElement;
+        const merged = mergeCascadeDeletedConnector(old, element, liveBeforeBatch, projectedOld);
+        const restored = sanitizeRestoredElement(
+          merged,
+          to.elements,
+          working.elements,
+          liveProps,
+          liveLabels,
+        );
+        if (restored) pushOp({ op: 'upsert', element: restored });
+      }
       continue;
     }
-    if (old === element) continue;
+
+    if (liveWorking.type !== element.type) continue;
+    if (old === element && liveWorking === liveBeforeBatch) continue;
 
     const projectedOld = projectElementToBoard(old, from.elements, current);
     const patch: ElementPatch = {};
@@ -312,7 +434,8 @@ export function restore(
       isCard(element) &&
       isCard(liveBeforeBatch) &&
       isCard(liveWorking) &&
-      old.properties !== element.properties
+      (old.properties !== element.properties ||
+        liveWorking.properties !== liveBeforeBatch.properties)
     ) {
       const values: CardPropertiesPatch = {};
       for (const key of new Set([
@@ -321,13 +444,16 @@ export function restore(
       ])) {
         const oldVal = propertyValue(old, key);
         const toVal = propertyValue(element, key);
-        if (oldVal === toVal) continue;
+        if (deepEqual(oldVal, toVal) && deepEqual(propertyValue(liveWorking, key), toVal)) continue;
         if (
-          propertyValue(liveBeforeBatch, key) !== propertyValue(projectedOld as CardElement, key)
+          !deepEqual(
+            propertyValue(liveBeforeBatch, key),
+            propertyValue(projectedOld as CardElement, key),
+          )
         ) {
           continue;
         }
-        if (propertyValue(liveWorking, key) === toVal) continue;
+        if (deepEqual(propertyValue(liveWorking, key), toVal)) continue;
         const patchVal = toVal ?? null;
         if (!findPropertyValueProblem(liveProps, key, patchVal)) {
           values[key] = patchVal;
@@ -341,30 +467,34 @@ export function restore(
       isCard(element) &&
       isCard(liveBeforeBatch) &&
       isCard(liveWorking) &&
-      old.labelIds !== element.labelIds
+      !deepEqual(old.labelIds ?? [], element.labelIds ?? [])
     ) {
       const fromIds = old.labelIds ?? [];
       const toIds = element.labelIds ?? [];
       const liveIds = liveWorking.labelIds ?? [];
-      const fromSet = new Set(fromIds);
-      const toSet = new Set(toIds);
-      const liveSet = new Set(liveIds);
-      const added = toIds.filter(
-        (key) => !fromSet.has(key) && !liveSet.has(key) && liveLabels.has(key) && toLabels.has(key),
+      const labelsUncontested = deepEqual(
+        liveBeforeBatch.labelIds ?? [],
+        (projectedOld as CardElement).labelIds ?? [],
       );
-      const removed = fromIds.filter(
-        (key) => !toSet.has(key) && liveSet.has(key) && liveLabels.has(key),
-      );
-      if (added.length > 0) patch.addLabelIds = added;
-      if (removed.length > 0) patch.removeLabelIds = removed;
-      if (
-        added.length === 0 &&
-        removed.length === 0 &&
-        !deepEqual(fromIds, toIds) &&
-        deepEqual(liveBeforeBatch.labelIds ?? [], (projectedOld as CardElement).labelIds ?? []) &&
-        toIds.every((key) => liveLabels.has(key))
-      ) {
-        patch.labelIds = toIds;
+
+      if (labelsUncontested) {
+        const desired = toIds.filter((key) => liveLabels.has(key));
+        if (!deepEqual(liveIds, desired)) {
+          patch.labelIds = desired;
+        }
+      } else {
+        const fromSet = new Set(fromIds);
+        const toSet = new Set(toIds);
+        const liveSet = new Set(liveIds);
+        const added = toIds.filter(
+          (key) =>
+            !fromSet.has(key) && !liveSet.has(key) && liveLabels.has(key) && toLabels.has(key),
+        );
+        const removed = fromIds.filter(
+          (key) => !toSet.has(key) && liveSet.has(key) && liveLabels.has(key),
+        );
+        if (added.length > 0) patch.addLabelIds = added;
+        if (removed.length > 0) patch.removeLabelIds = removed;
       }
     }
 
@@ -374,18 +504,27 @@ export function restore(
       }
       const oldVal = normalizeScalarField(old, field);
       const toVal = normalizeScalarField(element, field);
-      if (oldVal === toVal) continue;
+      if (deepEqual(oldVal, toVal)) continue;
       if (
-        normalizeScalarField(liveBeforeBatch, field) !== normalizeScalarField(projectedOld, field)
+        !deepEqual(
+          normalizeScalarField(liveBeforeBatch, field),
+          normalizeScalarField(projectedOld, field),
+        )
       ) {
         continue;
       }
-      if (normalizeScalarField(liveWorking, field) === toVal) continue;
+      if (deepEqual(normalizeScalarField(liveWorking, field), toVal)) continue;
 
       if (field === 'sectionId') {
-        const targetSectionId = (toVal as string | null) ?? null;
-        if (!isValidSectionTarget(working.elements, id, targetSectionId)) continue;
-        patch.sectionId = targetSectionId;
+        const desiredSectionId = resolveSurvivingSectionId(
+          (toVal as string | null) ?? null,
+          to.elements,
+          working.elements,
+          id,
+        );
+        if (!deepEqual(normalizeScalarField(liveWorking, 'sectionId'), desiredSectionId)) {
+          patch.sectionId = desiredSectionId;
+        }
         continue;
       }
       if (field === 'fromId' || field === 'toId') {
@@ -395,11 +534,77 @@ export function restore(
       Object.assign(patch, { [field]: toVal });
     }
 
+    // Pin dimensions when text/shape/fontSize changes so `fitToText` neither drifts uncontested
+    // user dimensions nor overwrites a concurrent third-party resize.
+    if (
+      isBox(element) &&
+      isBox(liveBeforeBatch) &&
+      isBox(liveWorking) &&
+      isBox(projectedOld) &&
+      element.type !== 'section' &&
+      (patch.text !== undefined || patch.shape !== undefined || patch.fontSize !== undefined)
+    ) {
+      if (patch.height === undefined) {
+        patch.height = deepEqual(liveBeforeBatch.height, projectedOld.height)
+          ? element.height
+          : liveWorking.height;
+      }
+      if (element.type === 'text' && patch.width === undefined) {
+        patch.width = deepEqual(liveBeforeBatch.width, projectedOld.width)
+          ? element.width
+          : liveWorking.width;
+      }
+    }
+
+    // Pin `zIndex` on section updates so `raiseAboveParentSection` cannot drift uncontested zIndex.
+    if (
+      element.type === 'section' &&
+      Object.keys(patch).length > 0 &&
+      patch.zIndex === undefined &&
+      deepEqual(liveBeforeBatch.zIndex, projectedOld.zIndex)
+    ) {
+      patch.zIndex = element.zIndex;
+    }
+
     if (Object.keys(patch).length > 0) {
       pushOp({ op: 'update', id, patch });
     }
   }
 
+  // Phase 5 (Pass C): Delete uncontested elements present in `from` and absent in `to`,
+  // keeping any node/section that a surviving element in `working` still depends on.
+  const candidateDeleteIds = new Set(
+    [...uncontestedPureDeleteIds].filter((id) => getElement(working.elements, id) !== undefined),
+  );
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const element of Object.values(working.elements)) {
+      if (candidateDeleteIds.has(element.id)) continue;
+      if (element.type === 'connector') {
+        if (candidateDeleteIds.has(element.fromId)) {
+          candidateDeleteIds.delete(element.fromId);
+          changed = true;
+        }
+        if (candidateDeleteIds.has(element.toId)) {
+          candidateDeleteIds.delete(element.toId);
+          changed = true;
+        }
+      }
+      if (element.sectionId && candidateDeleteIds.has(element.sectionId)) {
+        candidateDeleteIds.delete(element.sectionId);
+        changed = true;
+      }
+    }
+  }
+
+  for (const id of candidateDeleteIds) {
+    if (getElement(working.elements, id)) {
+      pushOp({ op: 'delete', id });
+    }
+  }
+
+  // Phase 6: Delete definitions removed in `to` that are untouched and unused in `working`.
   for (const [id, fromProp] of fromProps) {
     if (toProps.has(id)) continue;
     const liveProp = getBoardProperties(working).find((prop) => prop.id === id);
@@ -445,6 +650,7 @@ export function createSession(id: string) {
   let timer: number;
   let selectionDirty = false;
   let wsEpoch = 0;
+  let writeCount = 0;
 
   function send(message: WsClientMessage) {
     if (socket?.readyState === WebSocket.OPEN) {
@@ -467,23 +673,25 @@ export function createSession(id: string) {
     else flushSignals();
   }
 
-  function accept(doc: BoardDocument, allowSameRevision: boolean) {
-    if (
-      !server ||
-      getBoardRevision(doc) > getBoardRevision(server) ||
-      (allowSameRevision && getBoardRevision(doc) === getBoardRevision(server))
-    ) {
-      server = doc;
-    }
-    if (!pending.length && server) display(server);
+  function applyServerState(doc: BoardDocument) {
+    server = doc;
+    if (!pending.length) display(server);
   }
 
   async function refresh() {
     const epoch = wsEpoch;
+    const writes = writeCount;
     try {
       const state = await api(url, BoardStateResponseSchema);
       if (!board() && !selectionDirty) setSelection(state.selectedIds);
-      accept(state.board, wsEpoch === epoch);
+      // Accept unconditionally when no WS broadcast or write occurred during the GET
+      // (supporting external cloud-sync replacements that lower or omit `revision`),
+      // while rejecting stale in-flight GETs that raced with a live WS update or write.
+      if (!server || (wsEpoch === epoch && writeCount === writes)) {
+        applyServerState(state.board);
+      } else if (getBoardRevision(state.board) > getBoardRevision(server)) {
+        applyServerState(state.board);
+      }
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -519,7 +727,7 @@ export function createSession(id: string) {
       if (message.type === 'board:updated') {
         if (message.board.id === id) {
           wsEpoch++;
-          accept(message.board, true);
+          applyServerState(message.board);
         }
       } else if (message.boardId === id) {
         if (message.type === 'board:deleted') navigate('/');
@@ -550,13 +758,21 @@ export function createSession(id: string) {
   async function drainPending() {
     while (pending.length) {
       const change = pending[0]!;
+      const epoch = wsEpoch;
+      writeCount++;
       try {
         const result = Array.isArray(change)
           ? await api(url + '/operations', ApplyOperationsResponseSchema, 'POST', {
               operations: change,
             })
           : await api(url, UpdateBoardResponseSchema, 'PATCH', change);
-        accept(result.board, false);
+        if (
+          !server ||
+          wsEpoch === epoch ||
+          getBoardRevision(result.board) > getBoardRevision(server)
+        ) {
+          server = result.board;
+        }
       } catch (err) {
         setError(errorMessage(err));
         setPast([]);
@@ -607,7 +823,9 @@ export function createSession(id: string) {
     const stack = redo ? future() : past();
     const entry = stack.at(-1);
     if (!entry) return;
-    const current = board()!;
+    // When no local write is in flight, `board()` equals `server`. When a write is in flight,
+    // use `board()` so queued optimistic states compose sequentially.
+    const current = !pending.length && server ? server : board()!;
     const destination = redo ? entry.after : entry.before;
     const origin = redo ? entry.before : entry.after;
     const change = entry.metadata

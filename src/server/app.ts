@@ -232,6 +232,12 @@ export async function createWhiteboardServer(
     };
   } catch (error) {
     watcher?.close();
+    if (server.listening) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        for (const client of webSockets.clients) client.terminate();
+      });
+    }
     await releaseDataDirLock();
     throw error;
   }

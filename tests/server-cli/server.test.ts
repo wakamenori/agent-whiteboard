@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { ZodError } from 'zod';
 import { createWhiteboardServer } from '../../src/server/app';
+import { acquireDataDirLock } from '../../src/server/runtime';
 import { BoardStore } from '../../src/server/store';
 import {
   BoardDocumentSchema,
@@ -538,12 +539,34 @@ describe('dataDir lifetime lock and revision compatibility', () => {
     expect((await call(second.url, 'GET', '/api/health')).status).toBe(200);
   });
 
-  it('recovers from a stale boards.lock left by a dead process', async () => {
+  it('recovers from a stale boards.lock left by a dead process, even under PID reuse or 6 concurrent starters', async () => {
     const dataDir = await makeTempDir();
+    // Simulate PID reuse: `process.pid` IS alive, while `lockPort: 1` has no active beacon for `token`.
     await writeFile(
       path.join(dataDir, 'boards.lock'),
-      JSON.stringify({ pid: 999_999_999, token: 'dead', acquiredAt: 1 }),
+      JSON.stringify({ pid: process.pid, token: 'crashed_token', lockPort: 1, acquiredAt: 1 }),
     );
+
+    const attempts = await Promise.allSettled(
+      Array.from({ length: 6 }, () => acquireDataDirLock(dataDir)),
+    );
+    const winners = attempts.filter(
+      (res): res is PromiseFulfilledResult<() => Promise<void>> => res.status === 'fulfilled',
+    );
+    const losers = attempts.filter(
+      (res): res is PromiseRejectedResult => res.status === 'rejected',
+    );
+    onTestFinished(async () => {
+      for (const winner of winners) await winner.value();
+    });
+
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(5);
+    for (const loser of losers) {
+      expect(String(loser.reason)).toMatch(/already locked by running server/);
+    }
+
+    await winners[0]!.value();
     const server = await createWhiteboardServer({ port: 0, dataDir });
     onTestFinished(() => server.close());
     expect((await call(server.url, 'GET', '/api/health')).status).toBe(200);

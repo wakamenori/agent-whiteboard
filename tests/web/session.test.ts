@@ -254,101 +254,320 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
     expect(diff).toEqual({ project: 'proj-a' });
   });
 
-  it('round-trips uncontested random batches and never throws or destroys concurrent third-party edits under fast-check', () => {
-    fc.assert(
-      fc.property(
-        fc.array(stepSeedArb, { minLength: 1, maxLength: 12 }),
-        fc.array(stepSeedArb, { minLength: 1, maxLength: 8 }),
-        fc.array(stepSeedArb, { minLength: 1, maxLength: 8 }),
-        (baseSeeds, userSeeds, agentSeeds) => {
-          const initial = createBoardDocument(
-            { title: 'PropUndo' },
-            '2026-01-01T00:00:00.000Z',
-            'board_undo_prop',
-          );
-          const before = runSeededSteps(initial, baseSeeds).board;
-          const after = runSeededSteps(before, userSeeds).board;
+  it('deletes a newly created node when undoing a batch that also repointed an existing connector to it', () => {
+    const before = applyOperations(createBoardDocument({ title: 'Repoint' }), [
+      { op: 'upsert', element: { id: 'a', type: 'shape', text: 'A' } },
+      { op: 'upsert', element: { id: 'b', type: 'shape', text: 'B' } },
+      { op: 'upsert', element: { id: 'c', type: 'connector', fromId: 'a', toId: 'b' } },
+    ]).board;
+    const after = applyOperations(before, [
+      { op: 'upsert', element: { id: 'n1', type: 'sticky', text: 'New target' } },
+      { op: 'update', id: 'c', patch: { toId: 'n1' } },
+    ]).board;
 
-          // 1. Uncontested Undo -> Redo
-          const undoOps = BoardOperationSchema.array().parse(restore(after, before, after));
-          const undone = applyOperations(after, undoOps).board;
-          expect(BoardDocumentSchema.parse(undone)).toEqual(undone);
-          expect(normalizeElementsForComparison(undone.elements)).toEqual(
-            normalizeElementsForComparison(before.elements),
-          );
+    const undone = applyOperations(after, restore(after, before, after)).board;
+    expect(undone.elements.n1).toBeUndefined();
+    expect(undone.elements.c).toMatchObject({ fromId: 'a', toId: 'b' });
+  });
 
-          const redoOps = BoardOperationSchema.array().parse(restore(before, after, undone));
-          const redone = applyOperations(undone, redoOps).board;
-          expect(BoardDocumentSchema.parse(redone)).toEqual(redone);
-          expect(normalizeElementsForComparison(redone.elements)).toEqual(
-            normalizeElementsForComparison(after.elements),
-          );
+  it('restores same-ID type replacements and property type redefinitions in a single batch', () => {
+    const before = applyOperations(createBoardDocument({ title: 'TypeChange' }), [
+      { op: 'defineProperty', property: { id: 'p1', name: 'Score', type: 'number' } },
+      {
+        op: 'upsert',
+        element: { id: 'e1', type: 'shape', text: 'Box', properties: { p1: 42 } },
+      },
+      { op: 'upsert', element: { id: 'e2', type: 'sticky', text: 'Peer' } },
+      { op: 'upsert', element: { id: 'c1', type: 'connector', fromId: 'e1', toId: 'e2' } },
+    ]).board;
 
-          // 2. Concurrent 3-way merge: before -> after (user), after -> current (agent)
-          const current = runSeededSteps(after, agentSeeds).board;
-          const concurrentUndoOps = BoardOperationSchema.array().parse(
-            restore(after, before, current),
-          );
-          const merged = applyOperations(current, concurrentUndoOps).board;
-          expect(BoardDocumentSchema.parse(merged)).toEqual(merged);
+    const after = applyOperations(before, [
+      { op: 'deleteProperty', id: 'p1' },
+      { op: 'defineProperty', property: { id: 'p1', name: 'Notes', type: 'text' } },
+      { op: 'delete', id: 'e1' },
+      { op: 'upsert', element: { id: 'e1', type: 'text', text: 'Plain text now' } },
+      { op: 'update', id: 'e2', patch: { properties: { p1: 'hello' } } },
+    ]).board;
 
-          const violations: string[] = [];
-          for (const [id, currentEl] of Object.entries(current.elements)) {
-            if (
-              !Object.hasOwn(after.elements, id) &&
-              merged.elements[id]?.type !== currentEl.type
-            ) {
-              violations.push(`new element ${id} lost or changed type`);
-            }
+    const undoOps = BoardOperationSchema.array().parse(restore(after, before, after));
+    const undone = applyOperations(after, undoOps).board;
+    expect(undone.properties).toEqual(before.properties);
+    expect(normalizeElementsForComparison(undone.elements)).toEqual(
+      normalizeElementsForComparison(before.elements),
+    );
+
+    const redoOps = BoardOperationSchema.array().parse(restore(before, after, undone));
+    const redone = applyOperations(undone, redoOps).board;
+    expect(redone.properties).toEqual(after.properties);
+    expect(normalizeElementsForComparison(redone.elements)).toEqual(
+      normalizeElementsForComparison(after.elements),
+    );
+  });
+
+  it('undoes multi-step text resize, label order, and -0 coordinate chains completely back to empty', () => {
+    const b0 = createBoardDocument({ title: 'MultiStep' });
+    // Step 1: create sticky at x = -0
+    const b1 = applyOperations(b0, [
+      { op: 'defineLabel', label: { id: 'l1', name: 'L1', color: 'red' } },
+      { op: 'defineLabel', label: { id: 'l2', name: 'L2', color: 'blue' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 's1',
+          type: 'sticky',
+          text: 'Init',
+          x: Math.round(-0.3),
+          y: 10,
+          labelIds: ['l1', 'l2'],
+        },
+      },
+    ]).board;
+    // Step 2: long text enlarges height
+    const b2 = applyOperations(b1, [
+      {
+        op: 'update',
+        id: 's1',
+        patch: {
+          text: 'A very long sticky note paragraph that wraps across many lines and grows taller',
+        },
+      },
+    ]).board;
+    // Step 3: user drags width narrower while keeping current height, and removes first label
+    const s1At2 = b2.elements.s1!;
+    const b3 = applyOperations(b2, [
+      {
+        op: 'update',
+        id: 's1',
+        patch: {
+          width: 90,
+          height: 'height' in s1At2 ? s1At2.height : 120,
+          removeLabelIds: ['l1'],
+        },
+      },
+    ]).board;
+    // Step 4: user shortens text
+    const b4 = applyOperations(b3, [{ op: 'update', id: 's1', patch: { text: 'Short' } }]).board;
+
+    // Simulate JSON round-trip turning -0 into 0 on the live board
+    let current = JSON.parse(JSON.stringify(b4)) as BoardDocument;
+    for (const [after, before] of [
+      [b4, b3],
+      [b3, b2],
+      [b2, b1],
+      [b1, b0],
+    ] as const) {
+      const ops = BoardOperationSchema.array().parse(restore(after, before, current));
+      current = JSON.parse(JSON.stringify(applyOperations(current, ops).board)) as BoardDocument;
+    }
+    expect(current.elements).toEqual({});
+    expect(current.labels).toEqual([]);
+  });
+
+  it('preserves agent resize, agent section children, and outer-section redo during concurrent edits', () => {
+    // 1. Agent resize preserved when undoing text edit
+    const t0 = applyOperations(createBoardDocument({ title: 'Resize' }), [
+      {
+        op: 'upsert',
+        element: { id: 'sec', type: 'section', title: 'S', x: 0, y: 0, width: 300, height: 250 },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'card',
+          type: 'sticky',
+          text: 'A very long text that would normally estimate over 300px tall at narrow width',
+          sectionId: 'sec',
+          x: 20,
+          y: 50,
+          width: 100,
+          height: 320,
+        },
+      },
+    ]).board;
+    const t1 = applyOperations(t0, [{ op: 'update', id: 'card', patch: { text: 'Short' } }]).board;
+    const tLive = applyOperations(t1, [
+      { op: 'update', id: 'card', patch: { width: 100, height: 120 } },
+      { op: 'update', id: 'sec', patch: { width: 300, height: 250 } },
+    ]).board;
+    const tMerged = applyOperations(tLive, restore(t1, t0, tLive)).board;
+    expect(tMerged.elements.card).toMatchObject({ height: 120 });
+    expect(tMerged.elements.sec).toMatchObject({ height: 250 });
+
+    // 2. Agent card placed inside user-created section keeps section alive on undo
+    const s0 = createBoardDocument({ title: 'SecKeep' });
+    const s1 = applyOperations(s0, [
+      { op: 'upsert', element: { id: 'sec1', type: 'section', title: 'User Sec' } },
+    ]).board;
+    const sLive = applyOperations(s1, [
+      {
+        op: 'upsert',
+        element: { id: 'agentCard', type: 'sticky', text: 'Agent', sectionId: 'sec1' },
+      },
+    ]).board;
+    const sMerged = applyOperations(sLive, restore(s1, s0, sLive)).board;
+    expect(sMerged.elements.sec1).toBeDefined();
+    expect(sMerged.elements.agentCard?.sectionId).toBe('sec1');
+
+    // 3. Undo card deletion after agent removed inner section places card in outer section, and redo deletes it
+    const n0 = applyOperations(createBoardDocument({ title: 'NestedRedo' }), [
+      {
+        op: 'upsert',
+        element: {
+          id: 'outer',
+          type: 'section',
+          title: 'Outer',
+          x: 0,
+          y: 0,
+          width: 500,
+          height: 400,
+        },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'inner',
+          type: 'section',
+          title: 'Inner',
+          sectionId: 'outer',
+          x: 20,
+          y: 50,
+          width: 300,
+          height: 250,
+        },
+      },
+      {
+        op: 'upsert',
+        element: { id: 'c', type: 'sticky', text: 'Card', sectionId: 'inner', x: 40, y: 100 },
+      },
+    ]).board;
+    const n1 = applyOperations(n0, [{ op: 'delete', id: 'c' }]).board;
+    const nLive = applyOperations(n1, [{ op: 'delete', id: 'inner' }]).board;
+    const nUndone = applyOperations(nLive, restore(n1, n0, nLive)).board;
+    expect(nUndone.elements.c?.sectionId).toBe('outer');
+    const nRedone = applyOperations(nUndone, restore(n0, n1, nUndone)).board;
+    expect(nRedone.elements.c).toBeUndefined();
+  });
+
+  it('round-trips uncontested random batches (including seed -1181431865 and multi-step chains) and preserves concurrent edits under fast-check', () => {
+    const property = fc.property(
+      fc.array(stepSeedArb, { minLength: 1, maxLength: 12 }),
+      fc.array(stepSeedArb, { minLength: 1, maxLength: 8 }),
+      fc.array(stepSeedArb, { minLength: 1, maxLength: 8 }),
+      (baseSeeds, userSeeds, agentSeeds) => {
+        const initial = createBoardDocument(
+          { title: 'PropUndo' },
+          '2026-01-01T00:00:00.000Z',
+          'board_undo_prop',
+        );
+        const before = runSeededSteps(initial, baseSeeds).board;
+        const after = runSeededSteps(before, userSeeds).board;
+
+        // 1. Uncontested Undo -> Redo
+        const undoOps = BoardOperationSchema.array().parse(restore(after, before, after));
+        const undone = applyOperations(after, undoOps).board;
+        expect(BoardDocumentSchema.parse(undone)).toEqual(undone);
+        expect(normalizeElementsForComparison(undone.elements)).toEqual(
+          normalizeElementsForComparison(before.elements),
+        );
+
+        const redoOps = BoardOperationSchema.array().parse(restore(before, after, undone));
+        const redone = applyOperations(undone, redoOps).board;
+        expect(BoardDocumentSchema.parse(redone)).toEqual(redone);
+        expect(normalizeElementsForComparison(redone.elements)).toEqual(
+          normalizeElementsForComparison(after.elements),
+        );
+
+        // 2. Concurrent 3-way merge: before -> after (user), after -> current (agent)
+        const current = runSeededSteps(after, agentSeeds).board;
+        const concurrentUndoOps = BoardOperationSchema.array().parse(
+          restore(after, before, current),
+        );
+        const merged = applyOperations(current, concurrentUndoOps).board;
+        expect(BoardDocumentSchema.parse(merged)).toEqual(merged);
+
+        const violations: string[] = [];
+        for (const [id, currentEl] of Object.entries(current.elements)) {
+          if (!Object.hasOwn(after.elements, id) && merged.elements[id]?.type !== currentEl.type) {
+            violations.push(`new element ${id} lost or changed type`);
           }
+        }
 
-          for (const [id, currentEl] of Object.entries(current.elements)) {
-            const afterEl = after.elements[id];
-            const mergedEl = merged.elements[id];
-            if (
-              !afterEl ||
-              !mergedEl ||
-              afterEl.type !== currentEl.type ||
-              mergedEl.type !== currentEl.type
-            ) {
-              continue;
-            }
-            if (
-              'text' in currentEl &&
-              'text' in afterEl &&
-              'text' in mergedEl &&
-              currentEl.text !== afterEl.text &&
-              mergedEl.text !== currentEl.text
-            ) {
-              violations.push(`text overwritten on ${id}`);
-            }
-            if (
-              currentEl.type === 'section' &&
-              afterEl.type === 'section' &&
-              mergedEl.type === 'section' &&
-              currentEl.title !== afterEl.title &&
-              mergedEl.title !== currentEl.title
-            ) {
-              violations.push(`title overwritten on ${id}`);
-            }
-            if (isCard(currentEl) && isCard(afterEl) && isCard(mergedEl)) {
-              for (const prop of merged.properties ?? []) {
-                const curVal = propertyValue(currentEl, prop.id);
-                const aftVal = propertyValue(afterEl, prop.id);
-                if (
-                  curVal !== undefined &&
-                  curVal !== aftVal &&
-                  propertyValue(mergedEl, prop.id) !== curVal
-                ) {
-                  violations.push(`property ${prop.id} overwritten on ${id}`);
-                }
+        for (const [id, currentEl] of Object.entries(current.elements)) {
+          const afterEl = after.elements[id];
+          const mergedEl = merged.elements[id];
+          if (
+            !afterEl ||
+            !mergedEl ||
+            afterEl.type !== currentEl.type ||
+            mergedEl.type !== currentEl.type
+          ) {
+            continue;
+          }
+          if (
+            'text' in currentEl &&
+            'text' in afterEl &&
+            'text' in mergedEl &&
+            currentEl.text !== afterEl.text &&
+            mergedEl.text !== currentEl.text
+          ) {
+            violations.push(`text overwritten on ${id}`);
+          }
+          if (
+            currentEl.type === 'section' &&
+            afterEl.type === 'section' &&
+            mergedEl.type === 'section' &&
+            currentEl.title !== afterEl.title &&
+            mergedEl.title !== currentEl.title
+          ) {
+            violations.push(`title overwritten on ${id}`);
+          }
+          if (isCard(currentEl) && isCard(afterEl) && isCard(mergedEl)) {
+            for (const prop of merged.properties ?? []) {
+              const curVal = propertyValue(currentEl, prop.id);
+              const aftVal = propertyValue(afterEl, prop.id);
+              if (
+                curVal !== undefined &&
+                curVal !== aftVal &&
+                propertyValue(mergedEl, prop.id) !== curVal
+              ) {
+                violations.push(`property ${prop.id} overwritten on ${id}`);
               }
             }
           }
-          expect(violations).toEqual([]);
-        },
-      ),
-      { numRuns: 150 },
+        }
+        expect(violations).toEqual([]);
+      },
+    );
+
+    fc.assert(property, { seed: -1181431865, numRuns: 25 });
+    fc.assert(property, { numRuns: 400 });
+
+    // 3. Multi-step single-user undo stack unwinding back to empty board
+    fc.assert(
+      fc.property(fc.array(stepSeedArb, { minLength: 1, maxLength: 20 }), (seeds) => {
+        const b0 = createBoardDocument(
+          { title: 'StackUnwind' },
+          '2026-01-01T00:00:00.000Z',
+          'board_stack',
+        );
+        const history: Array<{ before: BoardDocument; after: BoardDocument }> = [];
+        let live = b0;
+        for (const seed of seeds) {
+          const step = runSeededSteps(live, [seed]);
+          if (step.appliedOps.length === 0) continue;
+          history.push({ before: live, after: step.board });
+          live = JSON.parse(JSON.stringify(step.board)) as BoardDocument;
+        }
+        for (let i = history.length - 1; i >= 0; i--) {
+          const entry = history[i]!;
+          const ops = BoardOperationSchema.array().parse(restore(entry.after, entry.before, live));
+          live = JSON.parse(JSON.stringify(applyOperations(live, ops).board)) as BoardDocument;
+        }
+        expect(live.elements).toEqual({});
+        expect(live.properties ?? []).toEqual([]);
+        expect(live.labels ?? []).toEqual([]);
+      }),
+      { numRuns: 300 },
     );
   });
 });
@@ -443,11 +662,11 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(postCount).toBe(2);
   });
 
-  it('orders incoming HTTP and WS states by monotonic revision even when updatedAt has future clock skew', async () => {
+  it('handles future clock skew AND external cloud-sync replacements that lower or omit revision without losing subsequent user edits', async () => {
     let serverBoard: BoardDocument = {
       ...createBoardDocument({ title: 'Clock Skewed' }),
       updatedAt: '2099-01-01T00:00:00.000Z',
-      revision: 5,
+      revision: 6,
     };
 
     const { sockets } = installBrowserEnv(async (_url, init) => {
@@ -456,6 +675,13 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
         const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
         serverBoard = applyBoardMetaPatch(serverBoard, patch, '2026-12-17T00:00:00.000Z');
         return new Response(JSON.stringify({ board: serverBoard }), { status: 200 });
+      }
+      if (init?.method === 'POST') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as { operations: BoardOperation[] };
+        const applied = applyOperations(serverBoard, body.operations, '2026-12-17T00:00:00.000Z');
+        serverBoard = applied.board;
+        return new Response(JSON.stringify(applied), { status: 200 });
       }
       return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
     });
@@ -469,36 +695,45 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     flush();
 
     for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
-    expect(getBoardRevision(session.board()!)).toBe(5);
-
-    session.rename('Fixed Despite 2099 Clock', '');
-    for (let i = 0; i < 50 && getBoardRevision(serverBoard) < 6; i++) await sleep(10);
-    await sleep(20);
-    expect(session.board()?.title).toBe('Fixed Despite 2099 Clock');
     expect(getBoardRevision(session.board()!)).toBe(6);
 
-    // Stale lower-revision WS message with far-future timestamp must be ignored
-    const staleDoc: BoardDocument = {
-      ...serverBoard,
-      title: 'Stale Old Revision',
-      updatedAt: '2150-01-01T00:00:00.000Z',
-      revision: 4,
-    };
-    sockets[0]?.onmessage?.({ data: JSON.stringify({ type: 'board:updated', board: staleDoc }) });
-    flush();
+    // 1. Normal 2026 edit succeeds even though previous updatedAt was 2099 (revision 6 -> 7)
+    session.rename('Fixed Despite 2099 Clock', '');
+    for (let i = 0; i < 50 && getBoardRevision(serverBoard) < 7; i++) await sleep(10);
+    await sleep(20);
     expect(session.board()?.title).toBe('Fixed Despite 2099 Clock');
-
-    // Higher-revision WS message with older timestamp must be accepted
-    const newerDoc: BoardDocument = {
-      ...serverBoard,
-      title: 'Remote Revision 7',
-      updatedAt: '2020-01-01T00:00:00.000Z',
-      revision: 7,
-    };
-    sockets[0]?.onmessage?.({ data: JSON.stringify({ type: 'board:updated', board: newerDoc }) });
-    flush();
-    expect(session.board()?.title).toBe('Remote Revision 7');
     expect(getBoardRevision(session.board()!)).toBe(7);
+
+    // 2. External iCloud Drive sync arrives at revision 3 (lower revision!) -> must display immediately
+    const syncedLowerRev: BoardDocument = {
+      ...serverBoard,
+      title: 'Synced From Another Device',
+      updatedAt: '2026-12-17T00:05:00.000Z',
+      revision: 3,
+    };
+    serverBoard = syncedLowerRev;
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: syncedLowerRev }),
+    });
+    flush();
+    expect(session.board()?.title).toBe('Synced From Another Device');
+    expect(getBoardRevision(session.board()!)).toBe(3);
+
+    // 3. Next 3 user edits (revisions 4, 5, 6, all < old revision 7) must all appear and stay visible
+    for (const step of ['Edit 1', 'Edit 2', 'Edit 3']) {
+      session.commit([{ op: 'upsert', element: { id: 's1', type: 'sticky', text: step } }]);
+      await sleep(20);
+      expect(session.board()?.elements.s1).toMatchObject({ text: step });
+    }
+    expect(getBoardRevision(session.board()!)).toBe(6);
+
+    // 4. Legacy tool strips `revision` entirely while offline, then socket reconnects
+    const { revision: _stripped, ...legacyBoard } = serverBoard;
+    serverBoard = { ...legacyBoard, title: 'Legacy Tool Sync' };
+    sockets[0]?.onopen?.();
+    await sleep(25);
+    expect(session.board()?.title).toBe('Legacy Tool Sync');
+    expect(session.board()?.revision).toBeUndefined();
   });
 
   it('rejects malformed HTTP API responses via Zod schema validation instead of trusting raw JSON', async () => {

@@ -357,6 +357,10 @@ export const DeleteBoardResponseSchema = z.object({
   id: BoardIdSchema,
 });
 
+export const ApiErrorResponseSchema = z.looseObject({
+  error: z.string().optional(),
+});
+
 export type BoardDocument = z.infer<typeof BoardDocumentSchema>;
 export type BoardSummary = z.infer<typeof BoardSummarySchema>;
 export type BoardStateResponse = z.infer<typeof BoardStateResponseSchema>;
@@ -366,6 +370,7 @@ export type CreateBoardResponse = z.infer<typeof CreateBoardResponseSchema>;
 export type UpdateBoardResponse = z.infer<typeof UpdateBoardResponseSchema>;
 export type ApplyOperationsResponse = z.infer<typeof ApplyOperationsResponseSchema>;
 export type DeleteBoardResponse = z.infer<typeof DeleteBoardResponseSchema>;
+export type ApiErrorResponse = z.infer<typeof ApiErrorResponseSchema>;
 
 export function getBoardRevision(board: Pick<BoardDocument, 'revision'>): number {
   return board.revision ?? 1;
