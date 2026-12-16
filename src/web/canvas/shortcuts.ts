@@ -1,0 +1,72 @@
+import type { ShapeKind } from '../../shared';
+
+export const TOOLS = ['select', 'hand', 'sticky', 'shape', 'text', 'section', 'connector'] as const;
+export type Tool = typeof TOOLS[number];
+
+/** Keys shown in the toolbar. `resolveShortcut` also accepts the aliases. */
+export const TOOL_KEYS: Record<Tool, string> = {
+  select: 'V', hand: 'H', sticky: 'S', shape: 'R', text: 'T', section: '⇧S', connector: 'X',
+};
+export const SHAPE_KEYS: Partial<Record<ShapeKind, string>> = { rectangle: 'R', ellipse: 'O' };
+
+export type Shortcut =
+  | { type: 'tool'; tool: Tool; kind?: ShapeKind }
+  | { type: 'zoom'; to: 'in' | 'out' | 'reset' | 'fit' | 'selection' }
+  | { type: 'nudge'; x: number; y: number }
+  | { type: 'undo' | 'redo' | 'duplicate' | 'selectAll' };
+
+const PLAIN: Record<string, Shortcut> = {
+  v: { type: 'tool', tool: 'select' },
+  h: { type: 'tool', tool: 'hand' },
+  s: { type: 'tool', tool: 'sticky' },
+  r: { type: 'tool', tool: 'shape', kind: 'rectangle' },
+  o: { type: 'tool', tool: 'shape', kind: 'ellipse' },
+  t: { type: 'tool', tool: 'text' },
+  x: { type: 'tool', tool: 'connector' },
+  l: { type: 'tool', tool: 'connector' },
+  // A frame in Figma Design. Sections are the closest thing here.
+  f: { type: 'tool', tool: 'section' },
+};
+const SHIFTED: Record<string, Shortcut> = {
+  s: { type: 'tool', tool: 'section' },
+  l: { type: 'tool', tool: 'connector' },
+};
+/** By physical key, because Shift turns digits into symbols that differ between layouts. */
+const SHIFTED_DIGITS: Record<string, Shortcut> = {
+  Digit0: { type: 'zoom', to: 'reset' },
+  Digit1: { type: 'zoom', to: 'fit' },
+  Digit2: { type: 'zoom', to: 'selection' },
+};
+const ARROWS: Record<string, readonly [number, number]> = {
+  arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1],
+};
+
+type Keys = Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'>;
+
+/** FigJam's keyboard shortcuts for what this whiteboard supports. */
+export function resolveShortcut(event: Keys): Shortcut | undefined {
+  if (event.altKey) return;
+  const key = event.key.toLowerCase();
+  if (event.metaKey || event.ctrlKey) {
+    if (key === 'z') return { type: event.shiftKey ? 'redo' : 'undo' };
+    // Shift+- types "=" on a Japanese keyboard.
+    if (key === '+' || (key === '=' && event.code !== 'Minus')) return { type: 'zoom', to: 'in' };
+    if (key === '-') return { type: 'zoom', to: 'out' };
+    if (event.shiftKey) return;
+    if (key === 'd') return { type: 'duplicate' };
+    if (key === 'a') return { type: 'selectAll' };
+    if (key === '0') return { type: 'zoom', to: 'reset' };
+    return;
+  }
+  const digit = event.shiftKey && Object.hasOwn(SHIFTED_DIGITS, event.code) ? SHIFTED_DIGITS[event.code] : undefined;
+  if (digit) return digit;
+  if (Object.hasOwn(ARROWS, key)) {
+    const [x, y] = ARROWS[key]!;
+    const step = event.shiftKey ? 10 : 1;
+    return { type: 'nudge', x: x * step, y: y * step };
+  }
+  if (key === '+' || (key === '=' && !event.shiftKey)) return { type: 'zoom', to: 'in' };
+  if (key === '-' || key === '_') return { type: 'zoom', to: 'out' };
+  const tools = event.shiftKey ? SHIFTED : PLAIN;
+  return Object.hasOwn(tools, key) ? tools[key] : undefined;
+}

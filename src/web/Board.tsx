@@ -67,10 +67,10 @@ export function Board(props: { id: string }) {
         </div>
         <div class="panel controls">
           <Show when={!table()}>
-            <button aria-label="Zoom out" title="Zoom out" onClick={() => viewport.zoomBy(1 / 1.2)}><Icon name="minus" /></button>
-            <button class="percentage" title="Reset zoom" onClick={() => viewport.zoomBy(1 / viewport.view().zoom)}>{Math.round(viewport.view().zoom * 100)}%</button>
-            <button aria-label="Zoom in" title="Zoom in" onClick={() => viewport.zoomBy(1.2)}><Icon name="plus" /></button>
-            <button aria-label="Fit View" title="Fit View" onClick={() => viewport.fit(doc().elements)}><Icon name="fit" /><span>Fit View</span></button>
+            <button aria-label="Zoom out" title="Zoom out (-)" onClick={() => viewport.zoomBy(1 / 1.2)}><Icon name="minus" /></button>
+            <button class="percentage" title="Zoom to 100% (⇧0)" onClick={() => viewport.zoomBy(1 / viewport.view().zoom)}>{Math.round(viewport.view().zoom * 100)}%</button>
+            <button aria-label="Zoom in" title="Zoom in (+)" onClick={() => viewport.zoomBy(1.2)}><Icon name="plus" /></button>
+            <button aria-label="Fit View" title="Zoom to fit (⇧1)" onClick={() => viewport.fit(doc().elements)}><Icon name="fit" /><span>Fit View</span></button>
             <span class="divider" />
           </Show>
           <button class="primary" aria-label={copied() ? 'Copied' : 'Copy Board ID'} title="Copy Board ID" onClick={copy}>

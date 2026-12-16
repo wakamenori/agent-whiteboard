@@ -547,6 +547,7 @@ dialog input { margin-top: 8px; }
   .toolbar button.tool, .toolbar .layout { width: clamp(29px, 9.2vw, 44px); height: 40px; padding: 0; }
   .toolbar .layout span, .toolbar kbd { display: none; }
   .toolbar .divider { margin: 0 2px; }
+  .toolbar button.tool-hand { display: none; }
   .toolbar .tool svg { width: 20px; }
   .picker { margin: 0; }
   .brand { font-size: 16px; gap: 6px; }
