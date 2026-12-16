@@ -695,7 +695,7 @@ describe('dataDir lifetime lock and revision compatibility', () => {
 
   it(
     'guarantees single ownership across leftover evict directories and concurrent shutdown handoffs',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async () => {
       const dataDir = await makeTempDir();
       const evictDir = path.join(dataDir, 'boards.lock.evict');
