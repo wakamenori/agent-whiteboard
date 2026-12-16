@@ -1,6 +1,6 @@
 import { nanoid } from 'nanoid';
 import {
-  getAncestorSectionIds, getDescendantIds, getElement, isBox, type BoardElement, type BoardElements,
+  getAncestorSectionIds, getDescendantIds, getElement, inCreationOrder, isBox, type BoardElement, type BoardElements,
   type BoardOperation, type BoxElement, type Point,
 } from '../../shared';
 import { center, sectionAt, type Rect } from './geometry';
@@ -20,8 +20,7 @@ export function duplicate(elements: BoardElements, items: BoardElement[]) {
       copies.set(e.id, 'connector_' + nanoid(10));
     }
   }
-  const order = (e: BoardElement) => e.type === 'connector' ? Infinity : getAncestorSectionIds(elements, e.id).length;
-  const operations = originals.sort((a, b) => order(a) - order(b)).map((e): BoardOperation => {
+  const operations = inCreationOrder(elements, originals).map((e): BoardOperation => {
     const id = copies.get(e.id)!;
     const sectionId = e.sectionId ? copies.get(e.sectionId) ?? e.sectionId : null;
     const common = { id, sectionId, zIndex: undefined };

@@ -74,10 +74,15 @@ export function curve(from: Rect, to: Rect): EdgeRoute {
   return { path, mid, start, end, c1, c2 };
 }
 
+export function getBox(elements: BoardElements, id?: string): BoxElement | undefined {
+  const el = id ? getElement(elements, id) : undefined;
+  return el && isBox(el) ? el : undefined;
+}
+
 export function connection(elements: BoardElements, edge: ConnectorElement): EdgeRoute | undefined {
-  const from = getElement(elements, edge.fromId);
-  const to = getElement(elements, edge.toId);
-  if (from && to && isBox(from) && isBox(to)) return curve(from, to);
+  const from = getBox(elements, edge.fromId);
+  const to = getBox(elements, edge.toId);
+  if (from && to) return curve(from, to);
 }
 
 const LABEL_PAD_X = 20;
@@ -112,6 +117,39 @@ function sampleRoute(route: EdgeRoute, steps = 16): Point[] {
   return points;
 }
 
+function centeredRect(point: Point, size: Size): Rect {
+  return { x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height };
+}
+
+/** Label spots along the curve and beside it. `bias` grows with the distance from the curve's midpoint. */
+function labelCandidates(route: EdgeRoute): { point: Point; bias: number }[] {
+  return NORMAL_OFFSETS.flatMap(offset => T_CANDIDATES.map(t => {
+    const bias = Math.abs(t - 0.5) * 20 + Math.abs(offset) * 1.5;
+    const base = bezierPoint(route.start, route.c1, route.c2, route.end, t);
+    if (offset === 0) return { point: base, bias };
+    const tan = bezierTangent(route.start, route.c1, route.c2, route.end, t);
+    const len = Math.hypot(tan.x, tan.y) || 1;
+    return { point: { x: base.x + (-tan.y / len) * offset, y: base.y + (tan.x / len) * offset }, bias };
+  }));
+}
+
+/** `bias` plus penalties for covering other labels, boxes and wires, in falling order of weight. */
+function labelCost(rect: Rect, bias: number, labels: Rect[], boxes: Rect[], wirePoints: Point[]): number {
+  let cost = bias;
+  for (const label of labels) {
+    const area = overlapArea(rect, label, LABEL_MARGIN);
+    if (area > 0) cost += 100_000 + area * 10;
+  }
+  for (const box of boxes) {
+    const area = overlapArea(rect, box, 4);
+    if (area > 0) cost += 10_000 + area;
+  }
+  for (const p of wirePoints) {
+    if (pointInRect(p, rect, 4)) cost += 2_000;
+  }
+  return cost;
+}
+
 /**
  * Computes non-overlapping label positions for all labeled connectors.
  * Labels prefer t = 0.5 on their curve, and slide along the curve (or offset
@@ -143,58 +181,21 @@ export function resolveEdgeLabelPositions(elements: BoardElements): Record<strin
     if (!route) continue;
     const size = estimateLabelSize(edge.label);
 
+    const otherWirePoints = [...samples].flatMap(([id, points]) => id === edge.id ? [] : points);
+
     let bestPoint = route.mid;
-    let bestScore = Infinity;
-
-    for (const offset of NORMAL_OFFSETS) {
-      for (const t of T_CANDIDATES) {
-        const base = bezierPoint(route.start, route.c1, route.c2, route.end, t);
-        let candidate = base;
-        if (offset !== 0) {
-          const tan = bezierTangent(route.start, route.c1, route.c2, route.end, t);
-          const len = Math.hypot(tan.x, tan.y) || 1;
-          candidate = { x: base.x + (-tan.y / len) * offset, y: base.y + (tan.x / len) * offset };
-        }
-        const rect: Rect = {
-          x: candidate.x - size.width / 2,
-          y: candidate.y - size.height / 2,
-          width: size.width,
-          height: size.height,
-        };
-
-        let score = Math.abs(t - 0.5) * 20 + Math.abs(offset) * 1.5;
-
-        for (const other of placed) {
-          const area = overlapArea(rect, other, LABEL_MARGIN);
-          if (area > 0) score += 100_000 + area * 10;
-        }
-        for (const box of obstacles) {
-          const area = overlapArea(rect, box, 4);
-          if (area > 0) score += 10_000 + area;
-        }
-        for (const [otherId, pts] of samples) {
-          if (otherId === edge.id) continue;
-          for (const p of pts) {
-            if (pointInRect(p, rect, 4)) score += 2_000;
-          }
-        }
-
-        if (score < bestScore) {
-          bestScore = score;
-          bestPoint = candidate;
-        }
-        if (score === 0) break;
+    let bestCost = Infinity;
+    for (const { point, bias } of labelCandidates(route)) {
+      const cost = labelCost(centeredRect(point, size), bias, placed, obstacles, otherWirePoints);
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestPoint = point;
       }
-      if (bestScore === 0) break;
+      if (bestCost === 0) break;
     }
 
     positions[edge.id] = bestPoint;
-    placed.push({
-      x: bestPoint.x - size.width / 2,
-      y: bestPoint.y - size.height / 2,
-      width: size.width,
-      height: size.height,
-    });
+    placed.push(centeredRect(bestPoint, size));
   }
 
   return positions;

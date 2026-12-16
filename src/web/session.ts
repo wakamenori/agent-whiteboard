@@ -1,7 +1,7 @@
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import { nanoid } from 'nanoid';
 import {
-  applyOperations, getAncestorSectionIds, getBoardProperties, getElement, isCard,
+  applyOperations, getBoardProperties, getElement, inCreationOrder, isCard,
   type BoardDocument, type BoardOperation, type BoardStateResponse, type CardPropertiesPatch, type ElementPatch,
   type UpdateBoardMetaInput, type WsClientMessage, type WsServerMessage,
 } from '../shared';
@@ -31,9 +31,7 @@ export function restore(from: BoardDocument, to: BoardDocument, current: BoardDo
   for (const id of Object.keys(from.elements)) {
     if (!getElement(to.elements, id) && getElement(current.elements, id)) operations.push({ op: 'delete', id });
   }
-  const rank = (id: string) => getElement(to.elements, id)?.type === 'connector'
-    ? Infinity : getAncestorSectionIds(to.elements, id).length;
-  for (const element of Object.values(to.elements).sort((a, b) => rank(a.id) - rank(b.id))) {
+  for (const element of inCreationOrder(to.elements, Object.values(to.elements))) {
     const { id } = element;
     const old = getElement(from.elements, id);
     if (!old) {

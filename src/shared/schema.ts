@@ -142,6 +142,13 @@ export function getAncestorSectionIds(elements: BoardElements, id: string): stri
   return ancestors;
 }
 
+/** Sorts `items` so that each one follows everything it references: outer sections first, connectors last. */
+export function inCreationOrder(elements: BoardElements, items: BoardElement[]): BoardElement[] {
+  const rank = (el: BoardElement) =>
+    el.type === 'connector' ? Number.POSITIVE_INFINITY : getAncestorSectionIds(elements, el.id).length;
+  return [...items].sort((a, b) => rank(a) - rank(b));
+}
+
 /** Explains why the references held by `element` are invalid, or returns null. */
 export function findReferenceProblem(
   elements: BoardElements,

@@ -1,6 +1,6 @@
 import { createMemo, createUniqueId, onMount, Show, type JSX } from 'solid-js';
 import {
-  BODY_FONT_PX, LABEL_FONT_PX, LINE_HEIGHT, SECTION_HEADER_HEIGHT, SECTION_PADDING, TEXT_FONT_PX,
+  BODY_FONT_PX, LABEL_FONT_PX, LINE_HEIGHT, SECTION_HEADER_HEIGHT, SECTION_PADDING, SHAPE_INSCRIBE_FACTOR, TEXT_FONT_PX,
   type BoardElement, type BoardElements, type BoxElement, type ConnectorElement, type Point,
 } from '../../shared';
 import { connection, palette, type Rect } from './geometry';
@@ -60,7 +60,7 @@ export function Box(props: ItemProps & { element: BoxElement }) {
   const style = createMemo((): JSX.CSSProperties => {
     const e = item();
     const { fill, ink } = palette[e.color];
-    const factor = shape() === 'diamond' ? 2 : shape() === 'ellipse' ? Math.SQRT2 : 1;
+    const factor = e.type === 'shape' ? SHAPE_INSCRIBE_FACTOR[e.shape] : 1;
     return {
       ...position(e), 'z-index': props.editing ? 2147483647 : e.zIndex,
       'font-size': (e.type === 'text' ? TEXT_FONT_PX[e.fontSize] : BODY_FONT_PX) + 'px',

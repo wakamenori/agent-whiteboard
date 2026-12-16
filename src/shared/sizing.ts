@@ -29,7 +29,7 @@ const STICKY_METRICS: BoxMetrics = { fontPx: BODY_FONT_PX, padding: 16, minWidth
 const SHAPE_METRICS: BoxMetrics = { fontPx: BODY_FONT_PX, padding: 16, minWidth: 140, minHeight: 64, maxWidth: 280 };
 
 /** How much larger than its text area a shape must be for the text to stay inside the outline. */
-const SHAPE_INSCRIBE_FACTOR: Record<ShapeKind, number> = {
+export const SHAPE_INSCRIBE_FACTOR: Record<ShapeKind, number> = {
   rectangle: 1,
   rounded: 1,
   ellipse: Math.SQRT2,

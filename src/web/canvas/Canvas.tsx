@@ -7,7 +7,7 @@ import {
 import type { Session } from '../session';
 import { arrange, duplicate, expanded, moveOperations, resize } from './actions';
 import { Box, content, Edge, position } from './Elements';
-import { bounds, center, connection, curve, resolveEdgeLabelPositions, sectionAt, snapTarget, type Rect } from './geometry';
+import { bounds, center, connection, curve, getBox, resolveEdgeLabelPositions, sectionAt, snapTarget, type Rect } from './geometry';
 import { Properties, shortcuts, Toolbar, type Tool } from './Toolbar';
 import type { Viewport } from './viewport';
 
@@ -77,9 +77,9 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     return snapTarget(visible(), end, fromId, 32 / view().zoom);
   });
   const wire = createMemo(() => {
-    const from = source() && getElement(visible(), source()!);
+    const from = getBox(visible(), source());
     const end = cursor();
-    if (!from || !isBox(from) || !end) return undefined;
+    if (!from || !end) return undefined;
     const target = snappedTarget();
     return target ? curve(from, target) : curve(from, { ...end, width: 0, height: 0 });
   });
@@ -172,11 +172,11 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     const active = tool();
     if (active === 'connector') {
       if (source()) {
-        const target = snappedTarget() ?? (item && isBox(item) ? item : undefined);
+        const target = snappedTarget() ?? getBox(elements(), id);
         if (target) return connect(source()!, target.id);
         return setSource(undefined);
       }
-      const startBox = (item && isBox(item) ? item : undefined) ?? snapTarget(elements(), at, undefined, 24 / view().zoom);
+      const startBox = getBox(elements(), id) ?? snapTarget(elements(), at, undefined, 24 / view().zoom);
       if (!startBox) return setSource(undefined);
       select([startBox.id]);
       setSource(startBox.id);
@@ -269,11 +269,8 @@ export function Canvas(props: { session: Session; viewport: Viewport }) {
     batch(() => {
       if (action.type === 'link') {
         const dragged = Math.hypot(event.clientX - action.start.x, event.clientY - action.start.y) >= 8;
-        const target = snappedTarget() ?? (() => {
-          const id = hitId(document.elementFromPoint(event.clientX, event.clientY));
-          const el = id && getElement(elements(), id);
-          return el && isBox(el) ? el : undefined;
-        })();
+        const target = snappedTarget()
+          ?? getBox(elements(), hitId(document.elementFromPoint(event.clientX, event.clientY)));
         if (target && target.id !== action.box.id) {
           connect(action.box.id, target.id);
         } else if (tool() === 'connector' && !dragged) {
