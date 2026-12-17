@@ -18,14 +18,10 @@ import { api, errorMessage, navigate } from '../ui/api';
 import { deepEqual, metadataDiff, restore } from './undo';
 
 type Change = BoardOperation[] | UpdateBoardMetaInput;
-type HistoryTravel = {
-  kind: 'travel';
-  origin: BoardDocument;
-  destination: BoardDocument;
-  metadata: boolean;
-};
-type PendingItem = Change | HistoryTravel;
-type Entry = { before: BoardDocument; after: BoardDocument; metadata: boolean };
+type Entry = { id: string; before: BoardDocument; after: BoardDocument; metadata: boolean };
+type PendingCommit = { kind: 'commit'; change: Change; entryId?: string };
+type HistoryTravel = { kind: 'travel'; entryId: string; redo: boolean };
+type PendingItem = PendingCommit | HistoryTravel;
 
 function isEmptyChange(change: Change): boolean {
   return Array.isArray(change) ? change.length === 0 : Object.keys(change).length === 0;
@@ -38,15 +34,6 @@ function applyChangeToDoc(doc: BoardDocument, change: Change): BoardDocument {
     : applyBoardMetaPatch(doc, change);
 }
 
-function resolvePendingChange(item: PendingItem, base: BoardDocument): Change {
-  if (!Array.isArray(item) && 'kind' in item) {
-    return item.metadata
-      ? metadataDiff(item.origin, item.destination, base)
-      : restore(item.origin, item.destination, base);
-  }
-  return item;
-}
-
 export function createSession(id: string) {
   const url = '/api/boards/' + id;
   const [board, setBoard] = createSignal<BoardDocument>();
@@ -55,6 +42,7 @@ export function createSession(id: string) {
   const [error, setError] = createSignal('');
   const [past, setPast] = createSignal<Entry[]>([]);
   const [future, setFuture] = createSignal<Entry[]>([]);
+  const entriesById = new Map<string, Entry>();
   const pending: PendingItem[] = [];
   let server: BoardDocument | undefined;
   let socket: WebSocket | undefined;
@@ -89,7 +77,7 @@ export function createSession(id: string) {
 
   function applyServerState(doc: BoardDocument) {
     server = doc;
-    if (!pending.length) display(server);
+    display(pending.length ? projectPending(server) : server);
   }
 
   async function refresh() {
@@ -174,6 +162,27 @@ export function createSession(id: string) {
     };
   });
 
+  function resolvePendingChange(item: PendingItem, base: BoardDocument): Change {
+    if (item.kind === 'commit') return item.change;
+    const entry = entriesById.get(item.entryId);
+    if (!entry) return [];
+    const destination = item.redo ? entry.after : entry.before;
+    const origin = item.redo ? entry.before : entry.after;
+    return entry.metadata
+      ? metadataDiff(origin, destination, base)
+      : restore(origin, destination, base);
+  }
+
+  function pruneEntries() {
+    if (pending.length) return;
+    const activeIds = new Set<string>();
+    for (const entry of past()) activeIds.add(entry.id);
+    for (const entry of future()) activeIds.add(entry.id);
+    for (const idKey of entriesById.keys()) {
+      if (!activeIds.has(idKey)) entriesById.delete(idKey);
+    }
+  }
+
   function projectPending(base: BoardDocument): BoardDocument {
     let acc = base;
     for (const item of pending) {
@@ -191,7 +200,8 @@ export function createSession(id: string) {
   async function drainPending() {
     while (pending.length) {
       const item = pending[0]!;
-      const change = resolvePendingChange(item, server ?? board()!);
+      const base = server ?? board()!;
+      const change = resolvePendingChange(item, base);
       if (isEmptyChange(change)) {
         pending.shift();
         continue;
@@ -199,6 +209,21 @@ export function createSession(id: string) {
       const epoch = wsEpoch;
       writeCount++;
       try {
+        if (item.kind === 'commit' && item.entryId && server) {
+          const existing = entriesById.get(item.entryId);
+          if (existing) {
+            const rebased: Entry = {
+              ...existing,
+              before: server,
+              after: applyChangeToDoc(server, change),
+            };
+            entriesById.set(rebased.id, rebased);
+            const replaceEntry = (entries: Entry[]) =>
+              entries.map((e) => (e.id === rebased.id ? rebased : e));
+            setPast(replaceEntry);
+            setFuture(replaceEntry);
+          }
+        }
         const result = Array.isArray(change)
           ? await api(url + '/operations', ApplyOperationsResponseSchema, 'POST', {
               operations: change,
@@ -215,19 +240,27 @@ export function createSession(id: string) {
         setError(errorMessage(err));
         setPast([]);
         setFuture([]);
+        entriesById.clear();
         await refresh();
       }
       pending.shift();
     }
+    pruneEntries();
     if (server) display(server);
   }
 
   function commit(change: Change, record = true) {
-    const before = board()!;
+    const before = server ? projectPending(server) : board()!;
     try {
-      // The optimistic board, undo history and server must agree on new definition ids.
+      // The optimistic board, undo history and server must agree on new element and definition ids.
       if (Array.isArray(change)) {
         change = change.map((op) => {
+          if (op.op === 'upsert' && !op.element.id) {
+            return {
+              ...op,
+              element: { ...op.element, id: `${op.element.type}_${nanoid(10)}` },
+            };
+          }
           if (op.op === 'defineProperty' && !op.property.id) {
             return { ...op, property: { ...op.property, id: 'prop_' + nanoid(8) } };
           }
@@ -238,14 +271,20 @@ export function createSession(id: string) {
         });
       }
       const after = applyChangeToDoc(before, change);
+      let entryId: string | undefined;
       if (record) {
-        setPast((entries) => [
-          ...entries.slice(-99),
-          { before, after, metadata: !Array.isArray(change) },
-        ]);
+        const entry: Entry = {
+          id: nanoid(8),
+          before,
+          after,
+          metadata: !Array.isArray(change),
+        };
+        entryId = entry.id;
+        entriesById.set(entry.id, entry);
+        setPast((entries) => [...entries.slice(-99), entry]);
         setFuture([]);
       }
-      pending.push(change);
+      pending.push({ kind: 'commit', change, entryId });
       display(after);
       if (pending.length === 1) void drainPending();
       return true;
@@ -257,17 +296,12 @@ export function createSession(id: string) {
 
   function travel(redo = false) {
     const stack = redo ? future() : past();
-    const entry = stack.at(-1);
-    if (!entry) return;
+    const tail = stack.at(-1);
+    if (!tail) return;
+    const entry = entriesById.get(tail.id) ?? tail;
+    entriesById.set(entry.id, entry);
     const current = server ? projectPending(server) : board()!;
-    const destination = redo ? entry.after : entry.before;
-    const origin = redo ? entry.before : entry.after;
-    const item: HistoryTravel = {
-      kind: 'travel',
-      origin,
-      destination,
-      metadata: entry.metadata,
-    };
+    const item: HistoryTravel = { kind: 'travel', entryId: entry.id, redo };
     try {
       const change = resolvePendingChange(item, current);
       const after = applyChangeToDoc(current, change);
@@ -281,13 +315,15 @@ export function createSession(id: string) {
       (redo ? setFuture : setPast)(stack.slice(0, -1));
       (redo ? setPast : setFuture)((entries) => [...entries, entry]);
       flushSignals();
+      pruneEntries();
     } catch (err) {
       setError(errorMessage(err));
     }
   }
 
   function rename(title: string, project: string) {
-    const patch = metadataDiff(board()!, { title, project: project || null });
+    const current = server ? projectPending(server) : board()!;
+    const patch = metadataDiff(current, { title, project: project || null });
     if (Object.keys(patch).length) commit(patch);
   }
 

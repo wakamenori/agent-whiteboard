@@ -97,6 +97,22 @@ function LabelCell(props: { session: Session; card: CardElement; labels: Labels 
   );
 }
 
+export function createLabelFilter(labels: () => ReadonlyMap<string, unknown>) {
+  const [filter, setFilter] = createSignal<LabelFilter>((prev = []) => {
+    const valid = labels();
+    if (prev === 'unlabeled') return prev;
+    const remaining = prev.filter((id) => valid.has(id));
+    return remaining.length === prev.length ? prev : remaining;
+  });
+  function toggle(id: string) {
+    const selected = filter();
+    if (selected === 'unlabeled') setFilter([id]);
+    else
+      setFilter(selected.includes(id) ? selected.filter((key) => key !== id) : [...selected, id]);
+  }
+  return { filter, setFilter, toggle };
+}
+
 export function TableView(props: { board: () => BoardDocument; session: Session }) {
   const elements = () => props.board().elements;
   const definitions = createDefinitions(() => props.board());
@@ -111,17 +127,7 @@ export function TableView(props: { board: () => BoardDocument; session: Session 
     }
     return { byId, unlabeled };
   });
-  const [rawFilter, setFilter] = createSignal<LabelFilter>([]);
-  const filter = createMemo<LabelFilter>(() => {
-    const selected = rawFilter();
-    return selected === 'unlabeled' ? selected : selected.filter((id) => labels().has(id));
-  });
-  function toggle(id: string) {
-    const selected = filter();
-    if (selected === 'unlabeled') setFilter([id]);
-    else
-      setFilter(selected.includes(id) ? selected.filter((key) => key !== id) : [...selected, id]);
-  }
+  const { filter, setFilter, toggle } = createLabelFilter(labels);
   const [sort, setSort] = createSignal<CardSort | null>(null);
   const ids = createMemo(() =>
     sortCards(

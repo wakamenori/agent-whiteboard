@@ -10,8 +10,14 @@ export function BoardForm(props: {
 }) {
   let dialog: HTMLDialogElement | undefined;
   let titleInput: HTMLInputElement | undefined;
-  const [titleDraft, setTitleDraft] = createSignal(props.title ?? '');
-  const [projectDraft, setProjectDraft] = createSignal(props.project ?? '');
+  let titleEdited = false;
+  let projectEdited = false;
+  const [titleDraft, setTitleDraft] = createSignal<string>((prev = '') =>
+    titleEdited ? prev : (props.title ?? ''),
+  );
+  const [projectDraft, setProjectDraft] = createSignal<string>((prev = '') =>
+    projectEdited ? prev : (props.project ?? ''),
+  );
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   onSettled(() => {
@@ -54,7 +60,10 @@ export function BoardForm(props: {
               titleInput = el;
             }}
             value={titleDraft()}
-            onInput={(event) => setTitleDraft(event.currentTarget.value)}
+            onInput={(event) => {
+              titleEdited = true;
+              setTitleDraft(event.currentTarget.value);
+            }}
             required
             pattern=".*\S.*"
             placeholder="Untitled board"
@@ -64,7 +73,10 @@ export function BoardForm(props: {
           Project <span class="muted">(optional)</span>
           <input
             value={projectDraft()}
-            onInput={(event) => setProjectDraft(event.currentTarget.value)}
+            onInput={(event) => {
+              projectEdited = true;
+              setProjectDraft(event.currentTarget.value);
+            }}
             placeholder="Project name"
           />
         </label>

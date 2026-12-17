@@ -979,4 +979,88 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       dispose();
     }
   });
+
+  it('restores remote project b (never stale project a) when assigning project c and undoing while title writes are pending', async () => {
+    for (const timing of ['before-c', 'between-c-and-undo', 'after-undo-queued'] as const) {
+      let serverBoard = createBoardDocument({ title: 'Initial', project: 'a' });
+      let pausedFirstTitlePatch = false;
+      let unblockTitlePatch: (() => void) | undefined;
+
+      const { sockets } = installBrowserEnv(async (_url, init) => {
+        if (init?.method === 'PATCH') {
+          const rawBody = typeof init.body === 'string' ? init.body : '{}';
+          const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+          if (patch.title === 'T1' && !pausedFirstTitlePatch) {
+            pausedFirstTitlePatch = true;
+            await new Promise<void>((resolve) => {
+              unblockTitlePatch = resolve;
+            });
+          }
+          serverBoard = applyBoardMetaPatch(serverBoard, patch);
+          return new Response(JSON.stringify({ board: serverBoard }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), {
+          status: 200,
+        });
+      });
+
+      let dispose!: () => void;
+      const session = createRoot((d) => {
+        dispose = d;
+        return createSession(serverBoard.id);
+      });
+      onTestFinished(() => dispose());
+      flush();
+
+      for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+      expect(session.board()?.project).toBe('a');
+
+      // 1. Hold title write 'T1' in flight
+      session.rename('T1', 'a');
+      for (let i = 0; i < 50 && !unblockTitlePatch; i++) await sleep(5);
+
+      const deliverRemoteProjectB = () => {
+        serverBoard = applyBoardMetaPatch(serverBoard, { project: 'b' });
+        sockets[0]?.onmessage?.({
+          data: JSON.stringify({ type: 'board:updated', board: serverBoard }),
+        });
+        flush();
+      };
+
+      if (timing === 'before-c') {
+        deliverRemoteProjectB();
+      }
+      expect(session.board()).toMatchObject({
+        title: 'T1',
+        project: timing === 'before-c' ? 'b' : 'a',
+      });
+
+      // 2. Assign project 'c' while 'T1' is still pending
+      session.rename('T1', 'c');
+      expect(session.board()?.project).toBe('c');
+
+      if (timing === 'between-c-and-undo') {
+        deliverRemoteProjectB();
+      }
+
+      // 3. Undo project 'c' ( either while pending or after unblocking )
+      if (timing === 'after-undo-queued') {
+        session.travel(false);
+        deliverRemoteProjectB();
+        unblockTitlePatch?.();
+      } else {
+        unblockTitlePatch?.();
+        for (let i = 0; i < 50 && serverBoard.project !== 'c'; i++) await sleep(10);
+        await sleep(10);
+        session.travel(false);
+      }
+
+      for (let i = 0; i < 80 && serverBoard.project !== 'b'; i++) await sleep(10);
+      await sleep(20);
+
+      expect(serverBoard).toMatchObject({ title: 'T1', project: 'b' });
+      expect(session.board()).toMatchObject({ title: 'T1', project: 'b' });
+      dispose();
+    }
+  });
 });

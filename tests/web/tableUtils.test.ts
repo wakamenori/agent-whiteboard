@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { createRoot, createSignal, flush } from 'solid-js';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { applyOperations, createBoardDocument, getBoardProperties, isCard } from '../../src/shared';
 import { parsePropertyInput } from '../../src/web/board/card';
+import { createLabelFilter } from '../../src/web/board/table/TableView';
 import { filterCardsByLabels, sortCards, type SortKey } from '../../src/web/board/table/tableUtils';
 
 describe('parsePropertyInput', () => {
@@ -140,5 +142,72 @@ describe('table labels', () => {
       );
     expect(ids('asc')).toEqual(['apple', 'both', 'kiwi', 'pear', 'none']);
     expect(ids('desc')).toEqual(['pear', 'kiwi', 'both', 'apple', 'none']);
+  });
+
+  it('prunes deleted labels permanently from createLabelFilter so undoing label deletion does not resurrect stale filters', () => {
+    let setLabels!: (next: Map<string, unknown>) => void;
+    let labelFilter!: ReturnType<typeof createLabelFilter>;
+    let dispose!: () => void;
+
+    createRoot((d) => {
+      dispose = d;
+      const [labels, writeLabels] = createSignal<Map<string, unknown>>(
+        new Map([
+          ['bug', { id: 'bug' }],
+          ['urgent', { id: 'urgent' }],
+        ]),
+      );
+      setLabels = writeLabels;
+      labelFilter = createLabelFilter(labels);
+    });
+    onTestFinished(() => dispose());
+    flush();
+
+    expect(labelFilter.filter()).toEqual([]);
+
+    // Select both 'bug' and 'urgent'
+    labelFilter.toggle('bug');
+    flush();
+    labelFilter.toggle('urgent');
+    flush();
+    expect(labelFilter.filter()).toEqual(['bug', 'urgent']);
+
+    // Delete 'bug' -> pruned to ['urgent']
+    setLabels(new Map([['urgent', { id: 'urgent' }]]));
+    flush();
+    expect(labelFilter.filter()).toEqual(['urgent']);
+
+    // Immediately Undo 'bug' deletion without touching filter -> stays ['urgent'], never resurrects 'bug'
+    setLabels(
+      new Map([
+        ['bug', { id: 'bug' }],
+        ['urgent', { id: 'urgent' }],
+      ]),
+    );
+    flush();
+    expect(labelFilter.filter()).toEqual(['urgent']);
+
+    // Delete 'urgent' too -> pruned to [] ('All'), stays [] after Undo
+    setLabels(new Map([['bug', { id: 'bug' }]]));
+    flush();
+    expect(labelFilter.filter()).toEqual([]);
+    setLabels(
+      new Map([
+        ['bug', { id: 'bug' }],
+        ['urgent', { id: 'urgent' }],
+      ]),
+    );
+    flush();
+    expect(labelFilter.filter()).toEqual([]);
+
+    // 'unlabeled' mode survives label deletions and toggles cleanly to a single label
+    labelFilter.setFilter('unlabeled');
+    flush();
+    setLabels(new Map([['bug', { id: 'bug' }]]));
+    flush();
+    expect(labelFilter.filter()).toBe('unlabeled');
+    labelFilter.toggle('bug');
+    flush();
+    expect(labelFilter.filter()).toEqual(['bug']);
   });
 });
