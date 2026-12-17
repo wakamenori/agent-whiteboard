@@ -1329,5 +1329,82 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     expect(echoBoard.project).toBe('a');
     expect(echoSession.board()?.project).toBe('a');
+    disposeEcho();
+
+    // Case E: Start at 'a', submit 'c', receive 'c' WS echo while HTTP remains pending,
+    // Undo ('a' shown), receive an unrelated remote sticky creation, then save 'c' before HTTP completes!
+    let stickyBoard = createBoardDocument({ title: 'Initial', project: 'a' });
+    let resolveFirstC: (() => void) | undefined;
+    let firstCResponse: BoardDocument | undefined;
+    let firstCPrevious: BoardDocument | undefined;
+    let heldFirstC = false;
+
+    const { sockets: stickySockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        if (patch.project === 'c' && !heldFirstC) {
+          heldFirstC = true;
+          firstCPrevious = stickyBoard;
+          stickyBoard = applyBoardMetaPatch(stickyBoard, patch);
+          firstCResponse = stickyBoard;
+          await new Promise<void>((resolve) => {
+            resolveFirstC = resolve;
+          });
+          return new Response(
+            JSON.stringify({ board: firstCResponse, previousBoard: firstCPrevious }),
+            { status: 200 },
+          );
+        }
+        const previousBoard = stickyBoard;
+        stickyBoard = applyBoardMetaPatch(stickyBoard, patch);
+        return new Response(JSON.stringify({ board: stickyBoard, previousBoard }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: stickyBoard, selectedIds: [] }), { status: 200 });
+    });
+
+    let disposeSticky!: () => void;
+    const stickySession = createRoot((d) => {
+      disposeSticky = d;
+      return createSession(stickyBoard.id);
+    });
+    onTestFinished(() => disposeSticky());
+    flush();
+
+    for (let i = 0; i < 50 && !stickySession.board(); i++) await sleep(10);
+
+    // 1. Submit 'c' and deliver its WS echo while HTTP response remains pending
+    stickySession.rename('Initial', 'c');
+    for (let i = 0; i < 50 && !resolveFirstC; i++) await sleep(5);
+    stickySockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: stickyBoard }),
+    });
+    flush();
+
+    // 2. Undo -> shows 'a'
+    stickySession.travel(false);
+    expect(stickySession.board()?.project).toBe('a');
+
+    // 3. Receive unrelated remote sticky creation while HTTP for first 'c' is STILL pending
+    stickyBoard = applyOperations(stickyBoard, [
+      { op: 'upsert', element: { id: 'remote_s1', type: 'sticky', text: 'Remote note' } },
+    ]).board;
+    stickySockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: stickyBoard }),
+    });
+    flush();
+
+    // Projection must stay 'a' (plus remote_s1), so saving 'c' queues { project: 'c' } and persists 'c'!
+    expect(stickySession.board()?.project).toBe('a');
+    expect(stickySession.board()?.elements.remote_s1).toBeDefined();
+    stickySession.rename('Initial', 'c');
+    expect(stickySession.board()?.project).toBe('c');
+
+    resolveFirstC?.();
+    for (let i = 0; i < 80 && stickyBoard.project !== 'c'; i++) await sleep(10);
+    await sleep(20);
+
+    expect(stickyBoard.project).toBe('c');
+    expect(stickySession.board()?.project).toBe('c');
   });
 });

@@ -24,7 +24,7 @@ type Entry = {
   after: BoardDocument;
   metadata: boolean;
 };
-type PendingCommit = { kind: 'commit'; change: Change; entryId?: string };
+type PendingCommit = { kind: 'commit'; change: Change; entryId?: string; echoed?: boolean };
 type HistoryTravel = { kind: 'travel'; entryId: string; redo: boolean };
 type PendingItem = PendingCommit | HistoryTravel;
 
@@ -60,7 +60,6 @@ export function createSession(id: string) {
   const entriesById = new Map<string, Entry>();
   const pending: PendingItem[] = [];
   let server: BoardDocument | undefined;
-  let prevWsBoard: BoardDocument | undefined;
   let lastWsBoard: BoardDocument | undefined;
   let socket: WebSocket | undefined;
   let closed = false;
@@ -114,7 +113,6 @@ export function createSession(id: string) {
       // (supporting external cloud-sync replacements that lower or omit `revision`),
       // while ignoring stale in-flight GETs that raced with a live WS update or write.
       if (!server || (wsEpoch === epoch && writeCount === writes)) {
-        prevWsBoard = undefined;
         lastWsBoard = state.board;
         applyServerState(state.board);
       }
@@ -163,31 +161,31 @@ export function createSession(id: string) {
                   (rev === getBoardRevision(server) && !deepEqual(message.board, server)));
 
           if (isExternalReset) {
-            prevWsBoard = undefined;
             lastWsBoard = message.board;
             lastWsResetEpoch = wsEpoch;
             applyServerState(message.board);
           } else {
             if (!lastWsBoard || rev > getBoardRevision(lastWsBoard)) {
-              prevWsBoard = lastWsBoard;
               lastWsBoard = message.board;
             }
             const head = pending[0];
-            if (head?.kind === 'commit' && head.entryId) {
-              const existing = entriesById.get(head.entryId);
-              if (existing) {
-                try {
-                  const candidateAfter = applyChangeToDoc(message.board, head.change);
-                  if (!sameBoardContent(candidateAfter, message.board)) {
+            if (head?.kind === 'commit' && !head.echoed) {
+              try {
+                const candidateAfter = applyChangeToDoc(message.board, head.change);
+                if (sameBoardContent(candidateAfter, message.board)) {
+                  head.echoed = true;
+                } else if (head.entryId) {
+                  const existing = entriesById.get(head.entryId);
+                  if (existing) {
                     updateStoredEntry({
                       ...existing,
                       before: message.board,
                       after: candidateAfter,
                     });
                   }
-                } catch {
-                  // Ignore if head.change conflicts with message.board; drainPending handles rejection.
                 }
+              } catch {
+                // Ignore if head.change conflicts with message.board; drainPending handles rejection.
               }
             }
             if (!server || rev >= getBoardRevision(server)) {
@@ -262,11 +260,7 @@ export function createSession(id: string) {
         if (item.kind === 'commit' && item.entryId) {
           const existing = simulated.get(item.entryId);
           if (existing) {
-            const wsPredecessor =
-              prevWsBoard && getBoardRevision(acc) === getBoardRevision(prevWsBoard) + 1
-                ? prevWsBoard
-                : undefined;
-            const pred = sameBoardContent(next, acc) ? (wsPredecessor ?? existing.before) : acc;
+            const pred = item.echoed || sameBoardContent(next, acc) ? existing.before : acc;
             simulated.set(item.entryId, { ...existing, before: pred, after: next });
           }
         }
