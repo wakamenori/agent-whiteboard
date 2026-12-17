@@ -8,6 +8,9 @@
   "rules": {
     "eslint/no-shadow": "error",
     "eslint/no-empty": ["error", { "allowEmptyCatch": false }],
+    "eslint/no-var": "error",
+    "eslint/prefer-const": "error",
+    "eslint/no-param-reassign": "error",
     "import/no-cycle": "error",
     "import/no-self-import": "error",
     "import/no-duplicates": "error",
@@ -51,8 +54,8 @@
         "src/shared/**/*.ts",
         "src/server/**/*.ts",
         "src/cli/**/*.ts",
-        "src/web/board/undo.ts",
-        "src/web/board/card.ts",
+        "src/web/board/*.ts",
+        "src/web/board/canvas/*.ts",
         "src/web/drawing/*.ts",
         "src/web/board/table/tableUtils.ts"
       ],
@@ -64,6 +67,52 @@
       "files": ["src/shared/**/*.ts", "src/web/**/*.{ts,tsx}"],
       "rules": {
         "import/no-nodejs-modules": "error"
+      }
+    },
+    {
+      "files": ["src/**/*.{ts,tsx}"],
+      "rules": {
+        "eslint/complexity": ["error", { "max": 20 }],
+        "eslint/max-depth": ["error", { "max": 4 }],
+        "eslint/max-lines": ["error", { "max": 560, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      "files": ["src/**/*.ts"],
+      "rules": {
+        "eslint/max-lines-per-function": [
+          "error",
+          { "max": 90, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
+      "files": ["src/**/*.tsx"],
+      "rules": {
+        "eslint/max-lines-per-function": [
+          "error",
+          { "max": 240, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
+      "files": [
+        "src/web/board/session.ts",
+        "src/web/ui/api.ts",
+        "src/web/board/canvas/viewport.ts",
+        "src/server/hub.ts",
+        "src/server/watcher.ts",
+        "src/server/static.ts",
+        "src/server/run.ts"
+      ],
+      "rules": {
+        "eslint/complexity": ["error", { "max": 12 }],
+        "eslint/max-depth": ["error", { "max": 3 }],
+        "eslint/max-lines": ["error", { "max": 220, "skipBlankLines": true, "skipComments": true }],
+        "eslint/max-lines-per-function": [
+          "error",
+          { "max": 75, "skipBlankLines": true, "skipComments": true }
+        ]
       }
     },
     {

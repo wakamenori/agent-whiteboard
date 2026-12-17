@@ -52,18 +52,69 @@ const BOARD_SLICE_SHARED_TARGETS = new Set([
   'src/web/board/LabelEditor.tsx',
 ]);
 
-const PURE_BOARD_LOGIC_FILES = new Set(['src/web/board/undo.ts', 'src/web/board/card.ts']);
+const PURE_BOARD_LOGIC_FILES = new Set([
+  'src/web/board/sync.ts',
+  'src/web/board/undo.ts',
+  'src/web/board/undoProjection.ts',
+  'src/web/board/card.ts',
+]);
 
 const PURE_CANVAS_LOGIC_FILES = new Set([
   'src/web/board/canvas/actions.ts',
   'src/web/board/canvas/geometry.ts',
+  'src/web/board/canvas/gestures.ts',
   'src/web/board/canvas/shortcuts.ts',
+]);
+
+const WEB_PURE_CORE_FILES = new Set([
+  ...PURE_BOARD_LOGIC_FILES,
+  ...PURE_CANVAS_LOGIC_FILES,
+  'src/web/board/table/tableUtils.ts',
+  'src/web/drawing/palette.ts',
+  'src/web/drawing/previewGeometry.ts',
+]);
+
+const THIN_IO_SHELL_FILES = new Set([
+  'src/web/board/session.ts',
+  'src/web/ui/api.ts',
+  'src/web/board/canvas/viewport.ts',
+  'src/server/hub.ts',
+  'src/server/watcher.ts',
+  'src/server/static.ts',
+  'src/server/run.ts',
+]);
+
+const THIN_IO_SHELL_MAX_MUTABLE_VARS = 5;
+
+const FORBIDDEN_PURE_IO_GLOBALS = new Set([
+  'fetch',
+  'WebSocket',
+  'XMLHttpRequest',
+  'EventSource',
+  'window',
+  'document',
+  'location',
+  'history',
+  'navigator',
+  'localStorage',
+  'sessionStorage',
+  'indexedDB',
+  'setTimeout',
+  'setInterval',
+  'clearTimeout',
+  'clearInterval',
+  'setImmediate',
+  'requestAnimationFrame',
+  'queueMicrotask',
+  'performance',
 ]);
 
 const DIRECT_BOARD_ROOT_FILES = new Set([
   'src/web/board/Board.tsx',
   'src/web/board/session.ts',
+  'src/web/board/sync.ts',
   'src/web/board/undo.ts',
+  'src/web/board/undoProjection.ts',
   'src/web/board/card.ts',
   'src/web/board/PropertyEditor.tsx',
   'src/web/board/LabelEditor.tsx',
@@ -125,19 +176,109 @@ function unwrapCastWrappers(node: Record<string, unknown>): Record<string, unkno
   return current;
 }
 
-function walkAst(node: unknown, visit: (entry: Record<string, unknown>) => void): void {
+function walkAst(
+  node: unknown,
+  visit: (
+    entry: Record<string, unknown>,
+    parent: Record<string, unknown> | null,
+    key: string | null,
+  ) => void,
+  parent: Record<string, unknown> | null = null,
+  parentKey: string | null = null,
+): void {
   if (!isRecord(node)) return;
   if (typeof node.type === 'string') {
-    visit(node);
+    visit(node, parent, parentKey);
   }
   for (const [key, child] of Object.entries(node)) {
     if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
     if (Array.isArray(child)) {
-      for (const item of child) walkAst(item, visit);
+      for (const item of child) walkAst(item, visit, node, key);
     } else if (isRecord(child)) {
-      walkAst(child, visit);
+      walkAst(child, visit, node, key);
     }
   }
+}
+
+function collectPatternNames(pattern: unknown, out: Set<string>): void {
+  if (!isRecord(pattern)) return;
+  if (pattern.type === 'Identifier' && typeof pattern.name === 'string') {
+    out.add(pattern.name);
+    return;
+  }
+  for (const [key, child] of Object.entries(pattern)) {
+    if (key === 'typeAnnotation' || key === 'start' || key === 'end' || key === 'loc') continue;
+    if (Array.isArray(child)) {
+      for (const item of child) collectPatternNames(item, out);
+    } else if (isRecord(child)) {
+      collectPatternNames(child, out);
+    }
+  }
+}
+
+function collectDeclaredValueNames(program: unknown): Set<string> {
+  const declared = new Set<string>();
+  walkAst(program, (node) => {
+    if (
+      (node.type === 'ImportSpecifier' ||
+        node.type === 'ImportDefaultSpecifier' ||
+        node.type === 'ImportNamespaceSpecifier') &&
+      isRecord(node.local) &&
+      typeof node.local.name === 'string'
+    ) {
+      declared.add(node.local.name);
+    } else if (node.type === 'VariableDeclarator') {
+      collectPatternNames(node.id, declared);
+    } else if (
+      (node.type === 'FunctionDeclaration' ||
+        node.type === 'FunctionExpression' ||
+        node.type === 'ClassDeclaration') &&
+      isRecord(node.id) &&
+      typeof node.id.name === 'string'
+    ) {
+      declared.add(node.id.name);
+    }
+    if (Array.isArray(node.params)) {
+      for (const param of node.params) collectPatternNames(param, declared);
+    }
+    if (node.type === 'CatchClause' && isRecord(node.param)) {
+      collectPatternNames(node.param, declared);
+    }
+  });
+  return declared;
+}
+
+function isValueReferenceIdentifier(
+  parent: Record<string, unknown> | null,
+  parentKey: string | null,
+): boolean {
+  if (!parent) return true;
+  if (typeof parent.type === 'string' && parent.type.startsWith('TS')) return false;
+  if (parent.type === 'MemberExpression' && parentKey === 'property' && !parent.computed) {
+    return false;
+  }
+  if (
+    (parent.type === 'Property' ||
+      parent.type === 'ObjectProperty' ||
+      parent.type === 'MethodDefinition') &&
+    parentKey === 'key' &&
+    !parent.computed
+  ) {
+    return false;
+  }
+  if (
+    (parent.type === 'VariableDeclarator' ||
+      parent.type === 'FunctionDeclaration' ||
+      parent.type === 'FunctionExpression' ||
+      parent.type === 'ClassDeclaration') &&
+    parentKey === 'id'
+  ) {
+    return false;
+  }
+  if (parentKey === 'params' || parentKey === 'local' || parentKey === 'imported') {
+    return false;
+  }
+  return true;
 }
 
 const TEST_RUNNER_ROOTS = new Set(['describe', 'it', 'test', 'suite']);
@@ -261,10 +402,13 @@ function checkEdgeAllowed(
     }
     if (PURE_BOARD_LOGIC_FILES.has(fromPosix)) {
       if (pkg) {
-        return `Pure board logic "${fromPosix}" cannot import external/UI package "${specifier}" (including solid-js); depend only on src/shared.`;
+        return `Pure board logic "${fromPosix}" cannot import external/UI package "${specifier}" (including solid-js); depend only on src/shared and pure board modules.`;
       }
-      if (resolvedInternal !== 'src/shared/index.ts') {
-        return `Pure board logic "${fromPosix}" cannot import "${resolvedInternal}"; depend only on src/shared so it stays independently testable without SolidJS or DOM.`;
+      if (
+        resolvedInternal !== 'src/shared/index.ts' &&
+        (resolvedInternal === null || !PURE_BOARD_LOGIC_FILES.has(resolvedInternal))
+      ) {
+        return `Pure board logic "${fromPosix}" cannot import "${resolvedInternal}"; depend only on src/shared or pure board logic modules so it stays independently testable without SolidJS or DOM.`;
       }
       return null;
     }
@@ -465,6 +609,35 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
 
   const isSrc = filePosix.startsWith('src/');
   const isTest = filePosix.startsWith('tests/');
+  const isSharedPure = filePosix.startsWith('src/shared/');
+  const isWebPure = WEB_PURE_CORE_FILES.has(filePosix);
+  const isPureCore = isSharedPure || isWebPure;
+  const isDeterministicPure =
+    isWebPure || filePosix === 'src/shared/layout.ts' || filePosix === 'src/shared/sizing.ts';
+  const isThinIoShell = THIN_IO_SHELL_FILES.has(filePosix);
+  const declaredNames = isPureCore ? collectDeclaredValueNames(parsed.program) : new Set<string>();
+  let mutableShellVars = 0;
+
+  if (isPureCore) {
+    for (const stmt of parsed.program.body) {
+      const record: unknown = stmt;
+      if (!isRecord(record)) continue;
+      const decl =
+        record.type === 'VariableDeclaration'
+          ? record
+          : record.type === 'ExportNamedDeclaration' &&
+              isRecord(record.declaration) &&
+              record.declaration.type === 'VariableDeclaration'
+            ? record.declaration
+            : null;
+      if (decl && decl.kind !== 'const') {
+        const line = lineOfOffset(source, Number(decl.start ?? 0));
+        localViolations.push(
+          `${filePosix}:${line}: top-level "${String(decl.kind)}" is forbidden in pure core modules; keep module scope stateless ("const" only).`,
+        );
+      }
+    }
+  }
 
   if (filePosix === 'src/shared/index.ts') {
     for (const stmt of parsed.program.body) {
@@ -505,8 +678,87 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
     }
   }
 
-  walkAst(parsed.program, (node) => {
+  walkAst(parsed.program, (node, parent, parentKey) => {
     const start = typeof node.start === 'number' ? node.start : 0;
+
+    if (isPureCore) {
+      if (
+        (node.type === 'FunctionDeclaration' ||
+          node.type === 'FunctionExpression' ||
+          node.type === 'ArrowFunctionExpression') &&
+        node.async === true
+      ) {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: async functions are forbidden in pure core module "${filePosix}"; express transitions synchronously and return effect descriptors to the I/O shell.`,
+        );
+      }
+      if (node.type === 'AwaitExpression') {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: "await" is forbidden in pure core module "${filePosix}".`,
+        );
+      }
+      if (
+        node.type === 'Identifier' &&
+        typeof node.name === 'string' &&
+        !declaredNames.has(node.name) &&
+        isValueReferenceIdentifier(parent, parentKey)
+      ) {
+        if (node.name === 'Promise') {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: Promise construction/chaining is forbidden in pure core module "${filePosix}"; keep core logic synchronous.`,
+          );
+        } else if (FORBIDDEN_PURE_IO_GLOBALS.has(node.name)) {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: ambient I/O or timer global "${node.name}" is forbidden in pure core module "${filePosix}".`,
+          );
+        } else if (isDeterministicPure && node.name === 'Date') {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: wall-clock "Date" is forbidden in deterministic pure module "${filePosix}"; pass timestamps or tokens as explicit inputs.`,
+          );
+        }
+      }
+      if (node.type === 'MemberExpression' && isRecord(node.object)) {
+        const propName = extractPropertyName(node);
+        if (
+          node.object.type === 'Identifier' &&
+          node.object.name === 'globalThis' &&
+          propName &&
+          (FORBIDDEN_PURE_IO_GLOBALS.has(propName) ||
+            propName === 'Promise' ||
+            (isDeterministicPure && propName === 'Date'))
+        ) {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: globalThis.${propName} is forbidden in pure core module "${filePosix}".`,
+          );
+        }
+        if (
+          isDeterministicPure &&
+          node.object.type === 'Identifier' &&
+          node.object.name === 'Math' &&
+          propName === 'random'
+        ) {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: Math.random() is forbidden in deterministic pure module "${filePosix}"; pass generated IDs/seeds from the caller.`,
+          );
+        }
+      }
+    }
+
+    if (
+      isThinIoShell &&
+      node.type === 'VariableDeclaration' &&
+      (node.kind === 'let' || node.kind === 'var') &&
+      !(
+        parent &&
+        (parent.type === 'ForStatement' ||
+          parent.type === 'ForInStatement' ||
+          parent.type === 'ForOfStatement') &&
+        parentKey === 'init'
+      )
+    ) {
+      const count = Array.isArray(node.declarations) ? node.declarations.length : 1;
+      mutableShellVars += count;
+    }
 
     if (
       (node.type === 'ImportDeclaration' ||
@@ -657,6 +909,12 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
       }
     }
   });
+
+  if (isThinIoShell && mutableShellVars > THIN_IO_SHELL_MAX_MUTABLE_VARS) {
+    localViolations.push(
+      `${filePosix}:1: thin I/O shell "${filePosix}" declares ${mutableShellVars} mutable "let" variables (maximum allowed is ${THIN_IO_SHELL_MAX_MUTABLE_VARS}); consolidate protocol/domain state into a single immutable value managed by a pure core module.`,
+    );
+  }
 
   const analysis: SingleFileAnalysis = { localViolations, imports };
   singleFileCache.set(filePosix, { source, analysis });
@@ -948,6 +1206,38 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         file: 'tests/web/bad.test.ts',
         code: `import { WebSocket } from 'ws';\nexport const x = WebSocket;\n`,
         expectedPattern: /runs under Vitest's browser condition and cannot import "ws"/,
+      },
+      {
+        name: 'async function inside pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `export async function badSync() { return 1; }\n`,
+        expectedPattern:
+          /async functions are forbidden in pure core module "src\/web\/board\/sync\.ts"/,
+      },
+      {
+        name: 'ambient fetch/WebSocket global inside pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `export function badSync() { return fetch('/api/boards'); }\n`,
+        expectedPattern: /ambient I\/O or timer global "fetch" is forbidden in pure core module/,
+      },
+      {
+        name: 'nondeterministic Date/Math.random inside pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `export function badSync() { return Math.random() + Date.now(); }\n`,
+        expectedPattern: /Math\.random\(\) is forbidden in deterministic pure module/,
+      },
+      {
+        name: 'top-level mutable let inside pure core module',
+        file: 'src/web/board/sync.ts',
+        code: `let hiddenCounter = 0;\nexport function bump() { hiddenCounter += 1; return hiddenCounter; }\n`,
+        expectedPattern: /top-level "let" is forbidden in pure core modules/,
+      },
+      {
+        name: 'mutable flag proliferation inside thin I/O shell session.ts',
+        file: 'src/web/board/session.ts',
+        code: `export function createSession() {\n  let a = 0;\n  let b = 0;\n  let c = 0;\n  let d = 0;\n  let e = 0;\n  let f = 0;\n  return { a, b, c, d, e, f };\n}\n`,
+        expectedPattern:
+          /thin I\/O shell "src\/web\/board\/session\.ts" declares 6 mutable "let" variables/,
       },
     ];
 

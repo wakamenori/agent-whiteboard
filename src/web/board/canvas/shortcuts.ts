@@ -71,28 +71,31 @@ export interface ShortcutKeyEvent {
   altKey: boolean;
 }
 
+function resolveModifiedShortcut(key: string, event: ShortcutKeyEvent): Shortcut | undefined {
+  if (key === 'z') return { type: event.shiftKey ? 'redo' : 'undo' };
+  // Shift+- types "=" on a Japanese keyboard.
+  if (key === '+' || (key === '=' && event.code !== 'Minus')) return { type: 'zoom', to: 'in' };
+  if (key === '-') return { type: 'zoom', to: 'out' };
+  if (event.shiftKey) return;
+  if (key === 'd') return { type: 'duplicate' };
+  if (key === 'a') return { type: 'selectAll' };
+  if (key === '0') return { type: 'zoom', to: 'reset' };
+  return;
+}
+
 /** FigJam's keyboard shortcuts for what this whiteboard supports. */
 export function resolveShortcut(event: ShortcutKeyEvent): Shortcut | undefined {
   if (event.altKey) return;
   const key = event.key.toLowerCase();
-  if (event.metaKey || event.ctrlKey) {
-    if (key === 'z') return { type: event.shiftKey ? 'redo' : 'undo' };
-    // Shift+- types "=" on a Japanese keyboard.
-    if (key === '+' || (key === '=' && event.code !== 'Minus')) return { type: 'zoom', to: 'in' };
-    if (key === '-') return { type: 'zoom', to: 'out' };
-    if (event.shiftKey) return;
-    if (key === 'd') return { type: 'duplicate' };
-    if (key === 'a') return { type: 'selectAll' };
-    if (key === '0') return { type: 'zoom', to: 'reset' };
-    return;
-  }
+  if (event.metaKey || event.ctrlKey) return resolveModifiedShortcut(key, event);
   const digit =
     event.shiftKey && Object.hasOwn(SHIFTED_DIGITS, event.code)
       ? SHIFTED_DIGITS[event.code]
       : undefined;
   if (digit) return digit;
-  if (Object.hasOwn(ARROWS, key)) {
-    const [x, y] = ARROWS[key]!;
+  const arrow = Object.hasOwn(ARROWS, key) ? ARROWS[key] : undefined;
+  if (arrow) {
+    const [x, y] = arrow;
     const step = event.shiftKey ? 10 : 1;
     return { type: 'nudge', x: x * step, y: y * step };
   }

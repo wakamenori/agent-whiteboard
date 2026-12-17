@@ -21,6 +21,7 @@ const SKILL_PATH = path.join(ROOT_DIR, 'skills', 'agent-whiteboard', 'SKILL.md')
 const PACKAGE_JSON_PATH = path.join(ROOT_DIR, 'package.json');
 const MISE_TOML_PATH = path.join(ROOT_DIR, 'mise.toml');
 const CI_WORKFLOW_PATH = path.join(ROOT_DIR, '.github', 'workflows', 'ci.yml');
+const AGENTS_MD_PATH = path.join(ROOT_DIR, 'AGENTS.md');
 
 function extractOperationPayloads(markdown: string): string[] {
   const payloads: string[] = [];
@@ -154,5 +155,21 @@ describe('SKILL.md and package version contract', () => {
     expect(activeCi).toMatch(/^\s*node-version-file:\s*mise\.toml\s*$/m);
     expect(activeCi).toMatch(/^\s*run:\s*pnpm install --frozen-lockfile\s*$/m);
     expect(activeCi).toMatch(/^\s*run:\s*pnpm run check\s*$/m);
+  });
+
+  it('keeps AGENTS.md concise, axiomatic, and free of ad-hoc examples', async () => {
+    const agentsMd = await readFile(AGENTS_MD_PATH, 'utf8');
+    const lines = agentsMd.trim().split(/\r?\n/);
+    expect(lines.length).toBeLessThanOrEqual(80);
+    for (const heading of [
+      '## 1. Core Objectives',
+      '## 2. Irreversibility Hierarchy',
+      '## 3. System and Fault Model',
+      '## 4. Complexity and Trade-off Rules',
+    ]) {
+      expect(agentsMd).toContain(heading);
+    }
+    expect(agentsMd).not.toMatch(/\b(?:e\.g\.|i\.e\.|for example|for instance|such as)\b/i);
+    expect(agentsMd).not.toContain('```');
   });
 });

@@ -321,16 +321,9 @@ export const BoardSummarySchema = z.object({
   elementCount: z.number().int().nonnegative(),
 });
 
-export const AppliedMutationSnapshotSchema = z.object({
-  mutationId: z.string(),
-  previousBoard: BoardDocumentSchema,
-  board: BoardDocumentSchema,
-});
-
 export const BoardStateResponseSchema = z.object({
   board: BoardDocumentSchema,
   selectedIds: z.array(ElementIdSchema),
-  appliedMutation: AppliedMutationSnapshotSchema.optional(),
 });
 
 export const HealthResponseSchema = z.object({
@@ -370,7 +363,6 @@ export const ApiErrorResponseSchema = z.looseObject({
   error: z.string().optional(),
 });
 
-export type AppliedMutationSnapshot = z.infer<typeof AppliedMutationSnapshotSchema>;
 export type BoardDocument = z.infer<typeof BoardDocumentSchema>;
 export type BoardSummary = z.infer<typeof BoardSummarySchema>;
 export type BoardStateResponse = z.infer<typeof BoardStateResponseSchema>;
@@ -566,11 +558,7 @@ export class BoardOperationError extends Error {
 const selectionFields = { boardId: BoardIdSchema, selectedIds: z.array(ElementIdSchema) };
 
 export const WsClientMessageSchema = z.discriminatedUnion('type', [
-  z.strictObject({
-    type: z.literal('subscribe'),
-    boardId: BoardIdSchema,
-    pendingMutationId: z.string().optional(),
-  }),
+  z.strictObject({ type: z.literal('subscribe'), boardId: BoardIdSchema }),
   z.strictObject({ type: z.literal('selection'), ...selectionFields }),
   z.strictObject({ type: z.literal('focus'), boardId: BoardIdSchema }),
 ]);
@@ -581,11 +569,6 @@ export const WsServerMessageSchema = z.discriminatedUnion('type', [
     board: BoardDocumentSchema,
     mutationId: z.string().optional(),
     previousBoard: BoardDocumentSchema.optional(),
-  }),
-  z.strictObject({
-    type: z.literal('mutation:applied'),
-    boardId: BoardIdSchema,
-    appliedMutation: AppliedMutationSnapshotSchema,
   }),
   z.strictObject({ type: z.literal('board:deleted'), boardId: BoardIdSchema }),
   z.strictObject({ type: z.literal('selection:updated'), ...selectionFields }),

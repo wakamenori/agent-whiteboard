@@ -102,33 +102,42 @@ export function membershipOperations(elements: BoardElements, section: Area): Bo
 }
 
 export function duplicate(elements: BoardElements, items: BoardElement[]) {
-  elements = adopt(elements, items);
-  const originals = expanded(elements, items);
+  const adopted = adopt(elements, items);
+  const originals = expanded(adopted, items);
   const copies = new Map(originals.map((e) => [e.id, e.type + '_' + nanoid(10)]));
-  for (const e of Object.values(elements)) {
+  for (const e of Object.values(adopted)) {
     if (e.type === 'connector' && copies.has(e.fromId) && copies.has(e.toId) && !copies.has(e.id)) {
       originals.push(e);
       copies.set(e.id, 'connector_' + nanoid(10));
     }
   }
-  const operations = inCreationOrder(elements, originals).map((e): BoardOperation => {
-    const id = copies.get(e.id)!;
+  const operations = inCreationOrder(adopted, originals).flatMap((e): BoardOperation[] => {
+    const id = copies.get(e.id);
+    if (!id) return [];
     const sectionId = e.sectionId ? (copies.get(e.sectionId) ?? e.sectionId) : null;
     const common = { id, sectionId, zIndex: undefined };
-    return {
-      op: 'upsert',
-      element:
-        e.type === 'connector'
-          ? {
-              ...e,
-              ...common,
-              fromId: copies.get(e.fromId) ?? e.fromId,
-              toId: copies.get(e.toId) ?? e.toId,
-            }
-          : { ...e, ...common, x: e.x + 28, y: e.y + 28 },
-    };
+    return [
+      {
+        op: 'upsert',
+        element:
+          e.type === 'connector'
+            ? {
+                ...e,
+                ...common,
+                fromId: copies.get(e.fromId) ?? e.fromId,
+                toId: copies.get(e.toId) ?? e.toId,
+              }
+            : { ...e, ...common, x: e.x + 28, y: e.y + 28 },
+      },
+    ];
   });
-  return { operations, ids: items.map((item) => copies.get(item.id)!) };
+  return {
+    operations,
+    ids: items.flatMap((item) => {
+      const id = copies.get(item.id);
+      return id ? [id] : [];
+    }),
+  };
 }
 
 export function arrange(
@@ -148,8 +157,9 @@ export function arrange(
   for (const e of items.filter(isBox)) {
     if (getAncestorSectionIds(elements, e.id).some((id) => ids.has(id))) continue;
     const key = e.sectionId ?? null;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(e.id);
+    const group = groups.get(key);
+    if (group) group.push(e.id);
+    else groups.set(key, [e.id]);
   }
   return Array.from(groups.values(), (elementIds) => ({ ...op, elementIds }));
 }

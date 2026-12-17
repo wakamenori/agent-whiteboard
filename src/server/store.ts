@@ -9,7 +9,6 @@ import {
   BoardIdSchema,
   createBoardDocument,
   toBoardSummary,
-  type AppliedMutationSnapshot,
   type ApplyOperationsResult,
   type BoardDocument,
   type BoardOperation,
@@ -31,14 +30,9 @@ export function resolveDataDir(dataDir?: string): string {
  * does not exist and throw a `ZodError` for an id that could never exist.
  */
 export class BoardStore {
-  private static readonly MAX_APPLIED_MUTATIONS_PER_BOARD = 4096;
   readonly boardsDir: string;
   /** Last queued write per board. Each write starts once the previous one has settled. */
   private readonly writeQueues = new Map<string, Promise<unknown>>();
-  private readonly appliedMutations = new Map<
-    string,
-    Map<string, { previousBoard: BoardDocument; board: BoardDocument }>
-  >();
 
   constructor(dataDir?: string) {
     this.boardsDir = path.join(resolveDataDir(dataDir), 'boards');
@@ -90,43 +84,15 @@ export class BoardStore {
     return board;
   }
 
-  peekAppliedMutation(id: string, mutationId: string): AppliedMutationSnapshot | undefined {
-    const match = this.appliedMutations.get(id)?.get(mutationId);
-    return match ? { mutationId, ...match } : undefined;
-  }
-
-  getWithAppliedMutation(
-    id: string,
-    pendingMutationId: string,
-  ): Promise<{
-    board: BoardDocument;
-    appliedMutation?: {
-      mutationId: string;
-      previousBoard: BoardDocument;
-      board: BoardDocument;
-    };
-  } | null> {
-    return this.enqueue(id, async () => {
-      const board = await this.get(id);
-      if (!board) return null;
-      const match = this.appliedMutations.get(id)?.get(pendingMutationId);
-      return match
-        ? { board, appliedMutation: { mutationId: pendingMutationId, ...match } }
-        : { board };
-    });
-  }
-
   updateMetaWithPrevious(
     id: string,
     patch: UpdateBoardMetaInput,
-    mutationId?: string,
   ): Promise<{ board: BoardDocument; previousBoard: BoardDocument } | null> {
     return this.enqueue(id, async () => {
       const current = await this.get(id);
       if (!current) return null;
       const board = applyBoardMetaPatch(current, patch);
       await this.write(board);
-      this.recordAppliedMutation(id, mutationId, current, board);
       return { board, previousBoard: current };
     });
   }
@@ -138,14 +104,12 @@ export class BoardStore {
   applyOperationsWithPrevious(
     id: string,
     operations: BoardOperation[],
-    mutationId?: string,
   ): Promise<(ApplyOperationsResult & { previousBoard: BoardDocument }) | null> {
     return this.enqueue(id, async () => {
       const current = await this.get(id);
       if (!current) return null;
       const result = applyOperations(current, operations);
       await this.write(result.board);
-      this.recordAppliedMutation(id, mutationId, current, result.board);
       return { ...result, previousBoard: current };
     });
   }
@@ -166,30 +130,8 @@ export class BoardStore {
       // Matches the exact name, so a board whose content is corrupt can still be deleted.
       if (!(await this.fileNames()).includes(path.basename(file))) return false;
       await rm(file);
-      this.appliedMutations.delete(id);
       return true;
     });
-  }
-
-  private recordAppliedMutation(
-    boardId: string,
-    mutationId: string | undefined,
-    previousBoard: BoardDocument,
-    board: BoardDocument,
-  ): void {
-    if (!mutationId) return;
-    let perBoard = this.appliedMutations.get(boardId);
-    if (!perBoard) {
-      perBoard = new Map();
-      this.appliedMutations.set(boardId, perBoard);
-    }
-    perBoard.delete(mutationId);
-    perBoard.set(mutationId, { previousBoard, board });
-    while (perBoard.size > BoardStore.MAX_APPLIED_MUTATIONS_PER_BOARD) {
-      const oldest = perBoard.keys().next().value;
-      if (oldest === undefined) break;
-      perBoard.delete(oldest);
-    }
   }
 
   private boardFile(id: string): string {
