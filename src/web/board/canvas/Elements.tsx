@@ -8,6 +8,8 @@ import {
   SECTION_PADDING,
   SHAPE_INSCRIBE_FACTOR,
   TEXT_FONT_PX,
+  getElement,
+  isBox,
   isCard,
   type BoardElement,
   type BoardElements,
@@ -211,5 +213,132 @@ export function Edge(
         </>
       )}
     </Show>
+  );
+}
+
+export function CanvasItem(props: {
+  id: string;
+  visible: () => BoardElements;
+  labels: () => Labels;
+  selection: () => string[];
+  editingId: () => string | undefined;
+  labelPositions: () => Record<string, Point>;
+  finish: (value?: string) => void;
+}) {
+  const element = createMemo(() => getElement(props.visible(), props.id));
+  const box = () => {
+    const item = element();
+    return item && isBox(item) ? item : undefined;
+  };
+  const edge = () => {
+    const item = element();
+    return item?.type === 'connector' ? item : undefined;
+  };
+  return (
+    <>
+      <Show when={box()}>
+        {(item) => (
+          <Box
+            element={item()}
+            labels={props.labels()}
+            selected={props.selection().includes(props.id)}
+            editing={props.editingId() === props.id}
+            finish={props.finish}
+          />
+        )}
+      </Show>
+      <Show when={edge()}>
+        {(item) => (
+          <Edge
+            element={item()}
+            elements={props.visible()}
+            labelPos={props.labelPositions()[props.id]}
+            selected={props.selection().includes(props.id)}
+            editing={props.editingId() === props.id}
+            finish={props.finish}
+          />
+        )}
+      </Show>
+    </>
+  );
+}
+
+export function GhostWire(props: {
+  line: () => { path: string; end: Point };
+  snapped: () => boolean;
+}) {
+  return (
+    <svg class="wire ghost">
+      <defs>
+        <marker
+          id="ghost-arrow"
+          markerWidth="10"
+          markerHeight="10"
+          refX="9"
+          refY="5"
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path d="M0 0 10 5 0 10 2 5Z" fill="#6945ed" />
+        </marker>
+      </defs>
+      <path
+        d={props.line().path}
+        stroke="#6945ed"
+        stroke-width={props.snapped() ? 2.5 : 2}
+        stroke-dasharray={props.snapped() ? undefined : '6 4'}
+        marker-end="url(#ghost-arrow)"
+      />
+      <Show when={props.snapped()}>
+        <circle
+          cx={props.line().end.x}
+          cy={props.line().end.y}
+          r="5"
+          fill="#6945ed"
+          stroke="white"
+          stroke-width="2"
+        />
+      </Show>
+    </svg>
+  );
+}
+
+export function SelectionHandles(props: { rect: () => Rect }) {
+  return (
+    <div class="handles" style={position(props.rect())}>
+      <For each={['n', 'e', 's', 'w']}>
+        {(edge) => <span class={`edge edge-${edge}`} data-handle={edge} />}
+      </For>
+      <For each={['nw', 'ne', 'se', 'sw']}>
+        {(corner) => <span class={corner} data-handle={corner} />}
+      </For>
+      <For each={['n', 'e', 's', 'w']}>
+        {(side) => <span class={`link-${side}`} data-handle="link" title="Drag to connect" />}
+      </For>
+    </div>
+  );
+}
+
+export function CanvasOverlays(props: {
+  snapRect: () => Rect | undefined;
+  handleRect: () => Rect | undefined;
+  marquee: () => Rect | undefined;
+  showEmptyHint: () => boolean;
+}) {
+  return (
+    <>
+      <Show when={props.snapRect()}>
+        {(rect) => <div class="snap-ring" style={position(rect())} />}
+      </Show>
+      <Show when={props.handleRect()}>{(rect) => <SelectionHandles rect={rect} />}</Show>
+      <Show when={props.marquee()}>
+        {(rect) => <div class="marquee" style={position(rect())} />}
+      </Show>
+      <Show when={props.showEmptyHint()}>
+        <div class="canvas-hint">
+          Choose a tool below or press <kbd>S</kbd> to add a sticky note
+        </div>
+      </Show>
+    </>
   );
 }

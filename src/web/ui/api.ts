@@ -1,5 +1,18 @@
 import type { z } from 'zod';
 
+export class ApiHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function isNotFoundError(error: unknown): boolean {
+  return error instanceof ApiHttpError && error.status === 404;
+}
+
 function extractErrorMessage(payload: unknown): string | undefined {
   if (!payload || typeof payload !== 'object') return undefined;
   const record = payload as Record<string, unknown>;
@@ -17,15 +30,22 @@ export async function api<S extends z.ZodType>(
   schema: S,
   method = 'GET',
   body?: unknown,
+  extraHeaders?: Record<string, string>,
 ): Promise<z.output<S>> {
   const response = await fetch(url, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...extraHeaders,
+    },
     body: JSON.stringify(body),
   });
-  const result: unknown = await response.json();
+  const result: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(extractErrorMessage(result) ?? response.statusText);
+    throw new ApiHttpError(
+      response.status,
+      extractErrorMessage(result) ?? (response.statusText || `HTTP ${response.status}`),
+    );
   }
   return schema.parse(result);
 }

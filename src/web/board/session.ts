@@ -1,308 +1,229 @@
 import { createSignal, flush as flushSignals, onSettled } from 'solid-js';
 import { nanoid } from 'nanoid';
 import {
-  applyBoardMetaPatch,
-  applyOperations,
   ApplyOperationsResponseSchema,
   BoardStateResponseSchema,
-  getBoardRevision,
-  getElement,
   UpdateBoardResponseSchema,
-  WsServerMessageSchema,
-  type BoardDocument,
-  type BoardOperation,
-  type UpdateBoardMetaInput,
   type WsClientMessage,
 } from '../../shared';
-import { api, errorMessage, navigate } from '../ui/api';
-import { deepEqual, metadataDiff, restore } from './undo';
+import { api, errorMessage, isNotFoundError, navigate } from '../ui/api';
+import * as Sync from './sync';
 
-type Change = BoardOperation[] | UpdateBoardMetaInput;
-type HistoryTravel = {
-  kind: 'travel';
-  origin: BoardDocument;
-  destination: BoardDocument;
-  metadata: boolean;
+type Driver = {
+  url: string;
+  sync: () => Sync.SyncState;
+  apply: (next: Sync.SyncState, pruned?: string[]) => void;
+  fail: (err: unknown) => void;
+  clearError: () => void;
 };
-type PendingItem = Change | HistoryTravel;
-type Entry = { before: BoardDocument; after: BoardDocument; metadata: boolean };
 
-function isEmptyChange(change: Change): boolean {
-  return Array.isArray(change) ? change.length === 0 : Object.keys(change).length === 0;
-}
-
-function applyChangeToDoc(doc: BoardDocument, change: Change): BoardDocument {
-  if (isEmptyChange(change)) return doc;
+function sendWriteRequest(url: string, { mutationId, change }: Sync.PreparedWrite) {
+  const headers = { 'X-WB-Mutation-Id': mutationId };
   return Array.isArray(change)
-    ? applyOperations(doc, change).board
-    : applyBoardMetaPatch(doc, change);
+    ? api(
+        url + '/operations',
+        ApplyOperationsResponseSchema,
+        'POST',
+        { operations: change },
+        headers,
+      )
+    : api(url, UpdateBoardResponseSchema, 'PATCH', change, headers);
 }
 
-function resolvePendingChange(item: PendingItem, base: BoardDocument): Change {
-  if (!Array.isArray(item) && 'kind' in item) {
-    return item.metadata
-      ? metadataDiff(item.origin, item.destination, base)
-      : restore(item.origin, item.destination, base);
-  }
-  return item;
-}
-
-export function createSession(id: string) {
-  const url = '/api/boards/' + id;
-  const [board, setBoard] = createSignal<BoardDocument>();
-  const [selection, setSelection] = createSignal<string[]>([]);
-  const [online, setOnline] = createSignal(false);
-  const [error, setError] = createSignal('');
-  const [past, setPast] = createSignal<Entry[]>([]);
-  const [future, setFuture] = createSignal<Entry[]>([]);
-  const pending: PendingItem[] = [];
-  let server: BoardDocument | undefined;
+function createReconnectingSocket(
+  onOpen: () => void,
+  onMessage: (ev: MessageEvent) => void,
+  onDisconnect: () => void,
+) {
   let socket: WebSocket | undefined;
-  let closed = false;
+  let timer = 0;
   let retry = 500;
-  let timer: number;
-  let selectionDirty = false;
-  let wsEpoch = 0;
-  let lastWsResetEpoch = 0;
-  let writeCount = 0;
-
-  function send(message: WsClientMessage) {
-    if (socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify(message));
-      return true;
-    }
-    return false;
-  }
-
-  function select(ids: string[]) {
-    setSelection(ids);
-    flushSignals();
-    selectionDirty = !send({ type: 'selection', boardId: id, selectedIds: ids });
-  }
-
-  function display(doc: BoardDocument) {
-    setBoard(doc);
-    const kept = selection().filter((key) => getElement(doc.elements, key));
-    if (kept.length !== selection().length) select(kept);
-    else flushSignals();
-  }
-
-  function applyServerState(doc: BoardDocument) {
-    server = doc;
-    if (!pending.length) display(server);
-  }
-
-  async function refresh() {
-    const epoch = wsEpoch;
-    const writes = writeCount;
-    try {
-      const state = await api(url, BoardStateResponseSchema);
-      if (!board() && !selectionDirty) setSelection(state.selectedIds);
-      // Accept unconditionally when no WS broadcast or write occurred during the GET
-      // (supporting external cloud-sync replacements that lower or omit `revision`),
-      // while ignoring stale in-flight GETs that raced with a live WS update or write.
-      if (!server || (wsEpoch === epoch && writeCount === writes)) {
-        applyServerState(state.board);
-      }
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
-
-  function focus() {
-    send({ type: 'subscribe', boardId: id });
-    send({ type: 'focus', boardId: id });
-    if (selectionDirty) select(selection());
-  }
-
-  function connect() {
+  const open = () => {
     socket = new WebSocket(
       `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`,
     );
     socket.onopen = () => {
       retry = 500;
-      setOnline(true);
-      focus();
-      void refresh();
+      onOpen();
     };
-    socket.onmessage = (event) => {
-      if (typeof event.data !== 'string') return;
-      let raw: unknown;
-      try {
-        raw = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      const parsed = WsServerMessageSchema.safeParse(raw);
-      if (!parsed.success) return;
-      const message = parsed.data;
-      if (message.type === 'board:updated') {
-        if (message.board.id === id) {
-          wsEpoch++;
-          if (
-            server &&
-            (getBoardRevision(message.board) < getBoardRevision(server) ||
-              (getBoardRevision(message.board) === getBoardRevision(server) &&
-                !deepEqual(message.board, server)))
-          ) {
-            lastWsResetEpoch = wsEpoch;
-          }
-          applyServerState(message.board);
-        }
-      } else if (message.boardId === id) {
-        if (message.type === 'board:deleted') navigate('/');
-        else if (!selectionDirty) setSelection(message.selectedIds);
-      }
-    };
+    socket.onmessage = onMessage;
     socket.onclose = () => {
-      setOnline(false);
-      if (closed) return;
-      timer = window.setTimeout(connect, retry);
+      onDisconnect();
+      if (retry < 0) return;
+      timer = window.setTimeout(open, retry);
       retry = Math.min(retry * 2, 15000);
     };
-  }
-
-  onSettled(() => {
-    void refresh();
-    connect();
-    window.addEventListener('focus', focus);
-    return () => {
-      closed = true;
+  };
+  return {
+    open,
+    send: (msg: WsClientMessage) =>
+      socket?.readyState === WebSocket.OPEN ? (socket.send(JSON.stringify(msg)), true) : false,
+    dispose: () => {
+      retry = -1;
       window.clearTimeout(timer);
       socket?.close();
-      window.removeEventListener('focus', focus);
-    };
-  });
+    },
+  };
+}
 
-  function projectPending(base: BoardDocument): BoardDocument {
-    let acc = base;
-    for (const item of pending) {
-      try {
-        acc = applyChangeToDoc(acc, resolvePendingChange(item, acc));
-      } catch {
-        // Keep `acc` intact if a concurrent server update invalidated a queued optimistic op;
-        // `drainPending` will surface the rejection and resync cleanly.
-      }
+async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
+  try {
+    const state = await api(d.url, BoardStateResponseSchema);
+    const wasUnloaded = d.sync().displayed === undefined;
+    const done = Sync.completeRefresh(d.sync(), token, state.board, state.selectedIds);
+    d.apply(done.state, done.prunedSelection);
+    if (wasUnloaded && done.accepted) d.clearError();
+    if (done.nextFetchToken !== undefined) await executeRefreshLoop(d, done.nextFetchToken);
+  } catch (err) {
+    const failed = Sync.failRefresh(d.sync(), token, isNotFoundError(err));
+    d.apply(failed.state);
+    if (failed.deleted) return navigate('/');
+    if (!failed.stale) d.fail(err);
+    if (failed.nextFetchToken === undefined) return;
+    if (failed.retryDelayMs) {
+      await new Promise<void>((r) => window.setTimeout(r, failed.retryDelayMs));
     }
-    return acc;
+    if (d.sync().refreshPhase !== 'closed') await executeRefreshLoop(d, d.sync().generation);
   }
+}
 
-  // Serialize writes, keeping optimistic edits visible through socket echoes and HTTP responses.
-  async function drainPending() {
-    while (pending.length) {
-      const item = pending[0]!;
-      const change = resolvePendingChange(item, server ?? board()!);
-      if (isEmptyChange(change)) {
-        pending.shift();
-        continue;
-      }
-      const epoch = wsEpoch;
-      writeCount++;
-      try {
-        const result = Array.isArray(change)
-          ? await api(url + '/operations', ApplyOperationsResponseSchema, 'POST', {
-              operations: change,
-            })
-          : await api(url, UpdateBoardResponseSchema, 'PATCH', change);
-        if (
-          !server ||
-          wsEpoch === epoch ||
-          (lastWsResetEpoch <= epoch && getBoardRevision(result.board) > getBoardRevision(server))
-        ) {
-          server = result.board;
-        }
-      } catch (err) {
-        setError(errorMessage(err));
-        setPast([]);
-        setFuture([]);
-        await refresh();
-      }
-      pending.shift();
-    }
-    if (server) display(server);
-  }
+function runRefresh(d: Driver): Promise<void> {
+  const start = Sync.beginRefresh(d.sync());
+  d.apply(start.state);
+  return start.fetchToken !== undefined
+    ? executeRefreshLoop(d, start.fetchToken)
+    : Promise.resolve();
+}
 
-  function commit(change: Change, record = true) {
-    const before = board()!;
+async function runWritePump(d: Driver): Promise<void> {
+  for (;;) {
+    const prep = Sync.prepareNextWrite(d.sync(), nanoid(10));
+    d.apply(prep.state, prep.prunedSelection);
+    if (!prep.request) break;
     try {
-      // The optimistic board, undo history and server must agree on new definition ids.
-      if (Array.isArray(change)) {
-        change = change.map((op) => {
-          if (op.op === 'defineProperty' && !op.property.id) {
-            return { ...op, property: { ...op.property, id: 'prop_' + nanoid(8) } };
-          }
-          if (op.op === 'defineLabel' && !op.label.id) {
-            return { ...op, label: { ...op.label, id: 'lbl_' + nanoid(8) } };
-          }
-          return op;
-        });
-      }
-      const after = applyChangeToDoc(before, change);
-      if (record) {
-        setPast((entries) => [
-          ...entries.slice(-99),
-          { before, after, metadata: !Array.isArray(change) },
-        ]);
-        setFuture([]);
-      }
-      pending.push(change);
-      display(after);
-      if (pending.length === 1) void drainPending();
-      return true;
+      const res = await sendWriteRequest(d.url, prep.request);
+      const out = Sync.applyWriteSuccess(d.sync(), prep.request.mutationId, res);
+      d.apply(out.state, out.prunedSelection);
     } catch (err) {
-      setError(errorMessage(err));
+      d.fail(err);
+      d.apply(Sync.applyWriteFailure(d.sync()));
+      await runRefresh(d);
+    }
+  }
+  if (Sync.needsPostDrainRefresh(d.sync())) void runRefresh(d);
+}
+
+function bindMutations(d: Driver, setError: (msg: string) => void) {
+  const commit = (change: Sync.Change, record = true): boolean => {
+    const out = Sync.enqueueCommit(
+      d.sync(),
+      Sync.assignChangeIds(change, (n) => nanoid(n)),
+      record ? nanoid(8) : undefined,
+    );
+    if (!out.ok) {
+      setError(out.error);
       return false;
     }
-  }
+    d.apply(out.state, out.prunedSelection);
+    void runWritePump(d);
+    return true;
+  };
+  return {
+    commit,
+    travel: (redo = false) => {
+      const out = Sync.enqueueTravel(d.sync(), redo);
+      if (out.error) setError(out.error);
+      d.apply(out.state, out.prunedSelection);
+      void runWritePump(d);
+    },
+    rename: (title: string, project: string) => {
+      const patch = Sync.computeRenamePatch(d.sync(), title, project);
+      if (patch) commit(patch);
+    },
+  };
+}
 
-  function travel(redo = false) {
-    const stack = redo ? future() : past();
-    const entry = stack.at(-1);
-    if (!entry) return;
-    const current = server ? projectPending(server) : board()!;
-    const destination = redo ? entry.after : entry.before;
-    const origin = redo ? entry.before : entry.after;
-    const item: HistoryTravel = {
-      kind: 'travel',
-      origin,
-      destination,
-      metadata: entry.metadata,
-    };
+function mountSession(setSettled: (active: boolean) => void, start: () => void, stop: () => void) {
+  const wrap = (fn: () => void) => {
+    setSettled(true);
     try {
-      const change = resolvePendingChange(item, current);
-      const after = applyChangeToDoc(current, change);
-      // Enqueue whenever earlier writes are still in flight so `drainPending` revalidates
-      // the 3-way diff against the authoritative `server` after preceding writes complete.
-      if (pending.length > 0 || !isEmptyChange(change)) {
-        pending.push(item);
-        if (pending.length === 1) void drainPending();
-      }
-      display(after);
-      (redo ? setFuture : setPast)(stack.slice(0, -1));
-      (redo ? setPast : setFuture)((entries) => [...entries, entry]);
-      flushSignals();
-    } catch (err) {
-      setError(errorMessage(err));
+      fn();
+    } finally {
+      setSettled(false);
     }
-  }
+  };
+  onSettled(() => {
+    wrap(start);
+    return () => wrap(stop);
+  });
+}
 
-  function rename(title: string, project: string) {
-    const patch = metadataDiff(board()!, { title, project: project || null });
-    if (Object.keys(patch).length) commit(patch);
-  }
+export function createSession(id: string) {
+  let current = Sync.createSyncState();
+  let inSettled = false;
+  const [sync, setSync] = createSignal(current);
+  const [error, setError] = createSignal('');
+
+  const sendSelection = (selectedIds: string[]) =>
+    ws.send({ type: 'selection', boardId: id, selectedIds });
+  const apply = (next: Sync.SyncState, pruned?: string[]) => {
+    current = pruned && sendSelection(pruned) ? Sync.markSelectionSynced(next) : next;
+    setSync(current);
+    if (!inSettled) flushSignals();
+  };
+  const driver: Driver = {
+    url: '/api/boards/' + id,
+    sync: () => current,
+    apply,
+    fail: (e) => setError(errorMessage(e)),
+    clearError: () => setError(''),
+  };
+  const select = (ids: string[]) => apply(Sync.setLocalSelection(current, ids, sendSelection(ids)));
+  const focus = () => {
+    ws.send({ type: 'subscribe', boardId: id });
+    ws.send({ type: 'focus', boardId: id });
+    if (current.selectionDirty) select(current.selection);
+  };
+  const ws = createReconnectingSocket(
+    () => {
+      apply(Sync.applyWsOpen(current));
+      focus();
+      void runRefresh(driver);
+    },
+    (ev) => {
+      const out = Sync.applyWsRawFrame(id, current, ev.data);
+      if (out?.deleted) navigate('/');
+      else if (out) apply(out.state, out.prunedSelection);
+    },
+    () => apply(Sync.applyWsDisconnect(current)),
+  );
+
+  mountSession(
+    (active) => {
+      inSettled = active;
+    },
+    () => {
+      void runRefresh(driver);
+      ws.open();
+      window.addEventListener('focus', focus);
+    },
+    () => {
+      apply(Sync.closeSync(current));
+      ws.dispose();
+      window.removeEventListener('focus', focus);
+    },
+  );
 
   return {
-    board,
-    selection,
+    board: () => sync().displayed,
+    selection: () => sync().selection,
     select,
-    online,
+    online: () => sync().online,
     error,
     setError,
-    commit,
-    travel,
-    rename,
-    canUndo: () => !!past().length,
-    canRedo: () => !!future().length,
+    canUndo: () => sync().past.length > 0,
+    canRedo: () => sync().future.length > 0,
+    ...bindMutations(driver, setError),
   };
 }
 

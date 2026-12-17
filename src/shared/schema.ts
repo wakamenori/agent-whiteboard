@@ -344,10 +344,12 @@ export const CreateBoardResponseSchema = z.object({
 
 export const UpdateBoardResponseSchema = z.object({
   board: BoardDocumentSchema,
+  previousBoard: BoardDocumentSchema.optional(),
 });
 
 export const ApplyOperationsResponseSchema = z.object({
   board: BoardDocumentSchema,
+  previousBoard: BoardDocumentSchema.optional(),
   createdIds: z.array(ElementIdSchema),
   deletedIds: z.array(ElementIdSchema),
 });
@@ -562,7 +564,12 @@ export const WsClientMessageSchema = z.discriminatedUnion('type', [
 ]);
 
 export const WsServerMessageSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('board:updated'), board: BoardDocumentSchema }),
+  z.strictObject({
+    type: z.literal('board:updated'),
+    board: BoardDocumentSchema,
+    mutationId: z.string().optional(),
+    previousBoard: BoardDocumentSchema.optional(),
+  }),
   z.strictObject({ type: z.literal('board:deleted'), boardId: BoardIdSchema }),
   z.strictObject({ type: z.literal('selection:updated'), ...selectionFields }),
 ]);

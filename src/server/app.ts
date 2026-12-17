@@ -86,6 +86,111 @@ class HttpError extends Error {
   }
 }
 
+interface RouterContext {
+  store: BoardStore;
+  hub: SessionHub;
+  getWatcher: () => BoardWatcher | undefined;
+  getBaseUrl: () => string;
+}
+
+function readMutationIdHeader(req: IncomingMessage): string | undefined {
+  const raw = req.headers['x-wb-mutation-id'];
+  return typeof raw === 'string' ? raw : undefined;
+}
+
+function toBoardState(hub: SessionHub, board: BoardDocument): BoardStateResponse {
+  // The selection can still name elements that were deleted after the user selected them.
+  const selectedIds = hub
+    .getSelectedIds(board.id)
+    .filter((id) => Object.hasOwn(board.elements, id));
+  return { board, selectedIds };
+}
+
+async function handleCollectionRoute(
+  ctx: RouterContext,
+  req: IncomingMessage,
+  route: string,
+  query: URLSearchParams,
+): Promise<ApiResponse | null> {
+  switch (route) {
+    case 'GET /api/health':
+      return ok({ ok: true, version: SERVER_VERSION, focusedBoardId: ctx.hub.getFocusedBoardId() });
+    case 'GET /api/boards': {
+      const project = CreateBoardInputSchema.shape.project.parse(query.get('project') ?? undefined);
+      return ok({
+        boards: await ctx.store.list(project),
+        focusedBoardId: ctx.hub.getFocusedBoardId(),
+      });
+    }
+    case 'POST /api/boards': {
+      const board = await ctx.store.create(CreateBoardInputSchema.parse(await readJson(req)));
+      ctx.getWatcher()?.noteLocalChange(board.id, board);
+      return { status: 201, body: { board, url: `${ctx.getBaseUrl()}/b/${board.id}` } };
+    }
+    case 'GET /api/boards/focused': {
+      const focusedId = ctx.hub.getFocusedBoardId();
+      if (!focusedId)
+        throw new HttpError(404, 'no board is focused; open one in the browser first');
+      return ok(toBoardState(ctx.hub, requireBoard(await ctx.store.get(focusedId), focusedId)));
+    }
+    default:
+      return null;
+  }
+}
+
+async function handleBoardRoute(
+  ctx: RouterContext,
+  req: IncomingMessage,
+  id: string,
+  action: string,
+): Promise<ApiResponse | null> {
+  switch (`${req.method} ${action}`) {
+    case 'GET ':
+      return ok(toBoardState(ctx.hub, requireBoard(await ctx.store.get(id), id)));
+    case 'PATCH ': {
+      const mutationId = readMutationIdHeader(req);
+      const patch = UpdateBoardMetaInputSchema.parse(await readJson(req));
+      const updated = requireBoard(await ctx.store.updateMetaWithPrevious(id, patch), id);
+      ctx.getWatcher()?.noteLocalChange(updated.board.id, updated.board);
+      ctx.hub.broadcastBoardUpdated(updated.board, mutationId, updated.previousBoard);
+      return ok(updated);
+    }
+    case 'POST /operations': {
+      const mutationId = readMutationIdHeader(req);
+      const { operations } = ApplyOperationsInputSchema.parse(await readJson(req));
+      const result = requireBoard(await ctx.store.applyOperationsWithPrevious(id, operations), id);
+      ctx.getWatcher()?.noteLocalChange(result.board.id, result.board);
+      ctx.hub.broadcastBoardUpdated(result.board, mutationId, result.previousBoard);
+      return ok(result);
+    }
+    case 'DELETE ':
+      requireBoard((await ctx.store.delete(id)) || null, id);
+      ctx.getWatcher()?.noteLocalChange(id, null);
+      ctx.hub.broadcastBoardDeleted(id);
+      return ok({ deleted: true, id });
+    default:
+      return null;
+  }
+}
+
+async function routeApiRequest(
+  ctx: RouterContext,
+  req: IncomingMessage,
+  pathname: string,
+  query: URLSearchParams,
+): Promise<ApiResponse> {
+  const route = `${req.method} ${pathname}`;
+  const collectionResponse = await handleCollectionRoute(ctx, req, route, query);
+  if (collectionResponse) return collectionResponse;
+
+  const [, encodedId, action] = /^\/api\/boards\/([^/]+)(\/operations)?$/.exec(pathname) ?? [];
+  if (encodedId) {
+    const boardResponse = await handleBoardRoute(ctx, req, decodePath(encodedId), action ?? '');
+    if (boardResponse) return boardResponse;
+  }
+  throw new HttpError(404, `no such route: ${route}`);
+}
+
 /** Resolves once the server accepts connections and rejects if it cannot listen. */
 export async function createWhiteboardServer(
   options: WhiteboardServerOptions = {},
@@ -104,8 +209,19 @@ export async function createWhiteboardServer(
   let watcher: BoardWatcher | undefined;
   const webSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
   let url = '';
+  const routerCtx: RouterContext = {
+    store,
+    hub,
+    getWatcher: () => watcher,
+    getBaseUrl: () => url,
+  };
 
   const server = createServer((req, res) => {
+    const sendJson = (status: number, body: ApiSuccessBody | ErrorBody): void => {
+      res
+        .writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify(body));
+    };
     void (async () => {
       try {
         if (!isTrustedRequest(req, host))
@@ -116,7 +232,7 @@ export async function createWhiteboardServer(
           await serveStatic(res, webDistDir, pathname);
           return;
         }
-        const { status, body } = await handleApi(req, pathname, searchParams);
+        const { status, body } = await routeApiRequest(routerCtx, req, pathname, searchParams);
         sendJson(status, body);
       } catch (error) {
         const { status, body } = toErrorResponse(error);
@@ -124,12 +240,6 @@ export async function createWhiteboardServer(
         sendJson(status, body);
       }
     })();
-
-    function sendJson(status: number, body: ApiSuccessBody | ErrorBody): void {
-      res
-        .writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
-        .end(JSON.stringify(body));
-    }
   });
 
   server.on('upgrade', (req, socket, head) => {
@@ -142,72 +252,6 @@ export async function createWhiteboardServer(
     }
     webSockets.handleUpgrade(req, socket, head, (client) => hub.addClient(client));
   });
-
-  async function handleApi(
-    req: IncomingMessage,
-    pathname: string,
-    query: URLSearchParams,
-  ): Promise<ApiResponse> {
-    const route = `${req.method} ${pathname}`;
-    switch (route) {
-      case 'GET /api/health':
-        return ok({ ok: true, version: SERVER_VERSION, focusedBoardId: hub.getFocusedBoardId() });
-      case 'GET /api/boards': {
-        const project = CreateBoardInputSchema.shape.project.parse(
-          query.get('project') ?? undefined,
-        );
-        return ok({ boards: await store.list(project), focusedBoardId: hub.getFocusedBoardId() });
-      }
-      case 'POST /api/boards': {
-        const board = await store.create(CreateBoardInputSchema.parse(await readJson(req)));
-        watcher?.noteLocalChange(board.id, board);
-        return { status: 201, body: { board, url: `${url}/b/${board.id}` } };
-      }
-      case 'GET /api/boards/focused': {
-        const focusedId = hub.getFocusedBoardId();
-        if (!focusedId)
-          throw new HttpError(404, 'no board is focused; open one in the browser first');
-        return ok(boardState(requireBoard(await store.get(focusedId), focusedId)));
-      }
-    }
-
-    const [, encodedId, action] = /^\/api\/boards\/([^/]+)(\/operations)?$/.exec(pathname) ?? [];
-    if (encodedId) {
-      const id = decodePath(encodedId);
-      switch (`${req.method} ${action ?? ''}`) {
-        case 'GET ':
-          return ok(boardState(requireBoard(await store.get(id), id)));
-        case 'PATCH ': {
-          const patch = UpdateBoardMetaInputSchema.parse(await readJson(req));
-          const board = requireBoard(await store.updateMeta(id, patch), id);
-          watcher?.noteLocalChange(board.id, board);
-          hub.broadcastBoardUpdated(board);
-          return ok({ board });
-        }
-        case 'POST /operations': {
-          const { operations } = ApplyOperationsInputSchema.parse(await readJson(req));
-          const result = requireBoard(await store.applyOperations(id, operations), id);
-          watcher?.noteLocalChange(result.board.id, result.board);
-          hub.broadcastBoardUpdated(result.board);
-          return ok(result);
-        }
-        case 'DELETE ':
-          requireBoard((await store.delete(id)) || null, id);
-          watcher?.noteLocalChange(id, null);
-          hub.broadcastBoardDeleted(id);
-          return ok({ deleted: true, id });
-      }
-    }
-    throw new HttpError(404, `no such route: ${route}`);
-  }
-
-  function boardState(board: BoardDocument): BoardStateResponse {
-    // The selection can still name elements that were deleted after the user selected them.
-    const selectedIds = hub
-      .getSelectedIds(board.id)
-      .filter((id) => Object.hasOwn(board.elements, id));
-    return { board, selectedIds };
-  }
 
   try {
     await listenWithFallback(server, host, port, allowPortFallback);

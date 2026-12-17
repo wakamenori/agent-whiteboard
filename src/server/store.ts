@@ -84,24 +84,44 @@ export class BoardStore {
     return board;
   }
 
-  updateMeta(id: string, patch: UpdateBoardMetaInput): Promise<BoardDocument | null> {
+  updateMetaWithPrevious(
+    id: string,
+    patch: UpdateBoardMetaInput,
+  ): Promise<{ board: BoardDocument; previousBoard: BoardDocument } | null> {
     return this.enqueue(id, async () => {
       const current = await this.get(id);
       if (!current) return null;
       const board = applyBoardMetaPatch(current, patch);
       await this.write(board);
-      return board;
+      return { board, previousBoard: current };
     });
   }
 
-  applyOperations(id: string, operations: BoardOperation[]): Promise<ApplyOperationsResult | null> {
+  async updateMeta(id: string, patch: UpdateBoardMetaInput): Promise<BoardDocument | null> {
+    return (await this.updateMetaWithPrevious(id, patch))?.board ?? null;
+  }
+
+  applyOperationsWithPrevious(
+    id: string,
+    operations: BoardOperation[],
+  ): Promise<(ApplyOperationsResult & { previousBoard: BoardDocument }) | null> {
     return this.enqueue(id, async () => {
       const current = await this.get(id);
       if (!current) return null;
       const result = applyOperations(current, operations);
       await this.write(result.board);
-      return result;
+      return { ...result, previousBoard: current };
     });
+  }
+
+  async applyOperations(
+    id: string,
+    operations: BoardOperation[],
+  ): Promise<ApplyOperationsResult | null> {
+    const res = await this.applyOperationsWithPrevious(id, operations);
+    if (!res) return null;
+    const { previousBoard: _prev, ...rest } = res;
+    return rest;
   }
 
   delete(id: string): Promise<boolean> {
