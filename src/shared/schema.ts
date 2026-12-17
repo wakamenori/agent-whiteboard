@@ -564,7 +564,11 @@ export const WsClientMessageSchema = z.discriminatedUnion('type', [
 ]);
 
 export const WsServerMessageSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('board:updated'), board: BoardDocumentSchema }),
+  z.strictObject({
+    type: z.literal('board:updated'),
+    board: BoardDocumentSchema,
+    mutationId: z.string().optional(),
+  }),
   z.strictObject({ type: z.literal('board:deleted'), boardId: BoardIdSchema }),
   z.strictObject({ type: z.literal('selection:updated'), ...selectionFields }),
 ]);

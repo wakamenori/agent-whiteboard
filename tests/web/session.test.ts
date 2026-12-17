@@ -1406,5 +1406,97 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     expect(stickyBoard.project).toBe('c');
     expect(stickySession.board()?.project).toBe('c');
+    disposeSticky();
+
+    // Case F: Save 'c' then Undo to 'a' (with both WS frames delayed), submit 'c' again,
+    // receive stale earlier 'c' + 'a' WS frames then live remote 'b', Undo, receive new 'c' echo, and save 'a'!
+    let staleEchoBoard = createBoardDocument({ title: 'Initial', project: 'a' });
+    const delayedWsQueue: BoardDocument[] = [];
+    let cPatchCount = 0;
+    let resolveSecondC: (() => void) | undefined;
+    let secondCResponse: BoardDocument | undefined;
+    let secondCPrevious: BoardDocument | undefined;
+
+    const { sockets: staleSockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        if (patch.project === 'c') {
+          cPatchCount++;
+          if (cPatchCount === 2) {
+            await new Promise<void>((resolve) => {
+              resolveSecondC = resolve;
+            });
+            return new Response(
+              JSON.stringify({ board: secondCResponse, previousBoard: secondCPrevious }),
+              { status: 200 },
+            );
+          }
+        }
+        const previousBoard = staleEchoBoard;
+        staleEchoBoard = applyBoardMetaPatch(staleEchoBoard, patch);
+        delayedWsQueue.push(staleEchoBoard);
+        return new Response(JSON.stringify({ board: staleEchoBoard, previousBoard }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ board: staleEchoBoard, selectedIds: [] }), {
+        status: 200,
+      });
+    });
+
+    let disposeStale!: () => void;
+    const staleSession = createRoot((d) => {
+      disposeStale = d;
+      return createSession(staleEchoBoard.id);
+    });
+    onTestFinished(() => disposeStale());
+    flush();
+
+    for (let i = 0; i < 50 && !staleSession.board(); i++) await sleep(10);
+
+    // 1. Save 'c' (rev 2) then Undo to 'a' (rev 3) over HTTP while both WS frames sit in delayedWsQueue
+    staleSession.rename('Initial', 'c');
+    staleSession.travel(false);
+    for (let i = 0; i < 50 && delayedWsQueue.length < 2; i++) await sleep(10);
+    await sleep(10);
+    expect(staleEchoBoard.project).toBe('a');
+
+    // 2. Submit 'c' again (held in flight), then deliver delayed earlier 'c' (rev 2), 'a' (rev 3), and remote 'b' (rev 4)
+    staleSession.rename('Initial', 'c');
+    for (let i = 0; i < 50 && !resolveSecondC; i++) await sleep(5);
+
+    staleEchoBoard = applyBoardMetaPatch(staleEchoBoard, { project: 'b' });
+    delayedWsQueue.push(staleEchoBoard);
+    for (const frame of delayedWsQueue) {
+      staleSockets[0]?.onmessage?.({
+        data: JSON.stringify({ type: 'board:updated', board: frame }),
+      });
+    }
+    flush();
+
+    // 3. Undo second 'c', deliver new 'c' WS echo (rev 5) before its HTTP response, and explicitly save 'a'
+    staleSession.travel(false);
+    expect(staleSession.board()?.project).toBe('b');
+
+    secondCPrevious = staleEchoBoard;
+    staleEchoBoard = applyBoardMetaPatch(staleEchoBoard, { project: 'c' });
+    secondCResponse = staleEchoBoard;
+    staleSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: staleEchoBoard }),
+    });
+    flush();
+
+    // Projection must display 'b' (never premature 'a' latched from stale rev 2 'c'), so saving 'a' persists 'a'!
+    expect(staleSession.board()?.project).toBe('b');
+    staleSession.rename('Initial', 'a');
+    expect(staleSession.board()?.project).toBe('a');
+
+    resolveSecondC?.();
+    for (let i = 0; i < 80 && staleEchoBoard.project !== 'a'; i++) await sleep(10);
+    await sleep(20);
+
+    expect(staleEchoBoard.project).toBe('a');
+    expect(staleSession.board()?.project).toBe('a');
   });
 });

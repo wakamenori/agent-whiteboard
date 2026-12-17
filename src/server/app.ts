@@ -178,17 +178,25 @@ export async function createWhiteboardServer(
         case 'GET ':
           return ok(boardState(requireBoard(await store.get(id), id)));
         case 'PATCH ': {
+          const mutationId =
+            typeof req.headers['x-wb-mutation-id'] === 'string'
+              ? req.headers['x-wb-mutation-id']
+              : undefined;
           const patch = UpdateBoardMetaInputSchema.parse(await readJson(req));
           const updated = requireBoard(await store.updateMetaWithPrevious(id, patch), id);
           watcher?.noteLocalChange(updated.board.id, updated.board);
-          hub.broadcastBoardUpdated(updated.board);
+          hub.broadcastBoardUpdated(updated.board, mutationId);
           return ok(updated);
         }
         case 'POST /operations': {
+          const mutationId =
+            typeof req.headers['x-wb-mutation-id'] === 'string'
+              ? req.headers['x-wb-mutation-id']
+              : undefined;
           const { operations } = ApplyOperationsInputSchema.parse(await readJson(req));
           const result = requireBoard(await store.applyOperationsWithPrevious(id, operations), id);
           watcher?.noteLocalChange(result.board.id, result.board);
-          hub.broadcastBoardUpdated(result.board);
+          hub.broadcastBoardUpdated(result.board, mutationId);
           return ok(result);
         }
         case 'DELETE ':

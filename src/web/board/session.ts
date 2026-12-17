@@ -24,7 +24,14 @@ type Entry = {
   after: BoardDocument;
   metadata: boolean;
 };
-type PendingCommit = { kind: 'commit'; change: Change; entryId?: string; echoed?: boolean };
+type PendingCommit = {
+  kind: 'commit';
+  change: Change;
+  entryId?: string;
+  mutationId?: string;
+  dispatched?: boolean;
+  echoed?: boolean;
+};
 type HistoryTravel = { kind: 'travel'; entryId: string; redo: boolean };
 type PendingItem = PendingCommit | HistoryTravel;
 
@@ -169,10 +176,19 @@ export function createSession(id: string) {
               lastWsBoard = message.board;
             }
             const head = pending[0];
-            if (head?.kind === 'commit' && !head.echoed) {
+            if (
+              head?.kind === 'commit' &&
+              head.dispatched &&
+              !head.echoed &&
+              (!server || rev > getBoardRevision(server))
+            ) {
               try {
                 const candidateAfter = applyChangeToDoc(message.board, head.change);
-                if (sameBoardContent(candidateAfter, message.board)) {
+                const isOwnEcho =
+                  message.mutationId !== undefined
+                    ? message.mutationId === head.mutationId
+                    : sameBoardContent(candidateAfter, message.board);
+                if (isOwnEcho) {
                   head.echoed = true;
                 } else if (head.entryId) {
                   const existing = entriesById.get(head.entryId);
@@ -286,22 +302,32 @@ export function createSession(id: string) {
       }
       const epoch = wsEpoch;
       writeCount++;
+      const mutationId = nanoid(10);
+      const headers = { 'X-WB-Mutation-Id': mutationId };
       try {
-        if (item.kind === 'commit' && item.entryId && preDispatchServer) {
-          const existing = entriesById.get(item.entryId);
-          if (existing) {
-            updateStoredEntry({
-              ...existing,
-              before: preDispatchServer,
-              after: applyChangeToDoc(preDispatchServer, change),
-            });
+        if (item.kind === 'commit') {
+          item.dispatched = true;
+          item.mutationId = mutationId;
+          if (item.entryId && preDispatchServer) {
+            const existing = entriesById.get(item.entryId);
+            if (existing) {
+              updateStoredEntry({
+                ...existing,
+                before: preDispatchServer,
+                after: applyChangeToDoc(preDispatchServer, change),
+              });
+            }
           }
         }
         const result = Array.isArray(change)
-          ? await api(url + '/operations', ApplyOperationsResponseSchema, 'POST', {
-              operations: change,
-            })
-          : await api(url, UpdateBoardResponseSchema, 'PATCH', change);
+          ? await api(
+              url + '/operations',
+              ApplyOperationsResponseSchema,
+              'POST',
+              { operations: change },
+              headers,
+            )
+          : await api(url, UpdateBoardResponseSchema, 'PATCH', change, headers);
 
         if (item.kind === 'commit' && item.entryId) {
           const existing = entriesById.get(item.entryId);

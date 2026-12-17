@@ -17,10 +17,14 @@ export async function api<S extends z.ZodType>(
   schema: S,
   method = 'GET',
   body?: unknown,
+  extraHeaders?: Record<string, string>,
 ): Promise<z.output<S>> {
   const response = await fetch(url, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...extraHeaders,
+    },
     body: JSON.stringify(body),
   });
   const result: unknown = await response.json();

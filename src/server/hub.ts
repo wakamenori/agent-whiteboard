@@ -28,8 +28,12 @@ export class SessionHub {
     });
   }
 
-  broadcastBoardUpdated(board: BoardDocument): void {
-    this.broadcast(board.id, { type: 'board:updated', board });
+  broadcastBoardUpdated(board: BoardDocument, mutationId?: string): void {
+    this.broadcast(board.id, {
+      type: 'board:updated',
+      board,
+      ...(mutationId ? { mutationId } : {}),
+    });
   }
 
   broadcastBoardDeleted(boardId: string): void {
