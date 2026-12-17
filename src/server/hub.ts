@@ -7,11 +7,18 @@ import {
   type WsServerMessage,
 } from '../shared/index';
 
+export type AppliedMutationLookup = (
+  boardId: string,
+  mutationId: string,
+) => AppliedMutationSnapshot | undefined;
+
 /** Live state that is never persisted: who watches which board, what is selected, and which board is focused. */
 export class SessionHub {
   private readonly subscribersByBoard = new Map<string, Set<WebSocket>>();
   private readonly selectionByBoard = new Map<string, string[]>();
   private focusedBoardId: string | null = null;
+
+  constructor(private readonly lookupAppliedMutation?: AppliedMutationLookup) {}
 
   addClient(socket: WebSocket): void {
     socket.on('message', (data) => {
@@ -33,13 +40,11 @@ export class SessionHub {
     board: BoardDocument,
     mutationId?: string,
     previousBoard?: BoardDocument,
-    recentMutations?: AppliedMutationSnapshot[],
   ): void {
     this.broadcast(board.id, {
       type: 'board:updated',
       board,
       ...(mutationId ? { mutationId, ...(previousBoard ? { previousBoard } : {}) } : {}),
-      ...(recentMutations && recentMutations.length > 0 ? { recentMutations } : {}),
     });
   }
 
@@ -60,9 +65,15 @@ export class SessionHub {
   private handleMessage(socket: WebSocket, message: WsClientMessage): void {
     switch (message.type) {
       case 'subscribe': {
-        const { boardId } = message;
+        const { boardId, pendingMutationId } = message;
         const subscribers = this.subscribersByBoard.get(boardId) ?? new Set();
         this.subscribersByBoard.set(boardId, subscribers.add(socket));
+        if (pendingMutationId) {
+          const appliedMutation = this.lookupAppliedMutation?.(boardId, pendingMutationId);
+          if (appliedMutation) {
+            send(socket, { type: 'mutation:applied', boardId, appliedMutation });
+          }
+        }
         const selectedIds = this.getSelectedIds(boardId);
         if (selectedIds.length > 0)
           send(socket, { type: 'selection:updated', boardId, selectedIds });

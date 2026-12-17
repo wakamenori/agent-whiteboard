@@ -603,7 +603,13 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
 });
 
 describe('createSession and editKey Solid 2.0 runtime behavior', () => {
-  function installBrowserEnv(handler: (input: string, init?: RequestInit) => Promise<Response>) {
+  function installBrowserEnv(
+    handler: (input: string, init?: RequestInit) => Promise<Response>,
+    onWsSend?: (
+      socket: { onmessage: ((event: { data: string }) => void) | null },
+      data: string,
+    ) => void,
+  ) {
     const origFetch = globalThis.fetch;
     const origWebSocket = globalThis.WebSocket;
     const sockets: StubSocket[] = [];
@@ -617,7 +623,9 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       constructor() {
         sockets.push(this);
       }
-      send() {}
+      send(data: string) {
+        onWsSend?.(this, data);
+      }
       close() {}
     }
 
@@ -2122,57 +2130,78 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
         let releaseFirstPatchHttp: (() => void) | undefined;
         let heldFirstC = false;
 
-        const { sockets } = installBrowserEnv(async (_url, init) => {
-          if (init?.method === 'PATCH') {
-            const rawBody = typeof init.body === 'string' ? init.body : '{}';
-            const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
-            const mutId = readMutationHeader(init);
-            if (patch.project === 'c' && !heldFirstC) {
-              heldFirstC = true;
-              await new Promise<void>((resolve) => {
-                allowFirstPatchToExecute = resolve;
-              });
+        const { sockets } = installBrowserEnv(
+          async (_url, init) => {
+            if (init?.method === 'PATCH') {
+              const rawBody = typeof init.body === 'string' ? init.body : '{}';
+              const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+              const mutId = readMutationHeader(init);
+              if (patch.project === 'c' && !heldFirstC) {
+                heldFirstC = true;
+                await new Promise<void>((resolve) => {
+                  allowFirstPatchToExecute = resolve;
+                });
+                const previousBoard = boardState;
+                boardState = applyBoardMetaPatch(boardState, patch);
+                const executedBoard = boardState;
+                if (mutId) appliedHistory.set(mutId, { previousBoard, board: executedBoard });
+                await new Promise<void>((resolve) => {
+                  releaseFirstPatchHttp = resolve;
+                });
+                return new Response(JSON.stringify({ board: executedBoard, previousBoard }), {
+                  status: 200,
+                });
+              }
               const previousBoard = boardState;
               boardState = applyBoardMetaPatch(boardState, patch);
-              const executedBoard = boardState;
-              if (mutId) appliedHistory.set(mutId, { previousBoard, board: executedBoard });
-              await new Promise<void>((resolve) => {
-                releaseFirstPatchHttp = resolve;
-              });
-              return new Response(JSON.stringify({ board: executedBoard, previousBoard }), {
+              if (mutId) appliedHistory.set(mutId, { previousBoard, board: boardState });
+              return new Response(JSON.stringify({ board: boardState, previousBoard }), {
                 status: 200,
               });
             }
-            const previousBoard = boardState;
-            boardState = applyBoardMetaPatch(boardState, patch);
-            if (mutId) appliedHistory.set(mutId, { previousBoard, board: boardState });
-            return new Response(JSON.stringify({ board: boardState, previousBoard }), {
-              status: 200,
-            });
-          }
-          const pendingHeader =
-            init?.headers && !Array.isArray(init.headers) && !(init.headers instanceof Headers)
-              ? init.headers['X-WB-Pending-Mutation-Id']
-              : undefined;
-          const snapshotAtRead = boardState;
-          const match = pendingHeader ? appliedHistory.get(pendingHeader) : undefined;
-          if (holdReconnectGet) {
-            holdReconnectGet = false;
-            await new Promise<void>((resolve) => {
-              releaseReconnectGet = resolve;
-            });
-          }
-          return new Response(
-            JSON.stringify({
-              board: snapshotAtRead,
-              selectedIds: [],
-              ...(match && pendingHeader
-                ? { appliedMutation: { mutationId: pendingHeader, ...match } }
-                : {}),
-            }),
-            { status: 200 },
-          );
-        });
+            const pendingHeader =
+              init?.headers && !Array.isArray(init.headers) && !(init.headers instanceof Headers)
+                ? init.headers['X-WB-Pending-Mutation-Id']
+                : undefined;
+            const snapshotAtRead = boardState;
+            const match = pendingHeader ? appliedHistory.get(pendingHeader) : undefined;
+            if (holdReconnectGet) {
+              holdReconnectGet = false;
+              await new Promise<void>((resolve) => {
+                releaseReconnectGet = resolve;
+              });
+            }
+            return new Response(
+              JSON.stringify({
+                board: snapshotAtRead,
+                selectedIds: [],
+                ...(match && pendingHeader
+                  ? { appliedMutation: { mutationId: pendingHeader, ...match } }
+                  : {}),
+              }),
+              { status: 200 },
+            );
+          },
+          (sock, raw) => {
+            const msg = JSON.parse(raw) as {
+              type: string;
+              boardId: string;
+              pendingMutationId?: string;
+            };
+            if (msg.type === 'subscribe' && msg.pendingMutationId) {
+              const match = appliedHistory.get(msg.pendingMutationId);
+              if (match) {
+                sock.onmessage?.({
+                  data: JSON.stringify({
+                    type: 'mutation:applied',
+                    boardId: msg.boardId,
+                    appliedMutation: { mutationId: msg.pendingMutationId, ...match },
+                  }),
+                });
+              }
+            }
+          },
+        );
 
         let dispose!: () => void;
         const session = createRoot((d) => {
@@ -2193,7 +2222,19 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
         allowFirstPatchToExecute?.();
         for (let i = 0; i < 50 && !releaseFirstPatchHttp; i++) await sleep(5);
 
-        // 2. Reconnect and hold the reconnect GET response (which carries appliedMutation for 'c')
+        // 1b. Second browser editor performs 16 intervening label edits while first is disconnected!
+        for (let idx = 0; idx < 16; idx++) {
+          const prev = boardState;
+          boardState = applyOperations(boardState, [
+            {
+              op: 'defineLabel',
+              label: { id: `lbl_other_${idx}`, name: `L${idx}`, color: 'blue' },
+            },
+          ]).board;
+          appliedHistory.set(`other_tab_mut_${idx}`, { previousBoard: prev, board: boardState });
+        }
+
+        // 2. Reconnect and hold the reconnect GET response (subscribe immediately delivers mutation:applied!)
         for (let i = 0; i < 80 && sockets.length < 2; i++) await sleep(10);
         holdReconnectGet = true;
         sockets[1]?.onopen?.();
@@ -2203,19 +2244,14 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
         session.travel(false);
         expect(session.board()?.project).toBe('a');
 
-        // 4. Create an unrelated sticky and deliver its WS broadcast BEFORE releasing the reconnect GET
+        // 4. Create an unrelated sticky and deliver its untagged WS broadcast BEFORE releasing the reconnect GET
         boardState = applyOperations(boardState, [
           { op: 'upsert', element: { id: 's_unrelated', type: 'sticky', text: 'Unrelated' } },
         ]).board;
-        const recentMutations = [...appliedHistory.entries()].map(([mutationId, rec]) => ({
-          mutationId,
-          ...rec,
-        }));
         sockets[1]?.onmessage?.({
           data: JSON.stringify({
             type: 'board:updated',
             board: boardState,
-            recentMutations,
           }),
         });
         flush();

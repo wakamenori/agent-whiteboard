@@ -566,7 +566,11 @@ export class BoardOperationError extends Error {
 const selectionFields = { boardId: BoardIdSchema, selectedIds: z.array(ElementIdSchema) };
 
 export const WsClientMessageSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('subscribe'), boardId: BoardIdSchema }),
+  z.strictObject({
+    type: z.literal('subscribe'),
+    boardId: BoardIdSchema,
+    pendingMutationId: z.string().optional(),
+  }),
   z.strictObject({ type: z.literal('selection'), ...selectionFields }),
   z.strictObject({ type: z.literal('focus'), boardId: BoardIdSchema }),
 ]);
@@ -577,7 +581,11 @@ export const WsServerMessageSchema = z.discriminatedUnion('type', [
     board: BoardDocumentSchema,
     mutationId: z.string().optional(),
     previousBoard: BoardDocumentSchema.optional(),
-    recentMutations: z.array(AppliedMutationSnapshotSchema).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('mutation:applied'),
+    boardId: BoardIdSchema,
+    appliedMutation: AppliedMutationSnapshotSchema,
   }),
   z.strictObject({ type: z.literal('board:deleted'), boardId: BoardIdSchema }),
   z.strictObject({ type: z.literal('selection:updated'), ...selectionFields }),

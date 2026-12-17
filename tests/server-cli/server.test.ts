@@ -900,7 +900,7 @@ describe('dataDir lifetime lock and revision compatibility', () => {
       previousBoard: patched.previousBoard,
     });
 
-    // Untagged PATCH (e.g. CLI) omits mutationId & previousBoard while carrying recentMutations for mut_c_123
+    // Untagged PATCH (e.g. CLI) omits both mutationId and previousBoard on WS
     await fetch(`${server.url}/api/boards/${initial.id}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -911,14 +911,55 @@ describe('dataDir lifetime lock and revision compatibility', () => {
     expect(untaggedMsg?.type).toBe('board:updated');
     expect(untaggedMsg).not.toHaveProperty('mutationId');
     expect(untaggedMsg).not.toHaveProperty('previousBoard');
-    expect(untaggedMsg).toMatchObject({
-      recentMutations: [
-        {
-          mutationId: 'mut_c_123',
-          previousBoard: patched.previousBoard,
-          board: patched.board,
+
+    // Perform 16 additional browser mutations from another editor; mut_c_123 must STILL be returned
+    // immediately on a reconnecting WS subscribe with pendingMutationId: 'mut_c_123' AND on HTTP GET!
+    for (let idx = 0; idx < 16; idx++) {
+      await fetch(`${server.url}/api/boards/${initial.id}/operations`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'X-WB-Mutation-Id': `other_browser_mut_${idx}`,
         },
-      ],
+        body: JSON.stringify({
+          operations: [
+            { op: 'defineLabel', label: { id: `lbl_${idx}`, name: `L${idx}`, color: 'green' } },
+          ],
+        }),
+      });
+    }
+
+    const reconnWs = new WebSocket(wsUrl, { headers: { origin: server.url } });
+    onTestFinished(() => reconnWs.close());
+    await new Promise<void>((resolve, reject) => {
+      reconnWs.once('open', () => resolve());
+      reconnWs.once('error', reject);
+    });
+    const reconnMessages: WsServerMessage[] = [];
+    reconnWs.on('message', (raw) => {
+      const text = Buffer.isBuffer(raw)
+        ? raw.toString('utf8')
+        : Array.isArray(raw)
+          ? Buffer.concat(raw).toString('utf8')
+          : Buffer.from(raw).toString('utf8');
+      reconnMessages.push(WsServerMessageSchema.parse(JSON.parse(text)));
+    });
+    reconnWs.send(
+      JSON.stringify({
+        type: 'subscribe',
+        boardId: initial.id,
+        pendingMutationId: 'mut_c_123',
+      } satisfies WsClientMessage),
+    );
+    for (let i = 0; i < 50 && reconnMessages.length < 1; i++) await sleep(10);
+    expect(reconnMessages[0]).toEqual({
+      type: 'mutation:applied',
+      boardId: initial.id,
+      appliedMutation: {
+        mutationId: 'mut_c_123',
+        previousBoard: patched.previousBoard,
+        board: patched.board,
+      },
     });
 
     const boardFile = path.join(server.dataDir, 'boards', `${initial.id}.json`);

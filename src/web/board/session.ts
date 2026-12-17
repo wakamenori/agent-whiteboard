@@ -24,12 +24,17 @@ type Entry = {
   after: BoardDocument;
   metadata: boolean;
 };
+type AppliedSnapshot = {
+  previousBoard: BoardDocument;
+  board: BoardDocument;
+};
 type PendingCommit = {
   kind: 'commit';
   change: Change;
   entryId?: string;
   mutationId?: string;
   confirmedSocketEpoch?: number;
+  appliedOnServer?: AppliedSnapshot;
   dispatched?: boolean;
   echoed?: boolean;
 };
@@ -39,6 +44,7 @@ type HistoryTravel = {
   redo: boolean;
   mutationId?: string;
   confirmedSocketEpoch?: number;
+  appliedOnServer?: AppliedSnapshot;
   dispatched?: boolean;
   echoed?: boolean;
 };
@@ -110,7 +116,13 @@ export function createSession(id: string) {
 
   function rebaseDispatchedHead(baseDoc: BoardDocument) {
     const head = pending[0];
-    if (head?.dispatched && !head.echoed && head.kind === 'commit' && head.entryId) {
+    if (
+      head?.dispatched &&
+      !head.echoed &&
+      !head.appliedOnServer &&
+      head.kind === 'commit' &&
+      head.entryId
+    ) {
       try {
         const existing = entriesById.get(head.entryId);
         if (existing) {
@@ -157,8 +169,8 @@ export function createSession(id: string) {
           ? state.appliedMutation
           : undefined;
 
-      if (applied && currentHead && !currentHead.echoed) {
-        currentHead.echoed = true;
+      if (applied && currentHead) {
+        currentHead.appliedOnServer = applied;
         if (currentHead.kind === 'commit' && currentHead.entryId) {
           const existing = entriesById.get(currentHead.entryId);
           if (existing) {
@@ -189,12 +201,15 @@ export function createSession(id: string) {
           (rev < getBoardRevision(prevBoard) ||
             (rev === getBoardRevision(prevBoard) && !deepEqual(state.board, prevBoard)));
 
-        if (!applied) {
+        if (applied && currentHead) {
+          currentHead.echoed = true;
+        } else {
           if (
             currentHead &&
             currentHead === headAtStart &&
             currentHead.dispatched &&
             !currentHead.echoed &&
+            !currentHead.appliedOnServer &&
             socketEpoch === refreshConnEpoch
           ) {
             currentHead.confirmedSocketEpoch = refreshConnEpoch;
@@ -216,7 +231,8 @@ export function createSession(id: string) {
         lastWsBoard = state.board;
         applyServerState(state.board);
       } else {
-        if (applied && server) {
+        if (applied && currentHead && server) {
+          currentHead.echoed = true;
           display(projectPendingState(server).doc);
         }
         if (!closed && wsEpoch === epoch) {
@@ -229,7 +245,16 @@ export function createSession(id: string) {
   }
 
   function focus() {
-    send({ type: 'subscribe', boardId: id });
+    const head = pending[0];
+    const pendingMutationId =
+      head?.dispatched && !head.echoed && !head.appliedOnServer && head.mutationId
+        ? head.mutationId
+        : undefined;
+    send({
+      type: 'subscribe',
+      boardId: id,
+      ...(pendingMutationId ? { pendingMutationId } : {}),
+    });
     send({ type: 'focus', boardId: id });
     if (selectionDirty) select(selection());
   }
@@ -274,22 +299,8 @@ export function createSession(id: string) {
             head.mutationId !== undefined &&
             message.mutationId === head.mutationId,
           );
-          const matchedRecent =
-            !isOwnEcho && head?.dispatched && !head.echoed && head.mutationId !== undefined
-              ? message.recentMutations?.find((m) => m.mutationId === head.mutationId)
-              : undefined;
-          if (matchedRecent && head) {
+          if (!isOwnEcho && head?.dispatched && !head.echoed && head.appliedOnServer) {
             head.echoed = true;
-            if (head.kind === 'commit' && head.entryId) {
-              const existing = entriesById.get(head.entryId);
-              if (existing) {
-                updateStoredEntry({
-                  ...existing,
-                  before: matchedRecent.previousBoard,
-                  after: matchedRecent.board,
-                });
-              }
-            }
           }
 
           if (isOwnEcho && head) {
@@ -334,6 +345,28 @@ export function createSession(id: string) {
               applyServerState(message.board);
             } else if (pending.length) {
               display(projectPendingState(server).doc);
+            }
+          }
+        }
+      } else if (message.type === 'mutation:applied') {
+        if (message.boardId === id) {
+          const head = pending[0];
+          if (
+            head?.dispatched &&
+            !head.echoed &&
+            head.mutationId !== undefined &&
+            message.appliedMutation.mutationId === head.mutationId
+          ) {
+            head.appliedOnServer = message.appliedMutation;
+            if (head.kind === 'commit' && head.entryId) {
+              const existing = entriesById.get(head.entryId);
+              if (existing) {
+                updateStoredEntry({
+                  ...existing,
+                  before: message.appliedMutation.previousBoard,
+                  after: message.appliedMutation.board,
+                });
+              }
             }
           }
         }
@@ -401,7 +434,7 @@ export function createSession(id: string) {
       try {
         const change = resolvePendingChange(item, acc, simulated);
         const next = applyChangeToDoc(acc, change);
-        if (item.kind === 'commit' && item.entryId) {
+        if (item.kind === 'commit' && item.entryId && !item.appliedOnServer) {
           const existing = simulated.get(item.entryId);
           if (existing) {
             simulated.set(item.entryId, { ...existing, before: acc, after: next });

@@ -64,7 +64,7 @@ export async function startBoardWatcher(
         const snapshot = boardSnapshot(board);
         if (lastBroadcast.get(id) === snapshot) return;
         lastBroadcast.set(id, snapshot);
-        hub.broadcastBoardUpdated(board, undefined, undefined, store.getRecentAppliedMutations(id));
+        hub.broadcastBoardUpdated(board);
       } else {
         if (lastBroadcast.get(id) === null) return;
         lastBroadcast.set(id, null);

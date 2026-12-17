@@ -100,7 +100,9 @@ export async function createWhiteboardServer(
   const resolvedDataDir = resolveDataDir(dataDir);
   const releaseDataDirLock = await acquireDataDirLock(resolvedDataDir);
   const store = new BoardStore(resolvedDataDir);
-  const hub = new SessionHub();
+  const hub = new SessionHub((boardId, mutationId) =>
+    store.peekAppliedMutation(boardId, mutationId),
+  );
   let watcher: BoardWatcher | undefined;
   const webSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
   let url = '';
@@ -203,12 +205,7 @@ export async function createWhiteboardServer(
             id,
           );
           watcher?.noteLocalChange(updated.board.id, updated.board);
-          hub.broadcastBoardUpdated(
-            updated.board,
-            mutationId,
-            updated.previousBoard,
-            store.getRecentAppliedMutations(updated.board.id, mutationId),
-          );
+          hub.broadcastBoardUpdated(updated.board, mutationId, updated.previousBoard);
           return ok(updated);
         }
         case 'POST /operations': {
@@ -222,12 +219,7 @@ export async function createWhiteboardServer(
             id,
           );
           watcher?.noteLocalChange(result.board.id, result.board);
-          hub.broadcastBoardUpdated(
-            result.board,
-            mutationId,
-            result.previousBoard,
-            store.getRecentAppliedMutations(result.board.id, mutationId),
-          );
+          hub.broadcastBoardUpdated(result.board, mutationId, result.previousBoard);
           return ok(result);
         }
         case 'DELETE ':
