@@ -41,10 +41,10 @@ function validateAgentsMdContract(agentsMd: string): string[] {
       problems.push(`non-axiomatic or code/HTML block line: ${line}`);
     }
   }
-  if (/(?:^|[^A-Za-z0-9])(?:e\.g\.|i\.e\.)/i.test(agentsMd)) {
+  if (/(?:^|[^A-Za-z0-9])(?:e\s*\.\s*g\s*\.|i\s*\.\s*e\s*\.)/i.test(agentsMd)) {
     problems.push('contains Latin example abbreviation (e.g. / i.e.)');
   }
-  if (/\b(?:examples?|for instance|such as)\b/i.test(agentsMd)) {
+  if (/\b(?:examples?|for\s+instance|such\s+as)\b/i.test(agentsMd)) {
     problems.push('contains example phrasing');
   }
   if (/```|~~~/.test(agentsMd)) {
@@ -198,6 +198,8 @@ describe('SKILL.md and package version contract', () => {
       `${agentsMd}\n- **Sample**: Avoid shortcuts (e.g. skipping tests).`,
       `${agentsMd}\n- **Sample**: Keep layers separate, i.e. pure core.`,
       `${agentsMd}\n- **Example**: Never mutate globals.`,
+      `${agentsMd}\n- **Sample**: Avoid hacks, for  instance global state.`,
+      `${agentsMd}\n- **Sample**: Avoid shortcuts, such   as skipping lint.`,
       `${agentsMd}\n- **Sample**: <pre><code>const x = 1;</code></pre>`,
       `${agentsMd}\n~~~\nconst x = 1;\n~~~`,
       `${agentsMd}\n    const indentedCodeBlock = 1;`,

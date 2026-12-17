@@ -1,4 +1,3 @@
-import { nanoid } from 'nanoid';
 import {
   getAncestorSectionIds,
   getDescendantIds,
@@ -101,14 +100,28 @@ export function membershipOperations(elements: BoardElements, section: Area): Bo
   ];
 }
 
-export function duplicate(elements: BoardElements, items: BoardElement[]) {
+function allocateCopyId(prefix: string, used: Set<string>, nextId?: () => string): string {
+  if (nextId) {
+    const id = `${prefix}_${nextId()}`;
+    used.add(id);
+    return id;
+  }
+  let seq = 1;
+  while (used.has(`${prefix}_copy_${seq}`)) seq += 1;
+  const id = `${prefix}_copy_${seq}`;
+  used.add(id);
+  return id;
+}
+
+export function duplicate(elements: BoardElements, items: BoardElement[], nextId?: () => string) {
   const adopted = adopt(elements, items);
   const originals = expanded(adopted, items);
-  const copies = new Map(originals.map((e) => [e.id, e.type + '_' + nanoid(10)]));
+  const used = new Set(Object.keys(adopted));
+  const copies = new Map(originals.map((e) => [e.id, allocateCopyId(e.type, used, nextId)]));
   for (const e of Object.values(adopted)) {
     if (e.type === 'connector' && copies.has(e.fromId) && copies.has(e.toId) && !copies.has(e.id)) {
       originals.push(e);
-      copies.set(e.id, 'connector_' + nanoid(10));
+      copies.set(e.id, allocateCopyId('connector', used, nextId));
     }
   }
   const operations = inCreationOrder(adopted, originals).flatMap((e): BoardOperation[] => {

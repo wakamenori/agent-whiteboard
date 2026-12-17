@@ -426,7 +426,7 @@ describe('pure sync state machine model checking (fast-check)', () => {
     fc.assert(explicitSaveProperty, { numRuns: 2500 });
   });
 
-  it('is strictly deterministic across wall-clock time and never stalls refreshPhase when WS opens mid-initial-GET followed by server restarts', async () => {
+  it('is strictly deterministic across wall-clock time (including ID-less operations) and recovers across aborted refreshes and mid-initial-GET WS opens', async () => {
     const trace: SimEvent[] = [
       { kind: 'localRename', title: 'Alpha', project: 'c' },
       { kind: 'localSticky', slot: 1, text: 'N1' },
@@ -435,10 +435,35 @@ describe('pure sync state machine model checking (fast-check)', () => {
     ];
     const runA = new SyncHarness();
     for (const ev of trace) runA.step(ev, true);
+    const idlessOps: BoardOperation[] = [
+      { op: 'defineProperty', property: { name: 'Status', type: 'text' } },
+      { op: 'defineLabel', label: { name: 'Urgent', color: 'red' } },
+      { op: 'upsert', element: { type: 'sticky', text: 'ID-less sticky' } },
+    ];
+    const idlessA = Sync.enqueueCommit(runA.state, idlessOps, 'ent_idless');
     await new Promise((resolve) => setTimeout(resolve, 12));
     const runB = new SyncHarness();
     for (const ev of trace) runB.step(ev, true);
+    const idlessB = Sync.enqueueCommit(runB.state, idlessOps, 'ent_idless');
     expect(runB.state).toEqual(runA.state);
+    expect(idlessB).toEqual(idlessA);
+
+    // Closed session still drains already-queued pending writes without losing saves:
+    runA.drainToQuiescence();
+    const queuedBeforeClose = Sync.enqueueCommit(
+      runA.state,
+      { title: 'Saved Before Nav' },
+      'e_nav',
+    );
+    expect(queuedBeforeClose.ok).toBe(true);
+    const closedWithPending = Sync.closeSync(
+      queuedBeforeClose.ok ? queuedBeforeClose.state : runA.state,
+    );
+    const preparedAfterClose = Sync.prepareNextWrite(closedWithPending, 'mut_after_close');
+    expect(preparedAfterClose.request).toEqual({
+      mutationId: 'mut_after_close',
+      change: { title: 'Saved Before Nav' },
+    });
 
     // WS opens while initial GET is still in flight, then server restarts with zero pending writes:
     const boardV1 = createBoardDocument(
@@ -476,13 +501,20 @@ describe('pure sync state machine model checking (fast-check)', () => {
     expect(done2.nextFetchToken).toBeUndefined();
     expect(st.refreshPhase).toBe('idle');
 
-    // Server restarts with no pending writes -> disconnect + reconnect issues fresh GET and updates to boardV2!
+    // Server restarts with no pending writes, and the first reconnect GET transiently aborts!
     st = Sync.applyWsDisconnect(st);
     st = Sync.applyWsOpen(st);
     const reconnectGet = Sync.beginRefresh(st);
     st = reconnectGet.state;
     expect(reconnectGet.fetchToken).toBeDefined();
-    const done3 = Sync.completeRefresh(st, reconnectGet.fetchToken ?? 0, boardV2, []);
+    const aborted = Sync.failRefresh(st);
+    st = aborted.state;
+    expect(aborted.nextFetchToken).toBeDefined();
+    expect(aborted.retryDelayMs).toBe(250);
+    expect(st.refreshPhase).toBe('busy');
+
+    // Automatic retry GET succeeds -> converges to boardV2 and returns to 'idle'!
+    const done3 = Sync.completeRefresh(st, aborted.nextFetchToken ?? 0, boardV2, []);
     expect(done3.accepted).toBe(true);
     expect(done3.state.refreshPhase).toBe('idle');
     expect(done3.state.displayed).toEqual(boardV2);

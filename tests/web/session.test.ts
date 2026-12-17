@@ -1989,19 +1989,73 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     await sleep(10);
     expect(restartSession.board()?.title).toBe('Boot V1');
 
-    // Simulate server restart with new disk state and zero pending client writes
+    // Simulate server restart with new disk state, zero pending client writes, AND first reconnect GET aborted!
     const getsBeforeRestart = getCount;
+    let failNextReconnectGet = true;
     restartSockets[0]?.onclose?.();
     restartBoard = applyBoardMetaPatch(restartBoard, { title: 'Restarted V2', project: 'b' });
+
+    // Wrap fetch so the first reconnect GET fails transiently, verifying automatic 250ms resync retry!
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      if (failNextReconnectGet) {
+        failNextReconnectGet = false;
+        getCount += 1;
+        return new Response(JSON.stringify({ error: { code: 'ABORTED', message: 'aborted' } }), {
+          status: 503,
+        });
+      }
+      return baseFetch(input, init);
+    };
+
     for (let i = 0; i < 80 && restartSockets.length < 2; i++) await sleep(10);
     restartSockets[1]?.onopen?.();
 
-    for (let i = 0; i < 50 && restartSession.board()?.title !== 'Restarted V2'; i++) {
+    for (let i = 0; i < 80 && restartSession.board()?.title !== 'Restarted V2'; i++) {
       await sleep(10);
     }
-    expect(getCount).toBeGreaterThan(getsBeforeRestart);
+    expect(getCount).toBeGreaterThanOrEqual(getsBeforeRestart + 2);
     expect(restartSession.online()).toBe(true);
     expect(restartSession.board()).toMatchObject({ title: 'Restarted V2', project: 'b' });
     disposeRestart();
+
+    // Part 3 (Finding 1 v2 regression): Delay first PATCH, enqueue second save, dispose session
+    // (simulating navigating back to Home '/'), then release first PATCH -> BOTH saves must persist!
+    let navBoard = createBoardDocument({ title: 'Title 0', project: 'a' });
+    let releaseFirstPatch: (() => void) | undefined;
+
+    installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        if (patch.title === 'Title 1') {
+          await new Promise<void>((resolve) => {
+            releaseFirstPatch = resolve;
+          });
+        }
+        const previousBoard = navBoard;
+        navBoard = applyBoardMetaPatch(navBoard, patch);
+        return new Response(JSON.stringify({ board: navBoard, previousBoard }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: navBoard, selectedIds: [] }), { status: 200 });
+    });
+
+    let disposeNav!: () => void;
+    const navSession = createRoot((d) => {
+      disposeNav = d;
+      return createSession(navBoard.id);
+    });
+    flush();
+
+    for (let i = 0; i < 50 && !navSession.board(); i++) await sleep(10);
+    navSession.rename('Title 1', 'a');
+    for (let i = 0; i < 50 && !releaseFirstPatch; i++) await sleep(5);
+    navSession.rename('Title 2', 'a');
+    // User navigates back to Boards list before first PATCH completes
+    disposeNav();
+    releaseFirstPatch?.();
+
+    for (let i = 0; i < 50 && navBoard.title !== 'Title 2'; i++) await sleep(10);
+    expect(navBoard.title).toBe('Title 2');
   });
 });

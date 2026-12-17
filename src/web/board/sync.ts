@@ -1,47 +1,39 @@
 import {
-  applyBoardMetaPatch,
-  applyOperations,
   getBoardRevision,
   getElement,
   WsServerMessageSchema,
   type BoardDocument,
-  type BoardOperation,
   type UpdateBoardMetaInput,
 } from '../../shared';
-import { deepEqual, metadataDiff, restore } from './undo';
+import {
+  applyChangeToDoc,
+  assignChangeIds,
+  ensureDeterministicChangeIds,
+  isEmptyChange,
+  projectPending,
+  resolveItemChange,
+  type Change,
+  type HistoryEntry,
+  type PendingCommitItem,
+  type PendingItem,
+  type PendingTravelItem,
+} from './syncChange';
+import { deepEqual, metadataDiff } from './undo';
 
-export type Change = BoardOperation[] | UpdateBoardMetaInput;
+export {
+  applyChangeToDoc,
+  assignChangeIds,
+  ensureDeterministicChangeIds,
+  isEmptyChange,
+  projectPending,
+  type Change,
+  type HistoryEntry,
+  type PendingCommitItem,
+  type PendingItem,
+  type PendingTravelItem,
+};
+
 export type RefreshPhase = 'idle' | 'busy' | 'queued' | 'closed';
-
-export interface HistoryEntry {
-  readonly id: string;
-  readonly before: BoardDocument;
-  readonly after: BoardDocument;
-  readonly metadata: boolean;
-}
-
-export interface PendingCommitItem {
-  readonly kind: 'commit';
-  readonly change: Change;
-  readonly entryId?: string;
-  readonly mutationId?: string;
-  readonly dispatched?: boolean;
-  readonly echoed?: boolean;
-  readonly disconnected?: boolean;
-}
-
-export interface PendingTravelItem {
-  readonly kind: 'travel';
-  readonly entryId: string;
-  readonly redo: boolean;
-  readonly dispatchedChange?: Change;
-  readonly mutationId?: string;
-  readonly dispatched?: boolean;
-  readonly echoed?: boolean;
-  readonly disconnected?: boolean;
-}
-
-export type PendingItem = PendingCommitItem | PendingTravelItem;
 
 export interface SyncState {
   readonly server?: BoardDocument;
@@ -95,72 +87,6 @@ export function createSyncState(): SyncState {
     needsResync: false,
     serverUpdatedSinceDisconnect: false,
   };
-}
-
-export function isEmptyChange(change: Change): boolean {
-  return Array.isArray(change) ? change.length === 0 : Object.keys(change).length === 0;
-}
-
-export function applyChangeToDoc(doc: BoardDocument, change: Change): BoardDocument {
-  if (isEmptyChange(change)) return doc;
-  return Array.isArray(change)
-    ? applyOperations(doc, change, doc.updatedAt).board
-    : applyBoardMetaPatch(doc, change, doc.updatedAt);
-}
-
-export function assignChangeIds(change: Change, nextId: (size: number) => string): Change {
-  if (!Array.isArray(change)) return change;
-  return change.map((op) => {
-    if (op.op === 'upsert' && !op.element.id) {
-      return { ...op, element: { ...op.element, id: `${op.element.type}_${nextId(10)}` } };
-    }
-    if (op.op === 'defineProperty' && !op.property.id) {
-      return { ...op, property: { ...op.property, id: 'prop_' + nextId(8) } };
-    }
-    if (op.op === 'defineLabel' && !op.label.id) {
-      return { ...op, label: { ...op.label, id: 'lbl_' + nextId(8) } };
-    }
-    return op;
-  });
-}
-
-function resolveItemChange(
-  item: PendingItem,
-  base: BoardDocument,
-  lookup: ReadonlyMap<string, HistoryEntry>,
-): Change {
-  if (item.kind === 'commit') return item.change;
-  if (item.dispatchedChange !== undefined) return item.dispatchedChange;
-  const entry = lookup.get(item.entryId);
-  if (!entry) return [];
-  const destination = item.redo ? entry.after : entry.before;
-  const origin = item.redo ? entry.before : entry.after;
-  return entry.metadata
-    ? metadataDiff(origin, destination, base)
-    : restore(origin, destination, base);
-}
-
-export function projectPending(
-  state: Pick<SyncState, 'pending' | 'entries'>,
-  base: BoardDocument,
-): { doc: BoardDocument; entries: Map<string, HistoryEntry> } {
-  let acc = base;
-  const simulated = new Map(state.entries);
-  for (const item of state.pending) {
-    if (item.echoed) continue;
-    try {
-      const change = resolveItemChange(item, acc, simulated);
-      const next = applyChangeToDoc(acc, change);
-      if (item.kind === 'commit' && item.entryId) {
-        const existing = simulated.get(item.entryId);
-        if (existing) simulated.set(item.entryId, { ...existing, before: acc, after: next });
-      }
-      acc = next;
-    } catch {
-      // Keep `acc` intact if a concurrent server update invalidated a queued optimistic op.
-    }
-  }
-  return { doc: acc, entries: simulated };
 }
 
 function currentProjectedBoard(state: SyncState): BoardDocument | undefined {
@@ -230,20 +156,29 @@ export function enqueueCommit(
   | { ok: false; state: SyncState; error: string } {
   const before = currentProjectedBoard(state);
   if (!before) return { ok: false, state, error: 'Board is not loaded yet' };
+  const normalizedChange = ensureDeterministicChangeIds(before, change);
   try {
-    const after = applyChangeToDoc(before, change);
+    const after = applyChangeToDoc(before, normalizedChange);
     let entries = state.entries;
     let past = state.past;
     let future = state.future;
     if (entryId !== undefined) {
-      const entry: HistoryEntry = { id: entryId, before, after, metadata: !Array.isArray(change) };
+      const entry: HistoryEntry = {
+        id: entryId,
+        before,
+        after,
+        metadata: !Array.isArray(normalizedChange),
+      };
       const mutable = new Map(state.entries);
       mutable.set(entry.id, entry);
       entries = mutable;
       past = [...state.past.slice(-(MAX_HISTORY_ENTRIES - 1)), entry];
       future = [];
     }
-    const pending: PendingItem[] = [...state.pending, { kind: 'commit', change, entryId }];
+    const pending: PendingItem[] = [
+      ...state.pending,
+      { kind: 'commit', change: normalizedChange, entryId },
+    ];
     const next = withDisplayed(
       { ...state, entries, past, future, pending, generation: state.generation + 1 },
       after,
@@ -322,7 +257,6 @@ export function prepareNextWrite(
   state: SyncState,
   mutationId: string,
 ): { state: SyncState; request?: PreparedWrite; prunedSelection?: string[] } {
-  if (state.refreshPhase === 'closed') return { state };
   const base = state.server ?? state.displayed;
   if (!base) return { state };
   let working = state;
@@ -573,11 +507,19 @@ export function completeRefresh(
   return { ...applied, state: { ...applied.state, refreshPhase: 'idle' } };
 }
 
-export function failRefresh(state: SyncState): { state: SyncState; nextFetchToken?: number } {
+export function failRefresh(state: SyncState): {
+  state: SyncState;
+  nextFetchToken?: number;
+  retryDelayMs?: number;
+} {
   if (state.refreshPhase === 'closed') return { state };
   if (state.refreshPhase === 'queued') {
     const busy: SyncState = { ...state, refreshPhase: 'busy' };
-    return { state: busy, nextFetchToken: busy.generation };
+    return { state: busy, nextFetchToken: busy.generation, retryDelayMs: 0 };
+  }
+  if (needsPostDrainRefresh(state)) {
+    const busy: SyncState = { ...state, refreshPhase: 'busy' };
+    return { state: busy, nextFetchToken: busy.generation, retryDelayMs: 250 };
   }
   return { state: { ...state, refreshPhase: 'idle' } };
 }

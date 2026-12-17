@@ -246,7 +246,7 @@ function createCanvasKeyboardController(
       return props.session.select(Object.keys(elements()));
     }
     if (shortcut.type === 'duplicate') {
-      const { ids, operations } = duplicate(elements(), state.selected());
+      const { ids, operations } = duplicate(elements(), state.selected(), () => nanoid(10));
       if (operations.length && props.session.commit(operations)) props.session.select(ids);
     }
   }

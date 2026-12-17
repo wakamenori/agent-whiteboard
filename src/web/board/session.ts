@@ -16,24 +16,24 @@ type Driver = {
   fail: (err: unknown) => void;
 };
 
-function sendWriteRequest(url: string, req: Sync.PreparedWrite) {
-  const headers = { 'X-WB-Mutation-Id': req.mutationId };
-  return Array.isArray(req.change)
+function sendWriteRequest(url: string, { mutationId, change }: Sync.PreparedWrite) {
+  const headers = { 'X-WB-Mutation-Id': mutationId };
+  return Array.isArray(change)
     ? api(
         url + '/operations',
         ApplyOperationsResponseSchema,
         'POST',
-        { operations: req.change },
+        { operations: change },
         headers,
       )
-    : api(url, UpdateBoardResponseSchema, 'PATCH', req.change, headers);
+    : api(url, UpdateBoardResponseSchema, 'PATCH', change, headers);
 }
 
-function createReconnectingSocket(cb: {
-  onOpen: () => void;
-  onMessage: (ev: MessageEvent) => void;
-  onDisconnect: () => void;
-}) {
+function createReconnectingSocket(
+  onOpen: () => void,
+  onMessage: (ev: MessageEvent) => void,
+  onDisconnect: () => void,
+) {
   let socket: WebSocket | undefined;
   let timer = 0;
   let retry = 500;
@@ -43,11 +43,11 @@ function createReconnectingSocket(cb: {
     );
     socket.onopen = () => {
       retry = 500;
-      cb.onOpen();
+      onOpen();
     };
-    socket.onmessage = cb.onMessage;
+    socket.onmessage = onMessage;
     socket.onclose = () => {
-      cb.onDisconnect();
+      onDisconnect();
       if (retry < 0) return;
       timer = window.setTimeout(open, retry);
       retry = Math.min(retry * 2, 15000);
@@ -55,11 +55,8 @@ function createReconnectingSocket(cb: {
   };
   return {
     open,
-    send: (msg: WsClientMessage) => {
-      if (socket?.readyState !== WebSocket.OPEN) return false;
-      socket.send(JSON.stringify(msg));
-      return true;
-    },
+    send: (msg: WsClientMessage) =>
+      socket?.readyState === WebSocket.OPEN ? (socket.send(JSON.stringify(msg)), true) : false,
     dispose: () => {
       retry = -1;
       window.clearTimeout(timer);
@@ -78,7 +75,11 @@ async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
     d.fail(err);
     const failed = Sync.failRefresh(d.sync());
     d.apply(failed.state);
-    if (failed.nextFetchToken !== undefined) await executeRefreshLoop(d, failed.nextFetchToken);
+    if (failed.nextFetchToken === undefined) return;
+    if (failed.retryDelayMs) {
+      await new Promise<void>((r) => window.setTimeout(r, failed.retryDelayMs));
+    }
+    if (d.sync().refreshPhase !== 'closed') await executeRefreshLoop(d, d.sync().generation);
   }
 }
 
@@ -186,19 +187,19 @@ export function createSession(id: string) {
     ws.send({ type: 'focus', boardId: id });
     if (current.selectionDirty) select(current.selection);
   };
-  const ws = createReconnectingSocket({
-    onOpen: () => {
+  const ws = createReconnectingSocket(
+    () => {
       apply(Sync.applyWsOpen(current));
       focus();
       void runRefresh(driver);
     },
-    onMessage: (ev) => {
+    (ev) => {
       const out = Sync.applyWsRawFrame(id, current, ev.data);
       if (out?.deleted) navigate('/');
       else if (out) apply(out.state, out.prunedSelection);
     },
-    onDisconnect: () => apply(Sync.applyWsDisconnect(current)),
-  });
+    () => apply(Sync.applyWsDisconnect(current)),
+  );
 
   mountSession(
     (active) => {

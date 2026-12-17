@@ -54,6 +54,7 @@ const BOARD_SLICE_SHARED_TARGETS = new Set([
 
 const PURE_BOARD_LOGIC_FILES = new Set([
   'src/web/board/sync.ts',
+  'src/web/board/syncChange.ts',
   'src/web/board/undo.ts',
   'src/web/board/undoProjection.ts',
   'src/web/board/card.ts',
@@ -129,6 +130,7 @@ const DIRECT_BOARD_ROOT_FILES = new Set([
   'src/web/board/Board.tsx',
   'src/web/board/session.ts',
   'src/web/board/sync.ts',
+  'src/web/board/syncChange.ts',
   'src/web/board/undo.ts',
   'src/web/board/undoProjection.ts',
   'src/web/board/card.ts',
@@ -278,10 +280,79 @@ type ScopedVisitor = (
   parent: Record<string, unknown> | null,
   key: string | null,
   isDeclared: (name: string) => boolean,
+  isInnerShadowed: (name: string) => boolean,
   bindingIds: WeakSet<Record<string, unknown>>,
+  inTypeContext: boolean,
 ) => void;
 
 const SKIPPED_AST_KEYS = new Set(['start', 'end', 'loc', 'range']);
+
+const TS_RUNTIME_EXPRESSION_NODES = new Set([
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+  'TSNonNullExpression',
+  'TSTypeAssertion',
+  'TSInstantiationExpression',
+  'TSParameterProperty',
+  'TSEnumDeclaration',
+  'TSEnumMember',
+  'TSModuleDeclaration',
+  'TSModuleBlock',
+  'TSExportAssignment',
+  'TSImportEqualsDeclaration',
+]);
+
+function isTypeOnlyAstNode(node: Record<string, unknown>, parentKey: string | null): boolean {
+  if (node.declare === true) return true;
+  if (
+    (node.type === 'ImportDeclaration' ||
+      node.type === 'ImportSpecifier' ||
+      node.type === 'ExportNamedDeclaration' ||
+      node.type === 'ExportSpecifier') &&
+    (node.importKind === 'type' || node.exportKind === 'type')
+  ) {
+    return true;
+  }
+  if (
+    parentKey === 'typeAnnotation' ||
+    parentKey === 'returnType' ||
+    parentKey === 'typeParameters' ||
+    parentKey === 'typeArguments' ||
+    parentKey === 'superTypeArguments' ||
+    parentKey === 'implements'
+  ) {
+    return true;
+  }
+  return (
+    typeof node.type === 'string' &&
+    node.type.startsWith('TS') &&
+    !TS_RUNTIME_EXPRESSION_NODES.has(node.type)
+  );
+}
+
+function unwrapAllExpressionWrappers(node: Record<string, unknown>): Record<string, unknown> {
+  let current = node;
+  while (
+    (current.type === 'ParenthesizedExpression' ||
+      current.type === 'TSAsExpression' ||
+      current.type === 'TSSatisfiesExpression' ||
+      current.type === 'TSNonNullExpression' ||
+      current.type === 'TSTypeAssertion' ||
+      current.type === 'TSInstantiationExpression') &&
+    isRecord(current.expression)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function isDefinitelyUndefinedArg(arg: unknown): boolean {
+  if (!isRecord(arg)) return true;
+  const unwrapped = unwrapAllExpressionWrappers(arg);
+  if (unwrapped.type === 'Identifier' && unwrapped.name === 'undefined') return true;
+  if (unwrapped.type === 'UnaryExpression' && unwrapped.operator === 'void') return true;
+  return false;
+}
 
 function walkAstWithScopes(root: unknown, visit: ScopedVisitor): void {
   const scopes: Array<Set<string>> = [new Set()];
@@ -293,14 +364,25 @@ function walkAstWithScopes(root: unknown, visit: ScopedVisitor): void {
     }
     return false;
   };
+  const isInnerShadowed = (name: string) => {
+    // scopes[0] is sentinel, scopes[1] is Program scope; indices >= 2 are inner scopes.
+    for (let i = scopes.length - 1; i >= 2; i--) {
+      if (scopes[i]?.has(name)) return true;
+    }
+    return false;
+  };
 
-  const traverseChildren = (node: Record<string, unknown>, handled?: ReadonlySet<string>) => {
+  const traverseChildren = (
+    node: Record<string, unknown>,
+    inType: boolean,
+    handled?: ReadonlySet<string>,
+  ) => {
     for (const [key, child] of Object.entries(node)) {
       if (SKIPPED_AST_KEYS.has(key) || handled?.has(key)) continue;
       if (Array.isArray(child)) {
-        for (const item of child) walk(item, node, key);
+        for (const item of child) walk(item, node, key, inType);
       } else if (isRecord(child)) {
-        walk(child, node, key);
+        walk(child, node, key, inType);
       }
     }
   };
@@ -309,17 +391,19 @@ function walkAstWithScopes(root: unknown, visit: ScopedVisitor): void {
     node: unknown,
     parent: Record<string, unknown> | null,
     parentKey: string | null,
+    parentInType: boolean,
   ): void {
     if (!isRecord(node)) return;
+    const inType = parentInType || isTypeOnlyAstNode(node, parentKey);
     if (typeof node.type === 'string') {
-      visit(node, parent, parentKey, isDeclared, bindingIds);
+      visit(node, parent, parentKey, isDeclared, isInnerShadowed, bindingIds, inType);
     }
 
     if (node.type === 'Program') {
       const scope = new Set<string>();
       scopes.push(scope);
       bindHoistedStatements(node.body, scope, bindingIds);
-      traverseChildren(node);
+      traverseChildren(node, inType);
       scopes.pop();
       return;
     }
@@ -328,33 +412,33 @@ function walkAstWithScopes(root: unknown, visit: ScopedVisitor): void {
       const scope = new Set<string>();
       scopes.push(scope);
       bindHoistedStatements(node.body, scope, bindingIds);
-      traverseChildren(node);
+      traverseChildren(node, inType);
       scopes.pop();
       return;
     }
 
     if (node.type === 'SwitchStatement') {
-      walk(node.discriminant, node, 'discriminant');
+      walk(node.discriminant, node, 'discriminant', inType);
       const scope = new Set<string>();
       scopes.push(scope);
       if (Array.isArray(node.cases)) {
         for (const c of node.cases) {
           if (isRecord(c)) bindHoistedStatements(c.consequent, scope, bindingIds);
         }
-        for (const c of node.cases) walk(c, node, 'cases');
+        for (const c of node.cases) walk(c, node, 'cases', inType);
       }
-      traverseChildren(node, new Set(['discriminant', 'cases']));
+      traverseChildren(node, inType, new Set(['discriminant', 'cases']));
       scopes.pop();
       return;
     }
 
     if (node.type === 'ForStatement') {
       scopes.push(new Set<string>());
-      walk(node.init, node, 'init');
-      walk(node.test, node, 'test');
-      walk(node.update, node, 'update');
-      walk(node.body, node, 'body');
-      traverseChildren(node, new Set(['init', 'test', 'update', 'body']));
+      walk(node.init, node, 'init', inType);
+      walk(node.test, node, 'test', inType);
+      walk(node.update, node, 'update', inType);
+      walk(node.body, node, 'body', inType);
+      traverseChildren(node, inType, new Set(['init', 'test', 'update', 'body']));
       scopes.pop();
       return;
     }
@@ -368,14 +452,14 @@ function walkAstWithScopes(root: unknown, visit: ScopedVisitor): void {
             if (isRecord(d)) markBindingPatternNodes(d.id, bindingIds);
           }
         }
-        walk(node.right, node, 'right');
-        walk(node.left, node, 'left');
+        walk(node.right, node, 'right', inType);
+        walk(node.left, node, 'left', inType);
       } else {
-        walk(node.left, node, 'left');
-        walk(node.right, node, 'right');
+        walk(node.left, node, 'left', inType);
+        walk(node.right, node, 'right', inType);
       }
-      walk(node.body, node, 'body');
-      traverseChildren(node, new Set(['left', 'right', 'body']));
+      walk(node.body, node, 'body', inType);
+      traverseChildren(node, inType, new Set(['left', 'right', 'body']));
       scopes.pop();
       return;
     }
@@ -389,17 +473,17 @@ function walkAstWithScopes(root: unknown, visit: ScopedVisitor): void {
       scopes.push(scope);
       if (isRecord(node.id)) {
         markBindingPatternNodes(node.id, bindingIds, scope);
-        walk(node.id, node, 'id');
+        walk(node.id, node, 'id', inType);
       }
       if (Array.isArray(node.params)) {
         for (const param of node.params) {
           markBindingPatternNodes(param, bindingIds);
-          walk(param, node, 'params');
+          walk(param, node, 'params', inType);
           markBindingPatternNodes(param, bindingIds, scope);
         }
       }
-      traverseChildren(node, new Set(['id', 'params', 'body']));
-      walk(node.body, node, 'body');
+      traverseChildren(node, inType, new Set(['id', 'params', 'body']));
+      walk(node.body, node, 'body', inType);
       scopes.pop();
       return;
     }
@@ -409,42 +493,42 @@ function walkAstWithScopes(root: unknown, visit: ScopedVisitor): void {
       scopes.push(scope);
       if (isRecord(node.param)) {
         markBindingPatternNodes(node.param, bindingIds);
-        walk(node.param, node, 'param');
+        walk(node.param, node, 'param', inType);
         markBindingPatternNodes(node.param, bindingIds, scope);
       }
-      walk(node.body, node, 'body');
-      traverseChildren(node, new Set(['param', 'body']));
+      walk(node.body, node, 'body', inType);
+      traverseChildren(node, inType, new Set(['param', 'body']));
       scopes.pop();
       return;
     }
 
     if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
-      walk(node.superClass, node, 'superClass');
+      walk(node.superClass, node, 'superClass', inType);
       const scope = new Set<string>();
       scopes.push(scope);
       if (isRecord(node.id)) {
         markBindingPatternNodes(node.id, bindingIds, scope);
-        walk(node.id, node, 'id');
+        walk(node.id, node, 'id', inType);
       }
-      traverseChildren(node, new Set(['superClass', 'id', 'body']));
-      walk(node.body, node, 'body');
+      traverseChildren(node, inType, new Set(['superClass', 'id', 'body']));
+      walk(node.body, node, 'body', inType);
       scopes.pop();
       return;
     }
 
     if (node.type === 'VariableDeclarator') {
       markBindingPatternNodes(node.id, bindingIds);
-      walk(node.id, node, 'id');
-      walk(node.init, node, 'init');
-      traverseChildren(node, new Set(['id', 'init']));
+      walk(node.id, node, 'id', inType);
+      walk(node.init, node, 'init', inType);
+      traverseChildren(node, inType, new Set(['id', 'init']));
       markBindingPatternNodes(node.id, bindingIds, currentScope());
       return;
     }
 
-    traverseChildren(node);
+    traverseChildren(node, inType);
   }
 
-  walk(root, null, null);
+  walk(root, null, null, false);
 }
 
 function isValueReferenceIdentifier(
@@ -452,10 +536,10 @@ function isValueReferenceIdentifier(
   parent: Record<string, unknown> | null,
   parentKey: string | null,
   bindingIds: WeakSet<Record<string, unknown>>,
+  inTypeContext: boolean,
 ): boolean {
-  if (bindingIds.has(node)) return false;
+  if (inTypeContext || bindingIds.has(node)) return false;
   if (!parent) return true;
-  if (typeof parent.type === 'string' && parent.type.startsWith('TS')) return false;
   if (parent.type === 'MemberExpression' && parentKey === 'property' && !parent.computed) {
     return false;
   }
@@ -619,6 +703,9 @@ function checkEdgeAllowed(
     }
     if (pkg && !['solid-js', '@solidjs/web', 'nanoid', 'zod'].includes(pkg)) {
       return `External package "${specifier}" is not allowed in src/web/** (allowed: solid-js, @solidjs/web, nanoid, zod).`;
+    }
+    if (WEB_PURE_CORE_FILES.has(fromPosix) && pkg === 'nanoid') {
+      return `Pure deterministic web module "${fromPosix}" cannot import "${specifier}"; keep pure logic deterministic and inject generated IDs from the I/O shell.`;
     }
 
     if (fromPosix.endsWith('.ts') && resolvedInternal?.endsWith('.tsx')) {
@@ -833,6 +920,46 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
     isWebPure || filePosix === 'src/shared/layout.ts' || filePosix === 'src/shared/sizing.ts';
   const isThinIoShell = THIN_IO_SHELL_FILES.has(filePosix);
   let mutableShellVars = 0;
+  const timestampedSharedLocals = new Map<string, string>();
+  const TIMESTAMPED_SHARED_EXPORTS = new Set([
+    'applyOperations',
+    'applyBoardMetaPatch',
+    'createBoardDocument',
+  ]);
+
+  if (isWebPure) {
+    for (const stmt of parsed.program.body) {
+      const record: unknown = stmt;
+      if (!isRecord(record) || record.type !== 'ImportDeclaration') continue;
+      if (record.importKind === 'type') continue;
+      if (!Array.isArray(record.specifiers)) continue;
+      for (const spec of record.specifiers) {
+        if (!isRecord(spec) || spec.importKind === 'type') continue;
+        if (spec.type === 'ImportNamespaceSpecifier') {
+          const line = lineOfOffset(source, Number(spec.start ?? record.start ?? 0));
+          localViolations.push(
+            `${filePosix}:${line}: namespace imports ("import * as ...") are forbidden in pure web module "${filePosix}"; use named imports so deterministic call contracts remain statically verifiable.`,
+          );
+          continue;
+        }
+        if (spec.type === 'ImportSpecifier' && isRecord(spec.imported) && isRecord(spec.local)) {
+          const importedName =
+            typeof spec.imported.name === 'string'
+              ? spec.imported.name
+              : typeof spec.imported.value === 'string'
+                ? spec.imported.value
+                : null;
+          if (
+            importedName &&
+            TIMESTAMPED_SHARED_EXPORTS.has(importedName) &&
+            typeof spec.local.name === 'string'
+          ) {
+            timestampedSharedLocals.set(spec.local.name, importedName);
+          }
+        }
+      }
+    }
+  }
 
   if (isPureCore) {
     for (const stmt of parsed.program.body) {
@@ -894,242 +1021,256 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
     }
   }
 
-  walkAstWithScopes(parsed.program, (node, parent, parentKey, isDeclared, bindingIds) => {
-    const start = typeof node.start === 'number' ? node.start : 0;
+  walkAstWithScopes(
+    parsed.program,
+    (node, parent, parentKey, isDeclared, isInnerShadowed, bindingIds, inTypeContext) => {
+      const start = typeof node.start === 'number' ? node.start : 0;
 
-    if (isPureCore) {
-      if (node.type === 'VariableDeclaration' && node.kind === 'var') {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: "var" declarations are forbidden in pure core module "${filePosix}".`,
-        );
-      }
-      if (
-        (node.type === 'FunctionDeclaration' ||
-          node.type === 'FunctionExpression' ||
-          node.type === 'ArrowFunctionExpression') &&
-        node.async === true
-      ) {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: async functions are forbidden in pure core module "${filePosix}"; express transitions synchronously and return effect descriptors to the I/O shell.`,
-        );
-      }
-      if (node.type === 'AwaitExpression') {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: "await" is forbidden in pure core module "${filePosix}".`,
-        );
-      }
-      if (
-        node.type === 'Identifier' &&
-        typeof node.name === 'string' &&
-        !isDeclared(node.name) &&
-        isValueReferenceIdentifier(node, parent, parentKey, bindingIds)
-      ) {
-        if (node.name === 'Promise') {
+      if (isPureCore) {
+        if (node.type === 'VariableDeclaration' && node.kind === 'var') {
           localViolations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: Promise construction/chaining is forbidden in pure core module "${filePosix}"; keep core logic synchronous.`,
-          );
-        } else if (FORBIDDEN_PURE_IO_GLOBALS.has(node.name)) {
-          localViolations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: ambient I/O or timer global "${node.name}" is forbidden in pure core module "${filePosix}".`,
-          );
-        } else if (isDeterministicPure && node.name === 'Date') {
-          localViolations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: wall-clock "Date" is forbidden in deterministic pure module "${filePosix}"; pass timestamps or tokens as explicit inputs.`,
-          );
-        } else if (isDeterministicPure && node.name === 'Math') {
-          const staticProp =
-            parent?.type === 'MemberExpression' && parentKey === 'object'
-              ? extractPropertyName(parent)
-              : null;
-          if (!staticProp || staticProp === 'random') {
-            localViolations.push(
-              `${filePosix}:${lineOfOffset(source, start)}: Math.random() or dynamic/destructured Math access is forbidden in deterministic pure module "${filePosix}"; pass generated IDs/seeds from the caller.`,
-            );
-          }
-        }
-      }
-      if (
-        isWebPure &&
-        node.type === 'CallExpression' &&
-        isRecord(node.callee) &&
-        node.callee.type === 'Identifier' &&
-        (node.callee.name === 'applyOperations' ||
-          node.callee.name === 'applyBoardMetaPatch' ||
-          node.callee.name === 'createBoardDocument')
-      ) {
-        const argCount = Array.isArray(node.arguments) ? node.arguments.length : 0;
-        if (argCount < 3) {
-          localViolations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: "${node.callee.name}(...)" in pure web module "${filePosix}" must pass explicit timestamp/id arguments (>= 3 args) rather than relying on wall-clock Date/nanoid defaults.`,
+            `${filePosix}:${lineOfOffset(source, start)}: "var" declarations are forbidden in pure core module "${filePosix}".`,
           );
         }
-      }
-    }
-
-    if (
-      isThinIoShell &&
-      node.type === 'VariableDeclaration' &&
-      (node.kind === 'let' || node.kind === 'var') &&
-      !(
-        parent &&
-        (parent.type === 'ForStatement' ||
-          parent.type === 'ForInStatement' ||
-          parent.type === 'ForOfStatement') &&
-        parentKey === 'init'
-      )
-    ) {
-      mutableShellVars += countPatternBindings(node.declarations);
-    }
-
-    if (
-      (node.type === 'ImportDeclaration' ||
-        node.type === 'ExportAllDeclaration' ||
-        node.type === 'ExportNamedDeclaration') &&
-      isRecord(node.source) &&
-      typeof node.source.value === 'string'
-    ) {
-      imports.push({ specifier: node.source.value, offset: start });
-    }
-
-    if (node.type === 'TSImportType') {
-      if (isRecord(node.source) && typeof node.source.value === 'string') {
-        imports.push({ specifier: node.source.value, offset: start });
-      } else {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: non-literal import(...) type is forbidden.`,
-        );
-      }
-    }
-
-    if (node.type === 'ImportExpression') {
-      if (isRecord(node.source) && typeof node.source.value === 'string') {
-        imports.push({ specifier: node.source.value, offset: start });
-      } else {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: computed dynamic import() is forbidden because it bypasses static dependency analysis.`,
-        );
-      }
-    }
-
-    if (
-      node.type === 'MemberExpression' &&
-      isRecord(node.object) &&
-      node.object.type === 'MetaProperty'
-    ) {
-      const metaProp = extractPropertyName(node);
-      if (metaProp === 'glob' || metaProp === 'globEager') {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: import.meta.${metaProp}() is forbidden because it bypasses explicit module dependency edges.`,
-        );
-      }
-    }
-
-    if (isSrc && node.type === 'ImportSpecifier' && isRecord(node.imported)) {
-      if (node.imported.name === 'getBuiltinModule') {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: importing getBuiltinModule is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
-        );
-      }
-    }
-
-    if (isSrc && node.type === 'MemberExpression') {
-      const propName = extractPropertyName(node);
-      if (propName === 'getBuiltinModule') {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: process.getBuiltinModule() is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
-        );
-      }
-    }
-
-    if (node.type === 'CallExpression' && isRecord(node.callee)) {
-      if (node.callee.type === 'Identifier' && node.callee.name === 'require') {
-        if (isSrc) {
+        if (
+          (node.type === 'FunctionDeclaration' ||
+            node.type === 'FunctionExpression' ||
+            node.type === 'ArrowFunctionExpression') &&
+          node.async === true
+        ) {
           localViolations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: CommonJS require() is forbidden in src/**; use static ESM imports.`,
+            `${filePosix}:${lineOfOffset(source, start)}: async functions are forbidden in pure core module "${filePosix}"; express transitions synchronously and return effect descriptors to the I/O shell.`,
           );
-        } else if (Array.isArray(node.arguments) && isRecord(node.arguments[0])) {
-          const arg0 = node.arguments[0];
-          if (typeof arg0.value === 'string') {
-            imports.push({ specifier: arg0.value, offset: start });
-          }
         }
-      }
-
-      if (
-        node.callee.type === 'MemberExpression' &&
-        isRecord(node.callee.object) &&
-        node.callee.object.type === 'Identifier' &&
-        (node.callee.object.name === 'vi' || node.callee.object.name === 'vitest')
-      ) {
-        const helperName = extractPropertyName(node.callee);
-        if (helperName === 'importActual' || helperName === 'importMock') {
-          const arg0 = Array.isArray(node.arguments) ? node.arguments[0] : undefined;
-          if (isRecord(arg0) && typeof arg0.value === 'string') {
-            imports.push({ specifier: arg0.value, offset: start });
-          } else {
-            localViolations.push(
-              `${filePosix}:${lineOfOffset(source, start)}: non-literal ${node.callee.object.name}.${helperName}() is forbidden because it bypasses static dependency analysis.`,
-            );
-          }
+        if (node.type === 'AwaitExpression') {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: "await" is forbidden in pure core module "${filePosix}".`,
+          );
         }
-      }
-
-      if (isTest && isTestRunnerRoot(node.callee) && Array.isArray(node.arguments)) {
-        for (const arg of node.arguments) {
-          if (!isRecord(arg) || arg.type !== 'ObjectExpression' || !Array.isArray(arg.properties))
-            continue;
-          for (const prop of arg.properties) {
-            if (!isRecord(prop) || !isRecord(prop.key)) continue;
-            const keyName =
-              typeof prop.key.name === 'string'
-                ? prop.key.name
-                : typeof prop.key.value === 'string'
-                  ? prop.key.value
-                  : null;
-            if (keyName && FORBIDDEN_TEST_MODIFIERS.has(keyName)) {
+        if (
+          node.type === 'Identifier' &&
+          typeof node.name === 'string' &&
+          isValueReferenceIdentifier(node, parent, parentKey, bindingIds, inTypeContext)
+        ) {
+          if (!isDeclared(node.name)) {
+            if (node.name === 'Promise') {
               localViolations.push(
-                `${filePosix}:${lineOfOffset(source, start)}: "{ ${keyName}: ... }" test option is forbidden in tests/**; every committed test must run unconditionally.`,
+                `${filePosix}:${lineOfOffset(source, start)}: Promise construction/chaining is forbidden in pure core module "${filePosix}"; keep core logic synchronous.`,
               );
+            } else if (FORBIDDEN_PURE_IO_GLOBALS.has(node.name)) {
+              localViolations.push(
+                `${filePosix}:${lineOfOffset(source, start)}: ambient I/O or timer global "${node.name}" is forbidden in pure core module "${filePosix}".`,
+              );
+            } else if (isDeterministicPure && node.name === 'Date') {
+              localViolations.push(
+                `${filePosix}:${lineOfOffset(source, start)}: wall-clock "Date" is forbidden in deterministic pure module "${filePosix}"; pass timestamps or tokens as explicit inputs.`,
+              );
+            } else if (isDeterministicPure && node.name === 'Math') {
+              const staticProp =
+                parent?.type === 'MemberExpression' && parentKey === 'object'
+                  ? extractPropertyName(parent)
+                  : null;
+              if (!staticProp || staticProp === 'random') {
+                localViolations.push(
+                  `${filePosix}:${lineOfOffset(source, start)}: Math.random() or dynamic/destructured Math access is forbidden in deterministic pure module "${filePosix}"; pass generated IDs/seeds from the caller.`,
+                );
+              }
+            }
+          } else if (
+            isWebPure &&
+            !isInnerShadowed(node.name) &&
+            timestampedSharedLocals.has(node.name)
+          ) {
+            const canonical = timestampedSharedLocals.get(node.name)!;
+            if (parent?.type !== 'CallExpression' || parentKey !== 'callee') {
+              localViolations.push(
+                `${filePosix}:${lineOfOffset(source, start)}: "${canonical}" cannot be aliased, cast, or passed as a value in pure web module "${filePosix}"; invoke it directly with explicit timestamp/id arguments (>= 3 args).`,
+              );
+            } else {
+              const args = Array.isArray(parent.arguments) ? parent.arguments : [];
+              const hasSpread = args
+                .slice(0, 3)
+                .some((a) => isRecord(a) && a.type === 'SpreadElement');
+              const missingDefaultedArg =
+                args.length < 3 ||
+                hasSpread ||
+                isDefinitelyUndefinedArg(args[2]) ||
+                (canonical === 'createBoardDocument' && isDefinitelyUndefinedArg(args[1]));
+              if (missingDefaultedArg) {
+                localViolations.push(
+                  `${filePosix}:${lineOfOffset(source, start)}: "${canonical}(...)" in pure web module "${filePosix}" must pass explicit non-undefined timestamp/id arguments (>= 3 args) rather than relying on wall-clock Date/nanoid defaults.`,
+                );
+              }
             }
           }
         }
       }
 
-      if (isTest && node.callee.type === 'MemberExpression') {
-        const methodName = extractPropertyName(node.callee);
-        if (methodName === 'skip') {
+      if (
+        isThinIoShell &&
+        node.type === 'VariableDeclaration' &&
+        (node.kind === 'let' || node.kind === 'var') &&
+        !(
+          parent &&
+          (parent.type === 'ForStatement' ||
+            parent.type === 'ForInStatement' ||
+            parent.type === 'ForOfStatement') &&
+          parentKey === 'init'
+        )
+      ) {
+        mutableShellVars += countPatternBindings(node.declarations);
+      }
+
+      if (
+        (node.type === 'ImportDeclaration' ||
+          node.type === 'ExportAllDeclaration' ||
+          node.type === 'ExportNamedDeclaration') &&
+        isRecord(node.source) &&
+        typeof node.source.value === 'string'
+      ) {
+        imports.push({ specifier: node.source.value, offset: start });
+      }
+
+      if (node.type === 'TSImportType') {
+        if (isRecord(node.source) && typeof node.source.value === 'string') {
+          imports.push({ specifier: node.source.value, offset: start });
+        } else {
           localViolations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: ".skip()" is forbidden in tests/**; every committed test must run unconditionally.`,
+            `${filePosix}:${lineOfOffset(source, start)}: non-literal import(...) type is forbidden.`,
           );
         }
       }
-    }
 
-    if (isSrc && (node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion')) {
-      const inner = isRecord(node.expression) ? unwrapCastWrappers(node.expression) : null;
+      if (node.type === 'ImportExpression') {
+        if (isRecord(node.source) && typeof node.source.value === 'string') {
+          imports.push({ specifier: node.source.value, offset: start });
+        } else {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: computed dynamic import() is forbidden because it bypasses static dependency analysis.`,
+          );
+        }
+      }
+
       if (
-        inner &&
-        (inner.type === 'TSAsExpression' || inner.type === 'TSTypeAssertion') &&
-        isRecord(inner.typeAnnotation) &&
-        (inner.typeAnnotation.type === 'TSUnknownKeyword' ||
-          inner.typeAnnotation.type === 'TSAnyKeyword' ||
-          inner.typeAnnotation.type === 'TSNeverKeyword')
+        node.type === 'MemberExpression' &&
+        isRecord(node.object) &&
+        node.object.type === 'MetaProperty'
       ) {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: double type assertion ("as unknown/never/any as ...") is forbidden in src/**; parse with a Zod schema or narrow with a type guard.`,
-        );
+        const metaProp = extractPropertyName(node);
+        if (metaProp === 'glob' || metaProp === 'globEager') {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: import.meta.${metaProp}() is forbidden because it bypasses explicit module dependency edges.`,
+          );
+        }
       }
-    }
 
-    if (isTest && node.type === 'MemberExpression' && isRecord(node.object)) {
-      const propName = extractPropertyName(node);
-      if (propName && FORBIDDEN_TEST_MODIFIERS.has(propName) && isTestRunnerRoot(node.object)) {
-        localViolations.push(
-          `${filePosix}:${lineOfOffset(source, start)}: ".${propName}" is forbidden in tests/**; every committed test must run unconditionally.`,
-        );
+      if (isSrc && node.type === 'ImportSpecifier' && isRecord(node.imported)) {
+        if (node.imported.name === 'getBuiltinModule') {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: importing getBuiltinModule is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
+          );
+        }
       }
-    }
-  });
+
+      if (isSrc && node.type === 'MemberExpression') {
+        const propName = extractPropertyName(node);
+        if (propName === 'getBuiltinModule') {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: process.getBuiltinModule() is forbidden in src/**; use static "node:*" imports so boundaries are verified.`,
+          );
+        }
+      }
+
+      if (node.type === 'CallExpression' && isRecord(node.callee)) {
+        if (node.callee.type === 'Identifier' && node.callee.name === 'require') {
+          if (isSrc) {
+            localViolations.push(
+              `${filePosix}:${lineOfOffset(source, start)}: CommonJS require() is forbidden in src/**; use static ESM imports.`,
+            );
+          } else if (Array.isArray(node.arguments) && isRecord(node.arguments[0])) {
+            const arg0 = node.arguments[0];
+            if (typeof arg0.value === 'string') {
+              imports.push({ specifier: arg0.value, offset: start });
+            }
+          }
+        }
+
+        if (
+          node.callee.type === 'MemberExpression' &&
+          isRecord(node.callee.object) &&
+          node.callee.object.type === 'Identifier' &&
+          (node.callee.object.name === 'vi' || node.callee.object.name === 'vitest')
+        ) {
+          const helperName = extractPropertyName(node.callee);
+          if (helperName === 'importActual' || helperName === 'importMock') {
+            const arg0 = Array.isArray(node.arguments) ? node.arguments[0] : undefined;
+            if (isRecord(arg0) && typeof arg0.value === 'string') {
+              imports.push({ specifier: arg0.value, offset: start });
+            } else {
+              localViolations.push(
+                `${filePosix}:${lineOfOffset(source, start)}: non-literal ${node.callee.object.name}.${helperName}() is forbidden because it bypasses static dependency analysis.`,
+              );
+            }
+          }
+        }
+
+        if (isTest && isTestRunnerRoot(node.callee) && Array.isArray(node.arguments)) {
+          for (const arg of node.arguments) {
+            if (!isRecord(arg) || arg.type !== 'ObjectExpression' || !Array.isArray(arg.properties))
+              continue;
+            for (const prop of arg.properties) {
+              if (!isRecord(prop) || !isRecord(prop.key)) continue;
+              const keyName =
+                typeof prop.key.name === 'string'
+                  ? prop.key.name
+                  : typeof prop.key.value === 'string'
+                    ? prop.key.value
+                    : null;
+              if (keyName && FORBIDDEN_TEST_MODIFIERS.has(keyName)) {
+                localViolations.push(
+                  `${filePosix}:${lineOfOffset(source, start)}: "{ ${keyName}: ... }" test option is forbidden in tests/**; every committed test must run unconditionally.`,
+                );
+              }
+            }
+          }
+        }
+
+        if (isTest && node.callee.type === 'MemberExpression') {
+          const methodName = extractPropertyName(node.callee);
+          if (methodName === 'skip') {
+            localViolations.push(
+              `${filePosix}:${lineOfOffset(source, start)}: ".skip()" is forbidden in tests/**; every committed test must run unconditionally.`,
+            );
+          }
+        }
+      }
+
+      if (isSrc && (node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion')) {
+        const inner = isRecord(node.expression) ? unwrapCastWrappers(node.expression) : null;
+        if (
+          inner &&
+          (inner.type === 'TSAsExpression' || inner.type === 'TSTypeAssertion') &&
+          isRecord(inner.typeAnnotation) &&
+          (inner.typeAnnotation.type === 'TSUnknownKeyword' ||
+            inner.typeAnnotation.type === 'TSAnyKeyword' ||
+            inner.typeAnnotation.type === 'TSNeverKeyword')
+        ) {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: double type assertion ("as unknown/never/any as ...") is forbidden in src/**; parse with a Zod schema or narrow with a type guard.`,
+          );
+        }
+      }
+
+      if (isTest && node.type === 'MemberExpression' && isRecord(node.object)) {
+        const propName = extractPropertyName(node);
+        if (propName && FORBIDDEN_TEST_MODIFIERS.has(propName) && isTestRunnerRoot(node.object)) {
+          localViolations.push(
+            `${filePosix}:${lineOfOffset(source, start)}: ".${propName}" is forbidden in tests/**; every committed test must run unconditionally.`,
+          );
+        }
+      }
+    },
+  );
 
   if (isThinIoShell && mutableShellVars > THIN_IO_SHELL_MAX_MUTABLE_VARS) {
     localViolations.push(
@@ -1480,6 +1621,38 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         file: 'src/web/board/sync.ts',
         code: `import { applyBoardMetaPatch, type BoardDocument } from '../../shared';\nexport function badPatch(d: BoardDocument) { return applyBoardMetaPatch(d, { title: 'x' }); }\n`,
         expectedPattern: /"applyBoardMetaPatch\(\.\.\.\)" in pure web module .* must pass explicit/,
+      },
+      {
+        name: 'aliased 2-arg applyOperations import bypass in pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `import { applyOperations as ao, type BoardDocument } from '../../shared';\nexport function badOps(d: BoardDocument) { return ao(d, []); }\n`,
+        expectedPattern: /"applyOperations\(\.\.\.\)" in pure web module .* must pass explicit/,
+      },
+      {
+        name: 'first-class value alias of applyOperations in pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `import { applyOperations } from '../../shared';\nexport const fn = applyOperations;\n`,
+        expectedPattern:
+          /"applyOperations" cannot be aliased, cast, or passed as a value in pure web module/,
+      },
+      {
+        name: 'TS-wrapped (Math satisfies Math).random() bypass in pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `export function badMath() { return (Math satisfies Math).random(); }\n`,
+        expectedPattern:
+          /Math\.random\(\) or dynamic\/destructured Math access is forbidden in deterministic pure module/,
+      },
+      {
+        name: 'TS-wrapped (Date as typeof Date).now() bypass in pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `export function badDate() { return (Date as typeof Date).now(); }\n`,
+        expectedPattern: /wall-clock "Date" is forbidden in deterministic pure module/,
+      },
+      {
+        name: 'nanoid import in pure canvas actions.ts',
+        file: 'src/web/board/canvas/actions.ts',
+        code: `import { nanoid } from 'nanoid';\nexport const id = () => nanoid(10);\n`,
+        expectedPattern: /Pure deterministic web module .* cannot import "nanoid"/,
       },
       {
         name: 'top-level mutable let inside pure core module',
