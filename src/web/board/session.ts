@@ -60,6 +60,7 @@ export function createSession(id: string) {
   const entriesById = new Map<string, Entry>();
   const pending: PendingItem[] = [];
   let server: BoardDocument | undefined;
+  let prevWsBoard: BoardDocument | undefined;
   let lastWsBoard: BoardDocument | undefined;
   let socket: WebSocket | undefined;
   let closed = false;
@@ -113,6 +114,7 @@ export function createSession(id: string) {
       // (supporting external cloud-sync replacements that lower or omit `revision`),
       // while ignoring stale in-flight GETs that raced with a live WS update or write.
       if (!server || (wsEpoch === epoch && writeCount === writes)) {
+        prevWsBoard = undefined;
         lastWsBoard = state.board;
         applyServerState(state.board);
       }
@@ -159,15 +161,40 @@ export function createSession(id: string) {
               : server !== undefined &&
                 (rev < getBoardRevision(server) ||
                   (rev === getBoardRevision(server) && !deepEqual(message.board, server)));
-          lastWsBoard = message.board;
 
           if (isExternalReset) {
+            prevWsBoard = undefined;
+            lastWsBoard = message.board;
             lastWsResetEpoch = wsEpoch;
             applyServerState(message.board);
-          } else if (!server || rev >= getBoardRevision(server)) {
-            applyServerState(message.board);
-          } else if (pending.length) {
-            display(projectPendingState(server).doc);
+          } else {
+            if (!lastWsBoard || rev > getBoardRevision(lastWsBoard)) {
+              prevWsBoard = lastWsBoard;
+              lastWsBoard = message.board;
+            }
+            const head = pending[0];
+            if (head?.kind === 'commit' && head.entryId) {
+              const existing = entriesById.get(head.entryId);
+              if (existing) {
+                try {
+                  const candidateAfter = applyChangeToDoc(message.board, head.change);
+                  if (!sameBoardContent(candidateAfter, message.board)) {
+                    updateStoredEntry({
+                      ...existing,
+                      before: message.board,
+                      after: candidateAfter,
+                    });
+                  }
+                } catch {
+                  // Ignore if head.change conflicts with message.board; drainPending handles rejection.
+                }
+              }
+            }
+            if (!server || rev >= getBoardRevision(server)) {
+              applyServerState(message.board);
+            } else if (pending.length) {
+              display(projectPendingState(server).doc);
+            }
           }
         }
       } else if (message.boardId === id) {
@@ -235,7 +262,11 @@ export function createSession(id: string) {
         if (item.kind === 'commit' && item.entryId) {
           const existing = simulated.get(item.entryId);
           if (existing) {
-            const pred = sameBoardContent(next, acc) ? existing.before : acc;
+            const wsPredecessor =
+              prevWsBoard && getBoardRevision(acc) === getBoardRevision(prevWsBoard) + 1
+                ? prevWsBoard
+                : undefined;
+            const pred = sameBoardContent(next, acc) ? (wsPredecessor ?? existing.before) : acc;
             simulated.set(item.entryId, { ...existing, before: pred, after: next });
           }
         }

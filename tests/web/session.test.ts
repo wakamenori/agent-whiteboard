@@ -1256,5 +1256,78 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     expect(resetBoard).toMatchObject({ title: 'T0', project: 'a' });
     expect(resetSession.board()).toMatchObject({ title: 'T0', project: 'a' });
+    disposeReset();
+
+    // Case D: Submit 'c' from 'a', receive remote 'b' while 'c' is in flight, Undo ('b' shown),
+    // then receive 'c' WS echo BEFORE 'c' HTTP response and immediately save 'a' -> must persist 'a'!
+    let echoBoard = createBoardDocument({ title: 'Initial', project: 'a' });
+    let resolvePatchC: (() => void) | undefined;
+    let cResponseDoc: BoardDocument | undefined;
+    let cPreviousDoc: BoardDocument | undefined;
+
+    const { sockets: echoSockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        if (patch.project === 'c') {
+          await new Promise<void>((resolve) => {
+            resolvePatchC = resolve;
+          });
+          return new Response(
+            JSON.stringify({ board: cResponseDoc, previousBoard: cPreviousDoc }),
+            { status: 200 },
+          );
+        }
+        const previousBoard = echoBoard;
+        echoBoard = applyBoardMetaPatch(echoBoard, patch);
+        return new Response(JSON.stringify({ board: echoBoard, previousBoard }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: echoBoard, selectedIds: [] }), { status: 200 });
+    });
+
+    let disposeEcho!: () => void;
+    const echoSession = createRoot((d) => {
+      disposeEcho = d;
+      return createSession(echoBoard.id);
+    });
+    onTestFinished(() => disposeEcho());
+    flush();
+
+    for (let i = 0; i < 50 && !echoSession.board(); i++) await sleep(10);
+
+    // 1. Submit 'c' (held in flight before reaching server) and receive remote 'b'
+    echoSession.rename('Initial', 'c');
+    for (let i = 0; i < 50 && !resolvePatchC; i++) await sleep(5);
+
+    echoBoard = applyBoardMetaPatch(echoBoard, { project: 'b' });
+    echoSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: echoBoard }),
+    });
+    flush();
+
+    // 2. Undo while 'c' is still in flight -> displays 'b'
+    echoSession.travel(false);
+    expect(echoSession.board()?.project).toBe('b');
+
+    // 3. Server processes 'c' on top of 'b' and delivers WS echo of 'c' BEFORE 'c' HTTP response!
+    cPreviousDoc = echoBoard;
+    echoBoard = applyBoardMetaPatch(echoBoard, { project: 'c' });
+    cResponseDoc = echoBoard;
+    echoSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: echoBoard }),
+    });
+    flush();
+
+    // Optimistic projection must STILL show 'b' (not revert to stale 'a'), so saving 'a' sends { project: 'a' }!
+    expect(echoSession.board()?.project).toBe('b');
+    echoSession.rename('Initial', 'a');
+    expect(echoSession.board()?.project).toBe('a');
+
+    resolvePatchC?.();
+    for (let i = 0; i < 80 && echoBoard.project !== 'a'; i++) await sleep(10);
+    await sleep(20);
+
+    expect(echoBoard.project).toBe('a');
+    expect(echoSession.board()?.project).toBe('a');
   });
 });
