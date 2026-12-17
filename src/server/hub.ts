@@ -1,6 +1,7 @@
 import { WebSocket, type RawData } from 'ws';
 import {
   WsClientMessageSchema,
+  type AppliedMutationSnapshot,
   type BoardDocument,
   type WsClientMessage,
   type WsServerMessage,
@@ -32,11 +33,13 @@ export class SessionHub {
     board: BoardDocument,
     mutationId?: string,
     previousBoard?: BoardDocument,
+    recentMutations?: AppliedMutationSnapshot[],
   ): void {
     this.broadcast(board.id, {
       type: 'board:updated',
       board,
       ...(mutationId ? { mutationId, ...(previousBoard ? { previousBoard } : {}) } : {}),
+      ...(recentMutations && recentMutations.length > 0 ? { recentMutations } : {}),
     });
   }
 

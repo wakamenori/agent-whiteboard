@@ -9,6 +9,7 @@ import {
   BoardIdSchema,
   createBoardDocument,
   toBoardSummary,
+  type AppliedMutationSnapshot,
   type ApplyOperationsResult,
   type BoardDocument,
   type BoardOperation,
@@ -31,6 +32,7 @@ export function resolveDataDir(dataDir?: string): string {
  */
 export class BoardStore {
   private static readonly MAX_APPLIED_MUTATIONS_PER_BOARD = 64;
+  private static readonly MAX_BROADCAST_RECENT_MUTATIONS = 8;
   readonly boardsDir: string;
   /** Last queued write per board. Each write starts once the previous one has settled. */
   private readonly writeQueues = new Map<string, Promise<unknown>>();
@@ -87,6 +89,17 @@ export class BoardStore {
     const board = createBoardDocument(input);
     await this.enqueue(board.id, () => this.write(board));
     return board;
+  }
+
+  getRecentAppliedMutations(id: string, excludeMutationId?: string): AppliedMutationSnapshot[] {
+    const perBoard = this.appliedMutations.get(id);
+    if (!perBoard || perBoard.size === 0) return [];
+    const entries: AppliedMutationSnapshot[] = [];
+    for (const [mutationId, record] of perBoard) {
+      if (mutationId === excludeMutationId) continue;
+      entries.push({ mutationId, ...record });
+    }
+    return entries.slice(-BoardStore.MAX_BROADCAST_RECENT_MUTATIONS);
   }
 
   getWithAppliedMutation(

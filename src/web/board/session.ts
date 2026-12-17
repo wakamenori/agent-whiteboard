@@ -147,6 +147,30 @@ export function createSession(id: string) {
       const state = await api(url, BoardStateResponseSchema, 'GET', undefined, headers);
       if (seq < latestAcceptedRefreshSeq) return;
       if (!board() && !selectionDirty) setSelection(state.selectedIds);
+
+      const currentHead = pending[0];
+      const applied =
+        currentHead &&
+        currentHead === headAtStart &&
+        pendingMutationId !== undefined &&
+        state.appliedMutation?.mutationId === pendingMutationId
+          ? state.appliedMutation
+          : undefined;
+
+      if (applied && currentHead && !currentHead.echoed) {
+        currentHead.echoed = true;
+        if (currentHead.kind === 'commit' && currentHead.entryId) {
+          const existing = entriesById.get(currentHead.entryId);
+          if (existing) {
+            updateStoredEntry({
+              ...existing,
+              before: applied.previousBoard,
+              after: applied.board,
+            });
+          }
+        }
+      }
+
       // Accept unconditionally when no WS broadcast or write occurred during the GET
       // (supporting external cloud-sync replacements that lower or omit `revision`),
       // while ignoring stale in-flight GETs that raced with a live WS update or write.
@@ -165,28 +189,7 @@ export function createSession(id: string) {
           (rev < getBoardRevision(prevBoard) ||
             (rev === getBoardRevision(prevBoard) && !deepEqual(state.board, prevBoard)));
 
-        const currentHead = pending[0];
-        const applied =
-          currentHead &&
-          currentHead === headAtStart &&
-          pendingMutationId !== undefined &&
-          state.appliedMutation?.mutationId === pendingMutationId
-            ? state.appliedMutation
-            : undefined;
-
-        if (applied && currentHead) {
-          currentHead.echoed = true;
-          if (currentHead.kind === 'commit' && currentHead.entryId) {
-            const existing = entriesById.get(currentHead.entryId);
-            if (existing) {
-              updateStoredEntry({
-                ...existing,
-                before: applied.previousBoard,
-                after: applied.board,
-              });
-            }
-          }
-        } else {
+        if (!applied) {
           if (
             currentHead &&
             currentHead === headAtStart &&
@@ -212,8 +215,13 @@ export function createSession(id: string) {
         }
         lastWsBoard = state.board;
         applyServerState(state.board);
-      } else if (!closed && wsEpoch === epoch) {
-        void refresh();
+      } else {
+        if (applied && server) {
+          display(projectPendingState(server).doc);
+        }
+        if (!closed && wsEpoch === epoch) {
+          void refresh();
+        }
       }
     } catch (err) {
       setError(errorMessage(err));
@@ -266,6 +274,23 @@ export function createSession(id: string) {
             head.mutationId !== undefined &&
             message.mutationId === head.mutationId,
           );
+          const matchedRecent =
+            !isOwnEcho && head?.dispatched && !head.echoed && head.mutationId !== undefined
+              ? message.recentMutations?.find((m) => m.mutationId === head.mutationId)
+              : undefined;
+          if (matchedRecent && head) {
+            head.echoed = true;
+            if (head.kind === 'commit' && head.entryId) {
+              const existing = entriesById.get(head.entryId);
+              if (existing) {
+                updateStoredEntry({
+                  ...existing,
+                  before: matchedRecent.previousBoard,
+                  after: matchedRecent.board,
+                });
+              }
+            }
+          }
 
           if (isOwnEcho && head) {
             head.echoed = true;

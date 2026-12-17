@@ -370,6 +370,7 @@ export const ApiErrorResponseSchema = z.looseObject({
   error: z.string().optional(),
 });
 
+export type AppliedMutationSnapshot = z.infer<typeof AppliedMutationSnapshotSchema>;
 export type BoardDocument = z.infer<typeof BoardDocumentSchema>;
 export type BoardSummary = z.infer<typeof BoardSummarySchema>;
 export type BoardStateResponse = z.infer<typeof BoardStateResponseSchema>;
@@ -576,6 +577,7 @@ export const WsServerMessageSchema = z.discriminatedUnion('type', [
     board: BoardDocumentSchema,
     mutationId: z.string().optional(),
     previousBoard: BoardDocumentSchema.optional(),
+    recentMutations: z.array(AppliedMutationSnapshotSchema).optional(),
   }),
   z.strictObject({ type: z.literal('board:deleted'), boardId: BoardIdSchema }),
   z.strictObject({ type: z.literal('selection:updated'), ...selectionFields }),

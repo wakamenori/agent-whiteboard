@@ -2102,5 +2102,149 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     expect(coalescedBoard).toMatchObject({ title: 'Updated', project: 'a' });
     expect(coalescedSession.board()).toMatchObject({ title: 'Updated', project: 'a' });
+    disposeCoalesced();
+  });
+
+  it('preserves explicit project saves when an unrelated WS broadcast arrives after an offline-executed write and before reconnect GET completes', async () => {
+    for (const submitTiming of ['after-releasing-get', 'before-releasing-get'] as const) {
+      for (const nextTitle of ['Updated', 'Initial'] as const) {
+        let boardState: BoardDocument = {
+          ...createBoardDocument({ title: 'Initial', project: 'a' }),
+          revision: 6,
+        };
+        const appliedHistory = new Map<
+          string,
+          { previousBoard: BoardDocument; board: BoardDocument }
+        >();
+        let holdReconnectGet = false;
+        let releaseReconnectGet: (() => void) | undefined;
+        let allowFirstPatchToExecute: (() => void) | undefined;
+        let releaseFirstPatchHttp: (() => void) | undefined;
+        let heldFirstC = false;
+
+        const { sockets } = installBrowserEnv(async (_url, init) => {
+          if (init?.method === 'PATCH') {
+            const rawBody = typeof init.body === 'string' ? init.body : '{}';
+            const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+            const mutId = readMutationHeader(init);
+            if (patch.project === 'c' && !heldFirstC) {
+              heldFirstC = true;
+              await new Promise<void>((resolve) => {
+                allowFirstPatchToExecute = resolve;
+              });
+              const previousBoard = boardState;
+              boardState = applyBoardMetaPatch(boardState, patch);
+              const executedBoard = boardState;
+              if (mutId) appliedHistory.set(mutId, { previousBoard, board: executedBoard });
+              await new Promise<void>((resolve) => {
+                releaseFirstPatchHttp = resolve;
+              });
+              return new Response(JSON.stringify({ board: executedBoard, previousBoard }), {
+                status: 200,
+              });
+            }
+            const previousBoard = boardState;
+            boardState = applyBoardMetaPatch(boardState, patch);
+            if (mutId) appliedHistory.set(mutId, { previousBoard, board: boardState });
+            return new Response(JSON.stringify({ board: boardState, previousBoard }), {
+              status: 200,
+            });
+          }
+          const pendingHeader =
+            init?.headers && !Array.isArray(init.headers) && !(init.headers instanceof Headers)
+              ? init.headers['X-WB-Pending-Mutation-Id']
+              : undefined;
+          const snapshotAtRead = boardState;
+          const match = pendingHeader ? appliedHistory.get(pendingHeader) : undefined;
+          if (holdReconnectGet) {
+            holdReconnectGet = false;
+            await new Promise<void>((resolve) => {
+              releaseReconnectGet = resolve;
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              board: snapshotAtRead,
+              selectedIds: [],
+              ...(match && pendingHeader
+                ? { appliedMutation: { mutationId: pendingHeader, ...match } }
+                : {}),
+            }),
+            { status: 200 },
+          );
+        });
+
+        let dispose!: () => void;
+        const session = createRoot((d) => {
+          dispose = d;
+          return createSession(boardState.id);
+        });
+        onTestFinished(() => dispose());
+        flush();
+
+        for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+        sockets[0]?.onopen?.();
+        await sleep(10);
+
+        // 1. Submit 'c', disconnect WS before PATCH executes, then execute PATCH while holding HTTP response
+        session.rename('Initial', 'c');
+        for (let i = 0; i < 50 && !allowFirstPatchToExecute; i++) await sleep(5);
+        sockets[0]?.onclose?.();
+        allowFirstPatchToExecute?.();
+        for (let i = 0; i < 50 && !releaseFirstPatchHttp; i++) await sleep(5);
+
+        // 2. Reconnect and hold the reconnect GET response (which carries appliedMutation for 'c')
+        for (let i = 0; i < 80 && sockets.length < 2; i++) await sleep(10);
+        holdReconnectGet = true;
+        sockets[1]?.onopen?.();
+        for (let i = 0; i < 50 && !releaseReconnectGet; i++) await sleep(5);
+
+        // 3. Undo to 'a'
+        session.travel(false);
+        expect(session.board()?.project).toBe('a');
+
+        // 4. Create an unrelated sticky and deliver its WS broadcast BEFORE releasing the reconnect GET
+        boardState = applyOperations(boardState, [
+          { op: 'upsert', element: { id: 's_unrelated', type: 'sticky', text: 'Unrelated' } },
+        ]).board;
+        const recentMutations = [...appliedHistory.entries()].map(([mutationId, rec]) => ({
+          mutationId,
+          ...rec,
+        }));
+        sockets[1]?.onmessage?.({
+          data: JSON.stringify({
+            type: 'board:updated',
+            board: boardState,
+            recentMutations,
+          }),
+        });
+        flush();
+
+        // Projection must STILL show 'a' + s_unrelated (never rebased onto 'c'!)
+        expect(session.board()?.project).toBe('a');
+        expect(session.board()?.elements.s_unrelated).toBeDefined();
+
+        // 5. Test both submitting before releasing GET and releasing GET before submitting
+        if (submitTiming === 'before-releasing-get') {
+          session.rename(nextTitle, 'c');
+          releaseReconnectGet?.();
+          await sleep(15);
+        } else {
+          releaseReconnectGet?.();
+          await sleep(15);
+          session.rename(nextTitle, 'c');
+        }
+        expect(session.board()).toMatchObject({ title: nextTitle, project: 'c' });
+
+        releaseFirstPatchHttp?.();
+        for (let i = 0; i < 80 && boardState.project !== 'c'; i++) await sleep(10);
+        await sleep(30);
+
+        expect(boardState).toMatchObject({ title: nextTitle, project: 'c' });
+        expect(boardState.elements.s_unrelated).toBeDefined();
+        expect(session.board()).toMatchObject({ title: nextTitle, project: 'c' });
+        dispose();
+      }
+    }
   });
 });

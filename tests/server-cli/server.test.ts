@@ -900,7 +900,7 @@ describe('dataDir lifetime lock and revision compatibility', () => {
       previousBoard: patched.previousBoard,
     });
 
-    // Untagged PATCH (e.g. CLI) omits both mutationId and previousBoard on WS
+    // Untagged PATCH (e.g. CLI) omits mutationId & previousBoard while carrying recentMutations for mut_c_123
     await fetch(`${server.url}/api/boards/${initial.id}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -911,6 +911,15 @@ describe('dataDir lifetime lock and revision compatibility', () => {
     expect(untaggedMsg?.type).toBe('board:updated');
     expect(untaggedMsg).not.toHaveProperty('mutationId');
     expect(untaggedMsg).not.toHaveProperty('previousBoard');
+    expect(untaggedMsg).toMatchObject({
+      recentMutations: [
+        {
+          mutationId: 'mut_c_123',
+          previousBoard: patched.previousBoard,
+          board: patched.board,
+        },
+      ],
+    });
 
     const boardFile = path.join(server.dataDir, 'boards', `${initial.id}.json`);
     const resetDoc: BoardDocument = {
