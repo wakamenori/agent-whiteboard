@@ -150,7 +150,10 @@ export function createSession(id: string) {
       // Accept unconditionally when no WS broadcast or write occurred during the GET
       // (supporting external cloud-sync replacements that lower or omit `revision`),
       // while ignoring stale in-flight GETs that raced with a live WS update or write.
-      if (!server || (wsEpoch === epoch && writeCount === writes)) {
+      if (
+        !server ||
+        (wsEpoch === epoch && writeCount === writes && completedWriteCount === completedWrites)
+      ) {
         latestAcceptedRefreshSeq = seq;
         const rev = getBoardRevision(state.board);
         const prevBoard = lastWsBoard ?? server;
@@ -209,11 +212,7 @@ export function createSession(id: string) {
         }
         lastWsBoard = state.board;
         applyServerState(state.board);
-      } else if (
-        wsEpoch === epoch &&
-        completedWriteCount === completedWrites &&
-        pending[0]?.dispatched
-      ) {
+      } else if (!closed && wsEpoch === epoch) {
         void refresh();
       }
     } catch (err) {
@@ -272,7 +271,13 @@ export function createSession(id: string) {
             head.echoed = true;
             if (head.kind === 'commit' && head.entryId) {
               const existing = entriesById.get(head.entryId);
-              if (existing) updateStoredEntry({ ...existing, after: message.board });
+              if (existing) {
+                updateStoredEntry({
+                  ...existing,
+                  before: message.previousBoard ?? existing.before,
+                  after: message.board,
+                });
+              }
             }
             if (isExternalReset) {
               lastWsBoard = message.board;

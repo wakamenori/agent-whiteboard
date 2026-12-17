@@ -644,6 +644,13 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     return { sockets };
   }
 
+  function readMutationHeader(init?: RequestInit): string | undefined {
+    if (!init?.headers || Array.isArray(init.headers) || init.headers instanceof Headers) {
+      return undefined;
+    }
+    return init.headers['X-WB-Mutation-Id'];
+  }
+
   it('flushes selection and optimistic commits synchronously without shadowing drainPending or duplicating requests', async () => {
     let serverBoard: BoardDocument = createBoardDocument({ title: 'Live Session' });
     let postCount = 0;
@@ -1260,13 +1267,6 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     // Case D: Submit 'c' from 'a', receive remote 'b' while 'c' is in flight, Undo ('b' shown),
     // then receive 'c' WS echo BEFORE 'c' HTTP response and immediately save 'a' -> must persist 'a'!
-    const readMutationHeader = (init?: RequestInit): string | undefined => {
-      if (!init?.headers || Array.isArray(init.headers) || init.headers instanceof Headers) {
-        return undefined;
-      }
-      return init.headers['X-WB-Mutation-Id'];
-    };
-
     let echoBoard = createBoardDocument({ title: 'Initial', project: 'a' });
     let resolvePatchC: (() => void) | undefined;
     let cMutationId: string | undefined;
@@ -1696,7 +1696,9 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(inflightResetBoard.project).toBe('a');
     expect(inflightResetSession.board()?.project).toBe('a');
     disposeInflightReset();
+  });
 
+  it('reconciles WebSocket reconnect refresh GET-first and stale pre-reset HTTP completions without losing explicit saves', async () => {
     // Case I: WebSocket disconnects while 'c' PATCH is held before server execution, board changes to
     // project 'b' (tested at BOTH lower revision 2 and higher revision 7), socket reconnects and refresh GET
     // completes, Undo displays 'b', 'c' executes and delivers tagged WS echo while HTTP response is held,
@@ -1907,5 +1909,198 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       project: 'b',
       revision: 2,
     });
+    disposeStaleHttp();
+  });
+
+  it('preserves explicit saves when tagged WS echo precedes delayed reconnect GET or watcher debounce coalesces external edits', async () => {
+    // Case K: Reconnect refresh GET reads 'b' (rev 2 or rev 7) while its response is DELAYED until
+    // AFTER 'c' executes and delivers its tagged WS echo (with previousBoard: 'b') while 'c' HTTP
+    // response is held; then delayed GET arrives, Undo displays 'b', and saving ('Updated', 'a') or
+    // ('Initial', 'a') persists 'a'! Also covers 'c' dispatched mid-reconnect-refresh!
+    for (const remoteRev of [2, 7] as const) {
+      for (const dispatchMode of ['before-disconnect', 'mid-refresh'] as const) {
+        let echoFirstBoard: BoardDocument = {
+          ...createBoardDocument({ title: 'Initial', project: 'a' }),
+          revision: 6,
+        };
+        let holdReconnectGet = false;
+        let releaseDelayedGet: (() => void) | undefined;
+        let releasePatchToServer: (() => void) | undefined;
+        let releasePatchHttp: (() => void) | undefined;
+
+        const { sockets: echoFirstSockets } = installBrowserEnv(async (_url, init) => {
+          if (init?.method === 'PATCH') {
+            const rawBody = typeof init.body === 'string' ? init.body : '{}';
+            const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+            const mutId = readMutationHeader(init);
+            if (patch.project === 'c') {
+              await new Promise<void>((resolve) => {
+                releasePatchToServer = resolve;
+              });
+              const previousBoard = echoFirstBoard;
+              echoFirstBoard = applyBoardMetaPatch(echoFirstBoard, patch);
+              const executedBoard = echoFirstBoard;
+              echoFirstSockets.at(-1)?.onmessage?.({
+                data: JSON.stringify({
+                  type: 'board:updated',
+                  board: executedBoard,
+                  mutationId: mutId,
+                  previousBoard,
+                }),
+              });
+              flush();
+              await new Promise<void>((resolve) => {
+                releasePatchHttp = resolve;
+              });
+              return new Response(JSON.stringify({ board: executedBoard, previousBoard }), {
+                status: 200,
+              });
+            }
+            const previousBoard = echoFirstBoard;
+            echoFirstBoard = applyBoardMetaPatch(echoFirstBoard, patch);
+            return new Response(JSON.stringify({ board: echoFirstBoard, previousBoard }), {
+              status: 200,
+            });
+          }
+          const snapshotAtGetRead = echoFirstBoard;
+          if (holdReconnectGet) {
+            holdReconnectGet = false;
+            await new Promise<void>((resolve) => {
+              releaseDelayedGet = resolve;
+            });
+          }
+          return new Response(JSON.stringify({ board: snapshotAtGetRead, selectedIds: [] }), {
+            status: 200,
+          });
+        });
+
+        let disposeEchoFirst!: () => void;
+        const echoFirstSession = createRoot((d) => {
+          disposeEchoFirst = d;
+          return createSession(echoFirstBoard.id);
+        });
+        onTestFinished(() => disposeEchoFirst());
+        flush();
+
+        for (let i = 0; i < 50 && !echoFirstSession.board(); i++) await sleep(10);
+        echoFirstSockets[0]?.onopen?.();
+        await sleep(10);
+
+        if (dispatchMode === 'before-disconnect') {
+          echoFirstSession.rename('Initial', 'c');
+          for (let i = 0; i < 50 && !releasePatchToServer; i++) await sleep(5);
+        }
+
+        // Disconnect WS, replace board with 'b', reconnect while holding the refresh GET response!
+        echoFirstSockets[0]?.onclose?.();
+        echoFirstBoard = {
+          ...echoFirstBoard,
+          project: 'b',
+          revision: remoteRev,
+        };
+        for (let i = 0; i < 80 && echoFirstSockets.length < 2; i++) await sleep(10);
+        holdReconnectGet = true;
+        echoFirstSockets[1]?.onopen?.();
+        for (let i = 0; i < 50 && !releaseDelayedGet; i++) await sleep(5);
+
+        if (dispatchMode === 'mid-refresh') {
+          echoFirstSession.rename('Initial', 'c');
+          for (let i = 0; i < 50 && !releasePatchToServer; i++) await sleep(5);
+        }
+
+        // Release 'c' PATCH -> delivers tagged WS echo (with previousBoard: 'b') BEFORE GET response!
+        releasePatchToServer?.();
+        for (let i = 0; i < 50 && !releasePatchHttp; i++) await sleep(5);
+
+        // Now deliver the delayed reconnect GET response, click Undo, and save ('Updated', 'a')!
+        releaseDelayedGet?.();
+        await sleep(15);
+
+        echoFirstSession.travel(false);
+        expect(echoFirstSession.board()?.project).toBe('b');
+
+        echoFirstSession.rename('Updated', 'a');
+        expect(echoFirstSession.board()).toMatchObject({ title: 'Updated', project: 'a' });
+
+        releasePatchHttp?.();
+        for (let i = 0; i < 80 && echoFirstBoard.project !== 'a'; i++) await sleep(10);
+        await sleep(20);
+
+        expect(echoFirstBoard).toMatchObject({ title: 'Updated', project: 'a' });
+        expect(echoFirstSession.board()).toMatchObject({ title: 'Updated', project: 'a' });
+        disposeEchoFirst();
+      }
+    }
+
+    // Case L: Continuous connection where external file replacement ('a' -> 'b') and local write ('c')
+    // coalesce inside watcher's 120ms debounce window (NO WS broadcast ever emitted for 'b'), and 'c'
+    // tagged WS echo (carrying previousBoard: 'b') precedes 'c' HTTP response -> Undo + save 'a' persists 'a'!
+    let coalescedBoard = createBoardDocument({ title: 'Initial', project: 'a' });
+    let releaseCoalescedHttp: (() => void) | undefined;
+
+    const { sockets: coalescedSockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        const mutId = readMutationHeader(init);
+        if (patch.project === 'c') {
+          // Simulate external file edit to 'b' on disk right before BoardStore reads current board,
+          // coalesced inside watcher's 120ms debounce so 'b' itself was never broadcast over WS!
+          coalescedBoard = { ...coalescedBoard, project: 'b', revision: 1 };
+          const previousBoard = coalescedBoard;
+          coalescedBoard = applyBoardMetaPatch(coalescedBoard, patch);
+          const executedBoard = coalescedBoard;
+          coalescedSockets[0]?.onmessage?.({
+            data: JSON.stringify({
+              type: 'board:updated',
+              board: executedBoard,
+              mutationId: mutId,
+              previousBoard,
+            }),
+          });
+          flush();
+          await new Promise<void>((resolve) => {
+            releaseCoalescedHttp = resolve;
+          });
+          return new Response(JSON.stringify({ board: executedBoard, previousBoard }), {
+            status: 200,
+          });
+        }
+        const previousBoard = coalescedBoard;
+        coalescedBoard = applyBoardMetaPatch(coalescedBoard, patch);
+        return new Response(JSON.stringify({ board: coalescedBoard, previousBoard }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ board: coalescedBoard, selectedIds: [] }), {
+        status: 200,
+      });
+    });
+
+    let disposeCoalesced!: () => void;
+    const coalescedSession = createRoot((d) => {
+      disposeCoalesced = d;
+      return createSession(coalescedBoard.id);
+    });
+    onTestFinished(() => disposeCoalesced());
+    flush();
+
+    for (let i = 0; i < 50 && !coalescedSession.board(); i++) await sleep(10);
+
+    coalescedSession.rename('Initial', 'c');
+    for (let i = 0; i < 50 && !releaseCoalescedHttp; i++) await sleep(5);
+
+    coalescedSession.travel(false);
+    expect(coalescedSession.board()?.project).toBe('b');
+
+    coalescedSession.rename('Updated', 'a');
+    expect(coalescedSession.board()).toMatchObject({ title: 'Updated', project: 'a' });
+
+    releaseCoalescedHttp?.();
+    for (let i = 0; i < 80 && coalescedBoard.project !== 'a'; i++) await sleep(10);
+    await sleep(20);
+
+    expect(coalescedBoard).toMatchObject({ title: 'Updated', project: 'a' });
+    expect(coalescedSession.board()).toMatchObject({ title: 'Updated', project: 'a' });
   });
 });

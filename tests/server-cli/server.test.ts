@@ -857,7 +857,26 @@ describe('dataDir lifetime lock and revision compatibility', () => {
     const unappliedJson = (await unappliedRes.json()) as Record<string, unknown>;
     expect(unappliedJson.appliedMutation).toBeUndefined();
 
-    // Apply PATCH with X-WB-Mutation-Id, then overwrite board file externally at lower revision
+    // Apply PATCH with X-WB-Mutation-Id and verify tagged WS broadcast includes previousBoard while untagged omits it
+    const wsUrl = server.url.replace(/^http/, 'ws') + '/ws';
+    const ws = new WebSocket(wsUrl, { headers: { origin: server.url } });
+    onTestFinished(() => ws.close());
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+    ws.send(JSON.stringify({ type: 'subscribe', boardId: initial.id } satisfies WsClientMessage));
+    await sleep(15);
+    const wsMessages: WsServerMessage[] = [];
+    ws.on('message', (raw) => {
+      const text = Buffer.isBuffer(raw)
+        ? raw.toString('utf8')
+        : Array.isArray(raw)
+          ? Buffer.concat(raw).toString('utf8')
+          : Buffer.from(raw).toString('utf8');
+      wsMessages.push(WsServerMessageSchema.parse(JSON.parse(text)));
+    });
+
     const patchRes = await fetch(`${server.url}/api/boards/${initial.id}`, {
       method: 'PATCH',
       headers: {
@@ -872,6 +891,26 @@ describe('dataDir lifetime lock and revision compatibility', () => {
     };
     expect(patched.previousBoard.project).toBe('a');
     expect(patched.board.project).toBe('c');
+
+    for (let i = 0; i < 50 && wsMessages.length < 1; i++) await sleep(10);
+    expect(wsMessages[0]).toEqual({
+      type: 'board:updated',
+      board: patched.board,
+      mutationId: 'mut_c_123',
+      previousBoard: patched.previousBoard,
+    });
+
+    // Untagged PATCH (e.g. CLI) omits both mutationId and previousBoard on WS
+    await fetch(`${server.url}/api/boards/${initial.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Untagged CLI Update' }),
+    });
+    for (let i = 0; i < 50 && wsMessages.length < 2; i++) await sleep(10);
+    const untaggedMsg = wsMessages[1];
+    expect(untaggedMsg?.type).toBe('board:updated');
+    expect(untaggedMsg).not.toHaveProperty('mutationId');
+    expect(untaggedMsg).not.toHaveProperty('previousBoard');
 
     const boardFile = path.join(server.dataDir, 'boards', `${initial.id}.json`);
     const resetDoc: BoardDocument = {

@@ -203,7 +203,7 @@ export async function createWhiteboardServer(
             id,
           );
           watcher?.noteLocalChange(updated.board.id, updated.board);
-          hub.broadcastBoardUpdated(updated.board, mutationId);
+          hub.broadcastBoardUpdated(updated.board, mutationId, updated.previousBoard);
           return ok(updated);
         }
         case 'POST /operations': {
@@ -217,7 +217,7 @@ export async function createWhiteboardServer(
             id,
           );
           watcher?.noteLocalChange(result.board.id, result.board);
-          hub.broadcastBoardUpdated(result.board, mutationId);
+          hub.broadcastBoardUpdated(result.board, mutationId, result.previousBoard);
           return ok(result);
         }
         case 'DELETE ':
