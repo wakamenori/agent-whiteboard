@@ -1044,14 +1044,100 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       }
 
       // 3. Undo project 'c' ( either while pending or after unblocking )
+      let optimisticBeforeDrain: string | undefined;
       if (timing === 'after-undo-queued') {
         session.travel(false);
         deliverRemoteProjectB();
+        optimisticBeforeDrain = session.board()?.project;
+        unblockTitlePatch?.();
+      } else if (timing === 'between-c-and-undo') {
+        session.travel(false);
+        optimisticBeforeDrain = session.board()?.project;
         unblockTitlePatch?.();
       } else {
         unblockTitlePatch?.();
         for (let i = 0; i < 50 && serverBoard.project !== 'c'; i++) await sleep(10);
         await sleep(10);
+        session.travel(false);
+        optimisticBeforeDrain = session.board()?.project;
+      }
+      expect(optimisticBeforeDrain).toBe('b');
+
+      for (let i = 0; i < 80 && serverBoard.project !== 'b'; i++) await sleep(10);
+      await sleep(20);
+
+      expect(serverBoard).toMatchObject({ title: 'T1', project: 'b' });
+      expect(session.board()).toMatchObject({ title: 'T1', project: 'b' });
+      dispose();
+    }
+  });
+
+  it('restores remote project b even when T1 HTTP response precedes remote b WS broadcast or an earlier write fails', async () => {
+    // Case A: T1 HTTP response (rev 2) arrives BEFORE WS broadcast for remote b (rev 3),
+    // so c (rev 4) dispatches while client server is still rev 2 ('a'), and WS rev 3 ('b')
+    // arrives AFTER c's HTTP response (rev 4) — tested for both queued Undo and subsequent Undo!
+    for (const undoMode of ['queued', 'subsequent'] as const) {
+      let serverBoard = createBoardDocument({ title: 'Initial', project: 'a' });
+      let delayedRemoteB: BoardDocument | undefined;
+      let unblockT1: (() => void) | undefined;
+
+      const { sockets } = installBrowserEnv(async (_url, init) => {
+        if (init?.method === 'PATCH') {
+          const rawBody = typeof init.body === 'string' ? init.body : '{}';
+          const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+          if (patch.title === 'T1') {
+            await new Promise<void>((resolve) => {
+              unblockT1 = resolve;
+            });
+            serverBoard = applyBoardMetaPatch(serverBoard, patch);
+            const t1Response = serverBoard;
+            // Remote 'b' executes on server right after T1, while its WS packet is delayed until after 'c' responds!
+            serverBoard = applyBoardMetaPatch(serverBoard, { project: 'b' });
+            delayedRemoteB = serverBoard;
+            return new Response(JSON.stringify({ board: t1Response }), { status: 200 });
+          }
+          serverBoard = applyBoardMetaPatch(serverBoard, patch);
+          const resp = serverBoard;
+          if (patch.project === 'c' && delayedRemoteB) {
+            const broadcastB = delayedRemoteB;
+            delayedRemoteB = undefined;
+            setTimeout(() => {
+              sockets[0]?.onmessage?.({
+                data: JSON.stringify({ type: 'board:updated', board: broadcastB }),
+              });
+              flush();
+            }, 5);
+          }
+          return new Response(JSON.stringify({ board: resp }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), {
+          status: 200,
+        });
+      });
+
+      let dispose!: () => void;
+      const session = createRoot((d) => {
+        dispose = d;
+        return createSession(serverBoard.id);
+      });
+      onTestFinished(() => dispose());
+      flush();
+
+      for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+      sockets[0]?.onopen?.();
+      await sleep(10);
+
+      session.rename('T1', 'a');
+      for (let i = 0; i < 50 && !unblockT1; i++) await sleep(5);
+      session.rename('T1', 'c');
+      if (undoMode === 'queued') {
+        session.travel(false);
+      }
+      unblockT1?.();
+
+      if (undoMode === 'subsequent') {
+        for (let i = 0; i < 50 && serverBoard.project !== 'c'; i++) await sleep(10);
+        await sleep(20);
         session.travel(false);
       }
 
@@ -1062,5 +1148,48 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       expect(session.board()).toMatchObject({ title: 'T1', project: 'b' });
       dispose();
     }
+
+    // Case B: An earlier queued write fails (500), followed by queued project 'c' and its queued Undo
+    let serverBoard = createBoardDocument({ title: 'Initial', project: 'b' });
+    let unblockFailingOp: (() => void) | undefined;
+
+    installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'POST') {
+        await new Promise<void>((resolve) => {
+          unblockFailingOp = resolve;
+        });
+        return new Response(JSON.stringify({ error: 'boom' }), { status: 500 });
+      }
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        serverBoard = applyBoardMetaPatch(serverBoard, patch);
+        return new Response(JSON.stringify({ board: serverBoard }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
+    });
+
+    let dispose!: () => void;
+    const session = createRoot((d) => {
+      dispose = d;
+      return createSession(serverBoard.id);
+    });
+    onTestFinished(() => dispose());
+    flush();
+
+    for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+
+    session.commit([{ op: 'upsert', element: { id: 's1', type: 'sticky', text: 'Will fail' } }]);
+    for (let i = 0; i < 50 && !unblockFailingOp; i++) await sleep(5);
+
+    session.rename('Initial', 'c');
+    session.travel(false);
+    unblockFailingOp?.();
+
+    for (let i = 0; i < 80 && !session.error(); i++) await sleep(10);
+    await sleep(30);
+
+    expect(serverBoard.project).toBe('b');
+    expect(session.board()?.project).toBe('b');
   });
 });
