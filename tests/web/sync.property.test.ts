@@ -507,7 +507,7 @@ describe('pure sync state machine model checking (fast-check)', () => {
     const reconnectGet = Sync.beginRefresh(st);
     st = reconnectGet.state;
     expect(reconnectGet.fetchToken).toBeDefined();
-    const aborted = Sync.failRefresh(st);
+    const aborted = Sync.failRefresh(st, reconnectGet.fetchToken ?? 0);
     st = aborted.state;
     expect(aborted.nextFetchToken).toBeDefined();
     expect(aborted.retryDelayMs).toBe(250);
@@ -519,11 +519,29 @@ describe('pure sync state machine model checking (fast-check)', () => {
     expect(done3.state.refreshPhase).toBe('idle');
     expect(done3.state.displayed).toEqual(boardV2);
 
-    // Authoritative 404 after restart (board deleted while disconnected) clears stale board and halts retries!
+    // Stale 404 (superseded by WS board restore + queued saves) must NEVER wipe newer state or pending saves!
     st = Sync.applyWsDisconnect(done3.state);
     st = Sync.applyWsOpen(st);
-    st = Sync.beginRefresh(st).state;
-    const deletedOnRestart = Sync.failRefresh(st, true);
+    const delayed404Get = Sync.beginRefresh(st);
+    st = delayed404Get.state;
+    st = Sync.applyWsBoardUpdate(st, { board: boardV2 }).state;
+    const s1 = Sync.enqueueCommit(st, { title: 'Save 1' }, 'e_s1');
+    expect(s1.ok).toBe(true);
+    if (s1.ok) st = s1.state;
+    const s2 = Sync.enqueueCommit(st, { title: 'Save 2' }, 'e_s2');
+    expect(s2.ok).toBe(true);
+    if (s2.ok) st = s2.state;
+    const stale404 = Sync.failRefresh(st, delayed404Get.fetchToken ?? 0, true);
+    expect(stale404.deleted).toBeUndefined();
+    expect(stale404.stale).toBe(true);
+    expect(stale404.state.pending).toHaveLength(2);
+    expect(stale404.state.displayed?.title).toBe('Save 2');
+
+    // Authoritative 404 after restart (matching generation, zero pending writes) clears stale board and halts retries!
+    st = Sync.applyWsDisconnect(done3.state);
+    st = Sync.applyWsOpen(st);
+    const auth404Get = Sync.beginRefresh(st);
+    const deletedOnRestart = Sync.failRefresh(auth404Get.state, auth404Get.fetchToken ?? 0, true);
     expect(deletedOnRestart.deleted).toBe(true);
     expect(deletedOnRestart.nextFetchToken).toBeUndefined();
     expect(deletedOnRestart.state.displayed).toBeUndefined();

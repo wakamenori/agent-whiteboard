@@ -2117,5 +2117,87 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(delSession.board()).toBeUndefined();
     expect(postDelete404Gets).toBe(1);
     disposeDel();
+
+    // Part 5 (Stale reconnect 404 after WS restore + queued saves): Delay reconnect 404, restore board over WS,
+    // enqueue two title saves (first PATCH delayed), then release the stale 404 -> must NOT navigate or drop Save 2!
+    let restoredBoard = createBoardDocument({ title: 'Before Restore', project: 'a' });
+    let holdStale404 = false;
+    let releaseStale404: (() => void) | undefined;
+    let releaseSave1Patch: (() => void) | undefined;
+
+    const { sockets: stale404Sockets, navigatedPaths: stale404Nav } = installBrowserEnv(
+      async (_url, init) => {
+        if (init?.method === 'PATCH') {
+          const rawBody = typeof init.body === 'string' ? init.body : '{}';
+          const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+          if (patch.title === 'Restored Save 1') {
+            await new Promise<void>((resolve) => {
+              releaseSave1Patch = resolve;
+            });
+          }
+          const previousBoard = restoredBoard;
+          restoredBoard = applyBoardMetaPatch(restoredBoard, patch);
+          return new Response(JSON.stringify({ board: restoredBoard, previousBoard }), {
+            status: 200,
+          });
+        }
+        if (holdStale404) {
+          holdStale404 = false;
+          await new Promise<void>((resolve) => {
+            releaseStale404 = resolve;
+          });
+          return new Response(
+            JSON.stringify({ error: `board "${restoredBoard.id}" does not exist` }),
+            { status: 404 },
+          );
+        }
+        return new Response(JSON.stringify({ board: restoredBoard, selectedIds: [] }), {
+          status: 200,
+        });
+      },
+    );
+
+    let disposeStale404!: () => void;
+    const stale404Session = createRoot((d) => {
+      disposeStale404 = d;
+      return createSession(restoredBoard.id);
+    });
+    onTestFinished(() => disposeStale404());
+    flush();
+
+    for (let i = 0; i < 50 && !stale404Session.board(); i++) await sleep(10);
+    stale404Sockets[0]?.onopen?.();
+    await sleep(10);
+
+    // Disconnect and reconnect while reconnect GET is delayed and will return a stale 404
+    stale404Sockets[0]?.onclose?.();
+    holdStale404 = true;
+    for (let i = 0; i < 80 && stale404Sockets.length < 2; i++) await sleep(10);
+    stale404Sockets[1]?.onopen?.();
+    for (let i = 0; i < 50 && !releaseStale404; i++) await sleep(5);
+
+    // File-sync restores board over WS, and user submits two saves!
+    restoredBoard = applyBoardMetaPatch(restoredBoard, { title: 'Restored Via Sync' });
+    stale404Sockets[1]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: restoredBoard }),
+    });
+    flush();
+    stale404Session.rename('Restored Save 1', 'a');
+    for (let i = 0; i < 50 && !releaseSave1Patch; i++) await sleep(5);
+    stale404Session.rename('Restored Save 2', 'a');
+
+    // Release delayed stale 404, then release Save 1 PATCH -> Save 2 must persist and stay on board!
+    releaseStale404?.();
+    await sleep(15);
+    expect(stale404Nav).toEqual([]);
+    expect(stale404Session.board()?.title).toBe('Restored Save 2');
+
+    releaseSave1Patch?.();
+    for (let i = 0; i < 50 && restoredBoard.title !== 'Restored Save 2'; i++) await sleep(10);
+    await sleep(20);
+    expect(stale404Nav).toEqual([]);
+    expect(restoredBoard.title).toBe('Restored Save 2');
+    expect(stale404Session.board()?.title).toBe('Restored Save 2');
+    disposeStale404();
   });
 });

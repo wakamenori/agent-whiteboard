@@ -509,23 +509,29 @@ export function completeRefresh(
 
 export function failRefresh(
   state: SyncState,
+  token: number,
   notFound = false,
 ): {
   state: SyncState;
   deleted?: boolean;
+  stale?: boolean;
   nextFetchToken?: number;
   retryDelayMs?: number;
 } {
   if (state.refreshPhase === 'closed') return { state };
   if (notFound) {
-    const wasLoaded = state.displayed !== undefined || state.server !== undefined;
-    if (wasLoaded) {
-      return {
-        state: { ...createSyncState(), online: state.online },
-        deleted: true,
-      };
+    if (token === state.generation && state.pending.length === 0) {
+      const wasLoaded = state.displayed !== undefined || state.server !== undefined;
+      if (wasLoaded) {
+        return { state: { ...createSyncState(), online: state.online }, deleted: true };
+      }
+      return { state: { ...state, refreshPhase: 'idle', needsResync: false } };
     }
-    return { state: { ...state, refreshPhase: 'idle', needsResync: false } };
+    if (state.refreshPhase === 'queued' || needsPostDrainRefresh(state)) {
+      const busy: SyncState = { ...state, refreshPhase: 'busy' };
+      return { state: busy, stale: true, nextFetchToken: busy.generation, retryDelayMs: 0 };
+    }
+    return { state: { ...state, refreshPhase: 'idle' }, stale: true };
   }
   if (state.refreshPhase === 'queued') {
     const busy: SyncState = { ...state, refreshPhase: 'busy' };

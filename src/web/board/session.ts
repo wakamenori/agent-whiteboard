@@ -72,10 +72,10 @@ async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
     d.apply(done.state, done.prunedSelection);
     if (done.nextFetchToken !== undefined) await executeRefreshLoop(d, done.nextFetchToken);
   } catch (err) {
-    const failed = Sync.failRefresh(d.sync(), isNotFoundError(err));
+    const failed = Sync.failRefresh(d.sync(), token, isNotFoundError(err));
     d.apply(failed.state);
     if (failed.deleted) return navigate('/');
-    d.fail(err);
+    if (!failed.stale) d.fail(err);
     if (failed.nextFetchToken === undefined) return;
     if (failed.retryDelayMs) {
       await new Promise<void>((r) => window.setTimeout(r, failed.retryDelayMs));
