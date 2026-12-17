@@ -520,7 +520,11 @@ export function failRefresh(
 } {
   if (state.refreshPhase === 'closed') return { state };
   if (notFound) {
-    if (token === state.generation && state.pending.length === 0) {
+    if (
+      state.refreshPhase !== 'queued' &&
+      token === state.generation &&
+      state.pending.length === 0
+    ) {
       const wasLoaded = state.displayed !== undefined || state.server !== undefined;
       if (wasLoaded) {
         return { state: { ...createSyncState(), online: state.online }, deleted: true };

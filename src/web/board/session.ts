@@ -14,6 +14,7 @@ type Driver = {
   sync: () => Sync.SyncState;
   apply: (next: Sync.SyncState, pruned?: string[]) => void;
   fail: (err: unknown) => void;
+  clearError: () => void;
 };
 
 function sendWriteRequest(url: string, { mutationId, change }: Sync.PreparedWrite) {
@@ -68,8 +69,10 @@ function createReconnectingSocket(
 async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
   try {
     const state = await api(d.url, BoardStateResponseSchema);
+    const wasUnloaded = d.sync().displayed === undefined;
     const done = Sync.completeRefresh(d.sync(), token, state.board, state.selectedIds);
     d.apply(done.state, done.prunedSelection);
+    if (wasUnloaded && done.accepted) d.clearError();
     if (done.nextFetchToken !== undefined) await executeRefreshLoop(d, done.nextFetchToken);
   } catch (err) {
     const failed = Sync.failRefresh(d.sync(), token, isNotFoundError(err));
@@ -173,6 +176,7 @@ export function createSession(id: string) {
     sync: () => current,
     apply,
     fail: (e) => setError(errorMessage(e)),
+    clearError: () => setError(''),
   };
   const select = (ids: string[]) => apply(Sync.setLocalSelection(current, ids, sendSelection(ids)));
   const focus = () => {

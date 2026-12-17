@@ -537,6 +537,26 @@ describe('pure sync state machine model checking (fast-check)', () => {
     expect(stale404.state.pending).toHaveLength(2);
     expect(stale404.state.displayed?.title).toBe('Save 2');
 
+    // Initial 404 arriving AFTER WS open queued a post-subscribe refresh must preserve and execute the queued refresh!
+    let boot404 = Sync.createSyncState();
+    const initialBootGet = Sync.beginRefresh(boot404);
+    boot404 = Sync.applyWsOpen(initialBootGet.state);
+    boot404 = Sync.beginRefresh(boot404).state;
+    expect(boot404.refreshPhase).toBe('queued');
+    const afterInitial404 = Sync.failRefresh(boot404, initialBootGet.fetchToken ?? 0, true);
+    expect(afterInitial404.stale).toBe(true);
+    expect(afterInitial404.nextFetchToken).toBeDefined();
+    expect(afterInitial404.state.refreshPhase).toBe('busy');
+    const loadedOnQueuedGet = Sync.completeRefresh(
+      afterInitial404.state,
+      afterInitial404.nextFetchToken ?? 0,
+      boardV1,
+      [],
+    );
+    expect(loadedOnQueuedGet.accepted).toBe(true);
+    expect(loadedOnQueuedGet.state.displayed).toEqual(boardV1);
+    expect(loadedOnQueuedGet.state.refreshPhase).toBe('idle');
+
     // Authoritative 404 after restart (matching generation, zero pending writes) clears stale board and halts retries!
     st = Sync.applyWsDisconnect(done3.state);
     st = Sync.applyWsOpen(st);

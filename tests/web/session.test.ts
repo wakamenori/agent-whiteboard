@@ -2199,5 +2199,46 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(restoredBoard.title).toBe('Restored Save 2');
     expect(stale404Session.board()?.title).toBe('Restored Save 2');
     disposeStale404();
+
+    // Part 6 (Initial 404 arriving after WS subscription when file-sync restored board before WS open):
+    // Queued post-subscribe refresh must NOT be dropped by the initial 404!
+    const lateSyncedBoard = createBoardDocument({ title: 'Synced Before Subscribe', project: 'a' });
+    let initial404Sent = false;
+    let releaseInitial404: (() => void) | undefined;
+
+    const { sockets: bootSockets } = installBrowserEnv(async () => {
+      if (!initial404Sent) {
+        initial404Sent = true;
+        await new Promise<void>((resolve) => {
+          releaseInitial404 = resolve;
+        });
+        return new Response(
+          JSON.stringify({ error: `board "${lateSyncedBoard.id}" does not exist` }),
+          { status: 404 },
+        );
+      }
+      return new Response(JSON.stringify({ board: lateSyncedBoard, selectedIds: [] }), {
+        status: 200,
+      });
+    });
+
+    let disposeBoot!: () => void;
+    const bootSession = createRoot((d) => {
+      disposeBoot = d;
+      return createSession(lateSyncedBoard.id);
+    });
+    onTestFinished(() => disposeBoot());
+    flush();
+
+    for (let i = 0; i < 50 && !releaseInitial404; i++) await sleep(5);
+    // File sync restores the board right before WS opens and queues post-subscribe refresh!
+    bootSockets[0]?.onopen?.();
+    flush();
+    releaseInitial404?.();
+
+    for (let i = 0; i < 50 && !bootSession.board(); i++) await sleep(10);
+    expect(bootSession.board()?.title).toBe('Synced Before Subscribe');
+    expect(bootSession.error()).toBe('');
+    disposeBoot();
   });
 });
