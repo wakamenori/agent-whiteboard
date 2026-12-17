@@ -23,6 +23,39 @@ const MISE_TOML_PATH = path.join(ROOT_DIR, 'mise.toml');
 const CI_WORKFLOW_PATH = path.join(ROOT_DIR, '.github', 'workflows', 'ci.yml');
 const AGENTS_MD_PATH = path.join(ROOT_DIR, 'AGENTS.md');
 
+function validateAgentsMdContract(agentsMd: string): string[] {
+  const problems: string[] = [];
+  const lines = agentsMd.trim().split(/\r?\n/);
+  if (lines.length > 80) problems.push(`too many lines: ${lines.length}`);
+  for (const heading of [
+    '## 1. Core Objectives',
+    '## 2. Irreversibility Hierarchy',
+    '## 3. System and Fault Model',
+    '## 4. Complexity and Trade-off Rules',
+  ]) {
+    if (!agentsMd.includes(heading)) problems.push(`missing heading: ${heading}`);
+  }
+  for (const line of lines) {
+    if (line.length === 0) continue;
+    if (!/^(?:# [A-Z][^\n]*|## [1-4]\. [A-Z][^\n]*|- \*\*[^*]+\*\*: [^\n]+)$/.test(line)) {
+      problems.push(`non-axiomatic or code/HTML block line: ${line}`);
+    }
+  }
+  if (/(?:^|[^A-Za-z0-9])(?:e\.g\.|i\.e\.)/i.test(agentsMd)) {
+    problems.push('contains Latin example abbreviation (e.g. / i.e.)');
+  }
+  if (/\b(?:examples?|for instance|such as)\b/i.test(agentsMd)) {
+    problems.push('contains example phrasing');
+  }
+  if (/```|~~~/.test(agentsMd)) {
+    problems.push('contains fenced code block');
+  }
+  if (/<\/?[a-z!][^>]*>/i.test(agentsMd)) {
+    problems.push('contains raw HTML tag or block');
+  }
+  return problems;
+}
+
 function extractOperationPayloads(markdown: string): string[] {
   const payloads: string[] = [];
   for (const match of markdown.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)) {
@@ -157,19 +190,20 @@ describe('SKILL.md and package version contract', () => {
     expect(activeCi).toMatch(/^\s*run:\s*pnpm run check\s*$/m);
   });
 
-  it('keeps AGENTS.md concise, axiomatic, and free of ad-hoc examples', async () => {
+  it('keeps AGENTS.md concise, axiomatic, and free of ad-hoc examples or code/HTML blocks', async () => {
     const agentsMd = await readFile(AGENTS_MD_PATH, 'utf8');
-    const lines = agentsMd.trim().split(/\r?\n/);
-    expect(lines.length).toBeLessThanOrEqual(80);
-    for (const heading of [
-      '## 1. Core Objectives',
-      '## 2. Irreversibility Hierarchy',
-      '## 3. System and Fault Model',
-      '## 4. Complexity and Trade-off Rules',
-    ]) {
-      expect(agentsMd).toContain(heading);
+    expect(validateAgentsMdContract(agentsMd)).toEqual([]);
+
+    const mutations = [
+      `${agentsMd}\n- **Sample**: Avoid shortcuts (e.g. skipping tests).`,
+      `${agentsMd}\n- **Sample**: Keep layers separate, i.e. pure core.`,
+      `${agentsMd}\n- **Example**: Never mutate globals.`,
+      `${agentsMd}\n- **Sample**: <pre><code>const x = 1;</code></pre>`,
+      `${agentsMd}\n~~~\nconst x = 1;\n~~~`,
+      `${agentsMd}\n    const indentedCodeBlock = 1;`,
+    ];
+    for (const mutated of mutations) {
+      expect(validateAgentsMdContract(mutated).length).toBeGreaterThan(0);
     }
-    expect(agentsMd).not.toMatch(/\b(?:e\.g\.|i\.e\.|for example|for instance|such as)\b/i);
-    expect(agentsMd).not.toContain('```');
   });
 });

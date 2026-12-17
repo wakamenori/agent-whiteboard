@@ -87,12 +87,25 @@ const THIN_IO_SHELL_FILES = new Set([
 const THIN_IO_SHELL_MAX_MUTABLE_VARS = 5;
 
 const FORBIDDEN_PURE_IO_GLOBALS = new Set([
+  'globalThis',
+  'self',
+  'window',
+  'document',
+  'eval',
+  'Function',
+  'crypto',
+  'process',
   'fetch',
+  'Request',
+  'Response',
+  'Headers',
   'WebSocket',
   'XMLHttpRequest',
   'EventSource',
-  'window',
-  'document',
+  'BroadcastChannel',
+  'MessageChannel',
+  'Worker',
+  'SharedWorker',
   'location',
   'history',
   'navigator',
@@ -104,7 +117,10 @@ const FORBIDDEN_PURE_IO_GLOBALS = new Set([
   'clearTimeout',
   'clearInterval',
   'setImmediate',
+  'clearImmediate',
   'requestAnimationFrame',
+  'cancelAnimationFrame',
+  'requestIdleCallback',
   'queueMicrotask',
   'performance',
 ]);
@@ -176,82 +192,268 @@ function unwrapCastWrappers(node: Record<string, unknown>): Record<string, unkno
   return current;
 }
 
-function walkAst(
-  node: unknown,
-  visit: (
-    entry: Record<string, unknown>,
-    parent: Record<string, unknown> | null,
-    key: string | null,
-  ) => void,
-  parent: Record<string, unknown> | null = null,
-  parentKey: string | null = null,
+function markBindingPatternNodes(
+  pattern: unknown,
+  bindingIds: WeakSet<Record<string, unknown>>,
+  outNames?: Set<string>,
 ): void {
-  if (!isRecord(node)) return;
-  if (typeof node.type === 'string') {
-    visit(node, parent, parentKey);
-  }
-  for (const [key, child] of Object.entries(node)) {
-    if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
-    if (Array.isArray(child)) {
-      for (const item of child) walkAst(item, visit, node, key);
-    } else if (isRecord(child)) {
-      walkAst(child, visit, node, key);
-    }
-  }
-}
-
-function collectPatternNames(pattern: unknown, out: Set<string>): void {
   if (!isRecord(pattern)) return;
   if (pattern.type === 'Identifier' && typeof pattern.name === 'string') {
-    out.add(pattern.name);
+    bindingIds.add(pattern);
+    outNames?.add(pattern.name);
     return;
   }
-  for (const [key, child] of Object.entries(pattern)) {
-    if (key === 'typeAnnotation' || key === 'start' || key === 'end' || key === 'loc') continue;
-    if (Array.isArray(child)) {
-      for (const item of child) collectPatternNames(item, out);
-    } else if (isRecord(child)) {
-      collectPatternNames(child, out);
+  if (pattern.type === 'AssignmentPattern') {
+    markBindingPatternNodes(pattern.left, bindingIds, outNames);
+    return;
+  }
+  if (pattern.type === 'RestElement') {
+    markBindingPatternNodes(pattern.argument, bindingIds, outNames);
+    return;
+  }
+  if (pattern.type === 'TSParameterProperty') {
+    markBindingPatternNodes(pattern.parameter, bindingIds, outNames);
+    return;
+  }
+  if (pattern.type === 'ArrayPattern' && Array.isArray(pattern.elements)) {
+    for (const el of pattern.elements) markBindingPatternNodes(el, bindingIds, outNames);
+    return;
+  }
+  if (pattern.type === 'ObjectPattern' && Array.isArray(pattern.properties)) {
+    for (const prop of pattern.properties) {
+      if (!isRecord(prop)) continue;
+      if (prop.type === 'RestElement') {
+        markBindingPatternNodes(prop.argument, bindingIds, outNames);
+      } else if (prop.type === 'Property' || prop.type === 'ObjectProperty') {
+        markBindingPatternNodes(prop.value, bindingIds, outNames);
+      }
     }
   }
 }
 
-function collectDeclaredValueNames(program: unknown): Set<string> {
-  const declared = new Set<string>();
-  walkAst(program, (node) => {
+function countPatternBindings(declarations: unknown): number {
+  if (!Array.isArray(declarations)) return 1;
+  const dummyIds = new WeakSet<Record<string, unknown>>();
+  let total = 0;
+  for (const decl of declarations) {
+    const names = new Set<string>();
+    if (isRecord(decl)) markBindingPatternNodes(decl.id, dummyIds, names);
+    total += Math.max(1, names.size);
+  }
+  return Math.max(1, total);
+}
+
+function bindHoistedStatements(
+  stmts: unknown,
+  scope: Set<string>,
+  bindingIds: WeakSet<Record<string, unknown>>,
+): void {
+  if (!Array.isArray(stmts)) return;
+  for (const raw of stmts) {
+    if (!isRecord(raw)) continue;
+    if (raw.type === 'ImportDeclaration' && Array.isArray(raw.specifiers)) {
+      for (const spec of raw.specifiers) {
+        if (isRecord(spec) && isRecord(spec.local)) {
+          markBindingPatternNodes(spec.local, bindingIds, scope);
+        }
+      }
+      continue;
+    }
+    const decl =
+      (raw.type === 'ExportNamedDeclaration' || raw.type === 'ExportDefaultDeclaration') &&
+      isRecord(raw.declaration)
+        ? raw.declaration
+        : raw;
     if (
-      (node.type === 'ImportSpecifier' ||
-        node.type === 'ImportDefaultSpecifier' ||
-        node.type === 'ImportNamespaceSpecifier') &&
-      isRecord(node.local) &&
-      typeof node.local.name === 'string'
+      (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') &&
+      isRecord(decl.id)
     ) {
-      declared.add(node.local.name);
-    } else if (node.type === 'VariableDeclarator') {
-      collectPatternNames(node.id, declared);
-    } else if (
-      (node.type === 'FunctionDeclaration' ||
-        node.type === 'FunctionExpression' ||
-        node.type === 'ClassDeclaration') &&
-      isRecord(node.id) &&
-      typeof node.id.name === 'string'
+      markBindingPatternNodes(decl.id, bindingIds, scope);
+    }
+  }
+}
+
+type ScopedVisitor = (
+  entry: Record<string, unknown>,
+  parent: Record<string, unknown> | null,
+  key: string | null,
+  isDeclared: (name: string) => boolean,
+  bindingIds: WeakSet<Record<string, unknown>>,
+) => void;
+
+const SKIPPED_AST_KEYS = new Set(['start', 'end', 'loc', 'range']);
+
+function walkAstWithScopes(root: unknown, visit: ScopedVisitor): void {
+  const scopes: Array<Set<string>> = [new Set()];
+  const bindingIds = new WeakSet<Record<string, unknown>>();
+  const currentScope = () => scopes[scopes.length - 1]!;
+  const isDeclared = (name: string) => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      if (scopes[i]?.has(name)) return true;
+    }
+    return false;
+  };
+
+  const traverseChildren = (node: Record<string, unknown>, handled?: ReadonlySet<string>) => {
+    for (const [key, child] of Object.entries(node)) {
+      if (SKIPPED_AST_KEYS.has(key) || handled?.has(key)) continue;
+      if (Array.isArray(child)) {
+        for (const item of child) walk(item, node, key);
+      } else if (isRecord(child)) {
+        walk(child, node, key);
+      }
+    }
+  };
+
+  function walk(
+    node: unknown,
+    parent: Record<string, unknown> | null,
+    parentKey: string | null,
+  ): void {
+    if (!isRecord(node)) return;
+    if (typeof node.type === 'string') {
+      visit(node, parent, parentKey, isDeclared, bindingIds);
+    }
+
+    if (node.type === 'Program') {
+      const scope = new Set<string>();
+      scopes.push(scope);
+      bindHoistedStatements(node.body, scope, bindingIds);
+      traverseChildren(node);
+      scopes.pop();
+      return;
+    }
+
+    if (node.type === 'BlockStatement') {
+      const scope = new Set<string>();
+      scopes.push(scope);
+      bindHoistedStatements(node.body, scope, bindingIds);
+      traverseChildren(node);
+      scopes.pop();
+      return;
+    }
+
+    if (node.type === 'SwitchStatement') {
+      walk(node.discriminant, node, 'discriminant');
+      const scope = new Set<string>();
+      scopes.push(scope);
+      if (Array.isArray(node.cases)) {
+        for (const c of node.cases) {
+          if (isRecord(c)) bindHoistedStatements(c.consequent, scope, bindingIds);
+        }
+        for (const c of node.cases) walk(c, node, 'cases');
+      }
+      traverseChildren(node, new Set(['discriminant', 'cases']));
+      scopes.pop();
+      return;
+    }
+
+    if (node.type === 'ForStatement') {
+      scopes.push(new Set<string>());
+      walk(node.init, node, 'init');
+      walk(node.test, node, 'test');
+      walk(node.update, node, 'update');
+      walk(node.body, node, 'body');
+      traverseChildren(node, new Set(['init', 'test', 'update', 'body']));
+      scopes.pop();
+      return;
+    }
+
+    if (node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
+      const scope = new Set<string>();
+      scopes.push(scope);
+      if (isRecord(node.left) && node.left.type === 'VariableDeclaration') {
+        if (Array.isArray(node.left.declarations)) {
+          for (const d of node.left.declarations) {
+            if (isRecord(d)) markBindingPatternNodes(d.id, bindingIds);
+          }
+        }
+        walk(node.right, node, 'right');
+        walk(node.left, node, 'left');
+      } else {
+        walk(node.left, node, 'left');
+        walk(node.right, node, 'right');
+      }
+      walk(node.body, node, 'body');
+      traverseChildren(node, new Set(['left', 'right', 'body']));
+      scopes.pop();
+      return;
+    }
+
+    if (
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression'
     ) {
-      declared.add(node.id.name);
+      const scope = new Set<string>();
+      scopes.push(scope);
+      if (isRecord(node.id)) {
+        markBindingPatternNodes(node.id, bindingIds, scope);
+        walk(node.id, node, 'id');
+      }
+      if (Array.isArray(node.params)) {
+        for (const param of node.params) {
+          markBindingPatternNodes(param, bindingIds);
+          walk(param, node, 'params');
+          markBindingPatternNodes(param, bindingIds, scope);
+        }
+      }
+      traverseChildren(node, new Set(['id', 'params', 'body']));
+      walk(node.body, node, 'body');
+      scopes.pop();
+      return;
     }
-    if (Array.isArray(node.params)) {
-      for (const param of node.params) collectPatternNames(param, declared);
+
+    if (node.type === 'CatchClause') {
+      const scope = new Set<string>();
+      scopes.push(scope);
+      if (isRecord(node.param)) {
+        markBindingPatternNodes(node.param, bindingIds);
+        walk(node.param, node, 'param');
+        markBindingPatternNodes(node.param, bindingIds, scope);
+      }
+      walk(node.body, node, 'body');
+      traverseChildren(node, new Set(['param', 'body']));
+      scopes.pop();
+      return;
     }
-    if (node.type === 'CatchClause' && isRecord(node.param)) {
-      collectPatternNames(node.param, declared);
+
+    if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+      walk(node.superClass, node, 'superClass');
+      const scope = new Set<string>();
+      scopes.push(scope);
+      if (isRecord(node.id)) {
+        markBindingPatternNodes(node.id, bindingIds, scope);
+        walk(node.id, node, 'id');
+      }
+      traverseChildren(node, new Set(['superClass', 'id', 'body']));
+      walk(node.body, node, 'body');
+      scopes.pop();
+      return;
     }
-  });
-  return declared;
+
+    if (node.type === 'VariableDeclarator') {
+      markBindingPatternNodes(node.id, bindingIds);
+      walk(node.id, node, 'id');
+      walk(node.init, node, 'init');
+      traverseChildren(node, new Set(['id', 'init']));
+      markBindingPatternNodes(node.id, bindingIds, currentScope());
+      return;
+    }
+
+    traverseChildren(node);
+  }
+
+  walk(root, null, null);
 }
 
 function isValueReferenceIdentifier(
+  node: Record<string, unknown>,
   parent: Record<string, unknown> | null,
   parentKey: string | null,
+  bindingIds: WeakSet<Record<string, unknown>>,
 ): boolean {
+  if (bindingIds.has(node)) return false;
   if (!parent) return true;
   if (typeof parent.type === 'string' && parent.type.startsWith('TS')) return false;
   if (parent.type === 'MemberExpression' && parentKey === 'property' && !parent.computed) {
@@ -260,22 +462,25 @@ function isValueReferenceIdentifier(
   if (
     (parent.type === 'Property' ||
       parent.type === 'ObjectProperty' ||
-      parent.type === 'MethodDefinition') &&
+      parent.type === 'MethodDefinition' ||
+      parent.type === 'PropertyDefinition') &&
     parentKey === 'key' &&
     !parent.computed
   ) {
     return false;
   }
   if (
-    (parent.type === 'VariableDeclarator' ||
-      parent.type === 'FunctionDeclaration' ||
-      parent.type === 'FunctionExpression' ||
-      parent.type === 'ClassDeclaration') &&
-    parentKey === 'id'
+    (parent.type === 'ImportSpecifier' || parent.type === 'ExportSpecifier') &&
+    (parentKey === 'imported' || (parent.type === 'ExportSpecifier' && parentKey === 'exported'))
   ) {
     return false;
   }
-  if (parentKey === 'params' || parentKey === 'local' || parentKey === 'imported') {
+  if (
+    (parent.type === 'LabeledStatement' ||
+      parent.type === 'BreakStatement' ||
+      parent.type === 'ContinueStatement') &&
+    parentKey === 'label'
+  ) {
     return false;
   }
   return true;
@@ -518,6 +723,18 @@ function checkEdgeAllowed(
     }
 
     if (DIRECT_BOARD_ROOT_FILES.has(fromPosix)) {
+      if (PURE_BOARD_LOGIC_FILES.has(fromPosix)) {
+        if (pkg === 'solid-js' || pkg === '@solidjs/web' || pkg === 'nanoid') {
+          return `Pure board logic module "${fromPosix}" cannot import "${specifier}"; keep reducers framework-free and inject IDs from the I/O shell.`;
+        }
+        const pureAllowed =
+          resolvedInternal === 'src/shared/index.ts' ||
+          (resolvedInternal !== null && PURE_BOARD_LOGIC_FILES.has(resolvedInternal));
+        if (resolvedInternal && !pureAllowed) {
+          return `Pure board logic module "${fromPosix}" cannot import I/O or UI module "${resolvedInternal}".`;
+        }
+        return null;
+      }
       const allowed =
         resolvedInternal === 'src/shared/index.ts' ||
         resolvedInternal?.startsWith('src/web/ui/') ||
@@ -615,7 +832,6 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
   const isDeterministicPure =
     isWebPure || filePosix === 'src/shared/layout.ts' || filePosix === 'src/shared/sizing.ts';
   const isThinIoShell = THIN_IO_SHELL_FILES.has(filePosix);
-  const declaredNames = isPureCore ? collectDeclaredValueNames(parsed.program) : new Set<string>();
   let mutableShellVars = 0;
 
   if (isPureCore) {
@@ -678,10 +894,15 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
     }
   }
 
-  walkAst(parsed.program, (node, parent, parentKey) => {
+  walkAstWithScopes(parsed.program, (node, parent, parentKey, isDeclared, bindingIds) => {
     const start = typeof node.start === 'number' ? node.start : 0;
 
     if (isPureCore) {
+      if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+        localViolations.push(
+          `${filePosix}:${lineOfOffset(source, start)}: "var" declarations are forbidden in pure core module "${filePosix}".`,
+        );
+      }
       if (
         (node.type === 'FunctionDeclaration' ||
           node.type === 'FunctionExpression' ||
@@ -700,8 +921,8 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
       if (
         node.type === 'Identifier' &&
         typeof node.name === 'string' &&
-        !declaredNames.has(node.name) &&
-        isValueReferenceIdentifier(parent, parentKey)
+        !isDeclared(node.name) &&
+        isValueReferenceIdentifier(node, parent, parentKey, bindingIds)
       ) {
         if (node.name === 'Promise') {
           localViolations.push(
@@ -715,30 +936,31 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
           localViolations.push(
             `${filePosix}:${lineOfOffset(source, start)}: wall-clock "Date" is forbidden in deterministic pure module "${filePosix}"; pass timestamps or tokens as explicit inputs.`,
           );
+        } else if (isDeterministicPure && node.name === 'Math') {
+          const staticProp =
+            parent?.type === 'MemberExpression' && parentKey === 'object'
+              ? extractPropertyName(parent)
+              : null;
+          if (!staticProp || staticProp === 'random') {
+            localViolations.push(
+              `${filePosix}:${lineOfOffset(source, start)}: Math.random() or dynamic/destructured Math access is forbidden in deterministic pure module "${filePosix}"; pass generated IDs/seeds from the caller.`,
+            );
+          }
         }
       }
-      if (node.type === 'MemberExpression' && isRecord(node.object)) {
-        const propName = extractPropertyName(node);
-        if (
-          node.object.type === 'Identifier' &&
-          node.object.name === 'globalThis' &&
-          propName &&
-          (FORBIDDEN_PURE_IO_GLOBALS.has(propName) ||
-            propName === 'Promise' ||
-            (isDeterministicPure && propName === 'Date'))
-        ) {
+      if (
+        isWebPure &&
+        node.type === 'CallExpression' &&
+        isRecord(node.callee) &&
+        node.callee.type === 'Identifier' &&
+        (node.callee.name === 'applyOperations' ||
+          node.callee.name === 'applyBoardMetaPatch' ||
+          node.callee.name === 'createBoardDocument')
+      ) {
+        const argCount = Array.isArray(node.arguments) ? node.arguments.length : 0;
+        if (argCount < 3) {
           localViolations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: globalThis.${propName} is forbidden in pure core module "${filePosix}".`,
-          );
-        }
-        if (
-          isDeterministicPure &&
-          node.object.type === 'Identifier' &&
-          node.object.name === 'Math' &&
-          propName === 'random'
-        ) {
-          localViolations.push(
-            `${filePosix}:${lineOfOffset(source, start)}: Math.random() is forbidden in deterministic pure module "${filePosix}"; pass generated IDs/seeds from the caller.`,
+            `${filePosix}:${lineOfOffset(source, start)}: "${node.callee.name}(...)" in pure web module "${filePosix}" must pass explicit timestamp/id arguments (>= 3 args) rather than relying on wall-clock Date/nanoid defaults.`,
           );
         }
       }
@@ -756,8 +978,7 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
         parentKey === 'init'
       )
     ) {
-      const count = Array.isArray(node.declarations) ? node.declarations.length : 1;
-      mutableShellVars += count;
+      mutableShellVars += countPatternBindings(node.declarations);
     }
 
     if (
@@ -1224,7 +1445,41 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         name: 'nondeterministic Date/Math.random inside pure sync.ts',
         file: 'src/web/board/sync.ts',
         code: `export function badSync() { return Math.random() + Date.now(); }\n`,
-        expectedPattern: /Math\.random\(\) is forbidden in deterministic pure module/,
+        expectedPattern:
+          /Math\.random\(\) or dynamic\/destructured Math access is forbidden in deterministic pure module/,
+      },
+      {
+        name: 'destructured globalThis Promise/setTimeout/document/Date bypass in pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `export function badSync() { const { Promise: P, setTimeout: st, document: doc, Date: D } = globalThis; return [P, st, doc, D]; }\n`,
+        expectedPattern:
+          /ambient I\/O or timer global "globalThis" is forbidden in pure core module/,
+      },
+      {
+        name: 'destructuring default-value expression referencing Promise/timers/DOM/Date in pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `export function badSync(o: { a?: unknown } = {}) { const { a = [Promise, setTimeout, document, Date] } = o; return a; }\n`,
+        expectedPattern: /Promise construction\/chaining is forbidden in pure core module/,
+      },
+      {
+        name: 'destructured Math.random ({ random } = Math) bypass in pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `export function badSync() { const { random } = Math; return random(); }\n`,
+        expectedPattern:
+          /Math\.random\(\) or dynamic\/destructured Math access is forbidden in deterministic pure module/,
+      },
+      {
+        name: 'inner-block local shadowing attempting to mask outer setTimeout in pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `export function badSync() { { const setTimeout = 1; void setTimeout; } return setTimeout(() => {}, 0); }\n`,
+        expectedPattern:
+          /ambient I\/O or timer global "setTimeout" is forbidden in pure core module/,
+      },
+      {
+        name: 'implicit wall-clock Date via 2-arg applyBoardMetaPatch in pure sync.ts',
+        file: 'src/web/board/sync.ts',
+        code: `import { applyBoardMetaPatch, type BoardDocument } from '../../shared';\nexport function badPatch(d: BoardDocument) { return applyBoardMetaPatch(d, { title: 'x' }); }\n`,
+        expectedPattern: /"applyBoardMetaPatch\(\.\.\.\)" in pure web module .* must pass explicit/,
       },
       {
         name: 'top-level mutable let inside pure core module',
@@ -1236,6 +1491,13 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         name: 'mutable flag proliferation inside thin I/O shell session.ts',
         file: 'src/web/board/session.ts',
         code: `export function createSession() {\n  let a = 0;\n  let b = 0;\n  let c = 0;\n  let d = 0;\n  let e = 0;\n  let f = 0;\n  return { a, b, c, d, e, f };\n}\n`,
+        expectedPattern:
+          /thin I\/O shell "src\/web\/board\/session\.ts" declares 6 mutable "let" variables/,
+      },
+      {
+        name: 'destructured mutable let bindings ([a,b,c,d,e,f]) bypassing 5-var cap in session.ts',
+        file: 'src/web/board/session.ts',
+        code: `export function createSession() {\n  let [a, b, c, d, e, f] = [1, 2, 3, 4, 5, 6];\n  return { a, b, c, d, e, f };\n}\n`,
         expectedPattern:
           /thin I\/O shell "src\/web\/board\/session\.ts" declares 6 mutable "let" variables/,
       },

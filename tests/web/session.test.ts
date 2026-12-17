@@ -1872,4 +1872,136 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(disconnSession.board()).toEqual(disconnBoard);
     disposeDisconn();
   });
+
+  it('preserves explicit saves during in-flight Undo after remote updates and refreshes on server restart when WS opened mid-initial-GET', async () => {
+    // Part 1 (Finding 1 regression): Commit 'a' -> 'c', dispatch Undo ('c' -> 'a') and hold its HTTP PATCH,
+    // deliver remote 'b' then 'c' over WS while Undo PATCH { project: 'a' } is still in flight,
+    // then explicitly save 'c' -> must queue { project: 'c' } behind in-flight Undo and persist 'c'!
+    let undoRaceBoard = createBoardDocument({ title: 'Initial', project: 'a' });
+    let holdUndoPatch = false;
+    let releaseUndoPatch: (() => void) | undefined;
+
+    const { sockets: undoSockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        const mutId = readMutationHeader(init);
+        if (holdUndoPatch && patch.project === 'a') {
+          holdUndoPatch = false;
+          await new Promise<void>((resolve) => {
+            releaseUndoPatch = resolve;
+          });
+        }
+        const previousBoard = undoRaceBoard;
+        undoRaceBoard = applyBoardMetaPatch(undoRaceBoard, patch);
+        undoSockets[0]?.onmessage?.({
+          data: JSON.stringify({
+            type: 'board:updated',
+            board: undoRaceBoard,
+            mutationId: mutId,
+            previousBoard,
+          }),
+        });
+        return new Response(JSON.stringify({ board: undoRaceBoard, previousBoard }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ board: undoRaceBoard, selectedIds: [] }), {
+        status: 200,
+      });
+    });
+
+    let disposeUndoRace!: () => void;
+    const undoSession = createRoot((d) => {
+      disposeUndoRace = d;
+      return createSession(undoRaceBoard.id);
+    });
+    onTestFinished(() => disposeUndoRace());
+    flush();
+
+    for (let i = 0; i < 50 && !undoSession.board(); i++) await sleep(10);
+    undoSockets[0]?.onopen?.();
+    await sleep(10);
+
+    undoSession.rename('Initial', 'c');
+    for (let i = 0; i < 50 && undoRaceBoard.project !== 'c'; i++) await sleep(10);
+
+    // Dispatch Undo ('c' -> 'a') and hold its HTTP request before server execution
+    holdUndoPatch = true;
+    undoSession.travel(false);
+    for (let i = 0; i < 50 && !releaseUndoPatch; i++) await sleep(5);
+
+    // Remote changes server to 'b' then 'c' while Undo PATCH { project: 'a' } is in flight!
+    undoRaceBoard = applyBoardMetaPatch(undoRaceBoard, { project: 'b' });
+    undoSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: undoRaceBoard }),
+    });
+    undoRaceBoard = applyBoardMetaPatch(undoRaceBoard, { project: 'c' });
+    undoSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: undoRaceBoard }),
+    });
+    flush();
+
+    // Displayed state must still reflect in-flight Undo ('a'), so explicitly saving 'c' queues { project: 'c' }!
+    expect(undoSession.board()?.project).toBe('a');
+    undoSession.rename('Initial', 'c');
+    expect(undoSession.board()?.project).toBe('c');
+
+    releaseUndoPatch?.();
+    await sleep(30);
+    expect(undoRaceBoard.project).toBe('c');
+    expect(undoSession.board()?.project).toBe('c');
+    disposeUndoRace();
+
+    // Part 2 (Finding 2 regression): WS opens BEFORE initial GET completes (queuing refresh),
+    // then later the server restarts with zero pending writes -> reconnect MUST issue GET and load V2!
+    let restartBoard = createBoardDocument({ title: 'Boot V1', project: 'a' });
+    let getCount = 0;
+    let releaseInitialGet: (() => void) | undefined;
+
+    const { sockets: restartSockets } = installBrowserEnv(async () => {
+      getCount += 1;
+      if (getCount === 1) {
+        await new Promise<void>((resolve) => {
+          releaseInitialGet = resolve;
+        });
+      }
+      return new Response(JSON.stringify({ board: restartBoard, selectedIds: [] }), {
+        status: 200,
+      });
+    });
+
+    let disposeRestart!: () => void;
+    const restartSession = createRoot((d) => {
+      disposeRestart = d;
+      return createSession(restartBoard.id);
+    });
+    onTestFinished(() => disposeRestart());
+    flush();
+
+    for (let i = 0; i < 50 && !releaseInitialGet; i++) await sleep(5);
+    // WS opens while initial GET #1 is still in flight!
+    restartSockets[0]?.onopen?.();
+    flush();
+    releaseInitialGet?.();
+
+    for (let i = 0; i < 50 && getCount < 2; i++) await sleep(10);
+    await sleep(10);
+    expect(restartSession.board()?.title).toBe('Boot V1');
+
+    // Simulate server restart with new disk state and zero pending client writes
+    const getsBeforeRestart = getCount;
+    restartSockets[0]?.onclose?.();
+    restartBoard = applyBoardMetaPatch(restartBoard, { title: 'Restarted V2', project: 'b' });
+    for (let i = 0; i < 80 && restartSockets.length < 2; i++) await sleep(10);
+    restartSockets[1]?.onopen?.();
+
+    for (let i = 0; i < 50 && restartSession.board()?.title !== 'Restarted V2'; i++) {
+      await sleep(10);
+    }
+    expect(getCount).toBeGreaterThan(getsBeforeRestart);
+    expect(restartSession.online()).toBe(true);
+    expect(restartSession.board()).toMatchObject({ title: 'Restarted V2', project: 'b' });
+    disposeRestart();
+  });
 });

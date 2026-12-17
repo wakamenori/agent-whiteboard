@@ -126,8 +126,33 @@ class SyncHarness {
       '2026-12-17T00:00:00.000Z',
       'board_sim',
     );
-    const base = Sync.createSyncState();
-    this.state = Sync.applyRefreshState(base, base.generation, this.serverBoard, []).state;
+    const opened = Sync.applyWsOpen(Sync.createSyncState());
+    const started = Sync.beginRefresh(opened);
+    this.state = Sync.completeRefresh(
+      started.state,
+      started.fetchToken ?? 0,
+      this.serverBoard,
+      [],
+    ).state;
+  }
+
+  requestRefresh(): void {
+    const started = Sync.beginRefresh(this.state);
+    this.state = started.state;
+    if (started.fetchToken !== undefined) {
+      this.inFlightGet = { token: started.fetchToken, snapshot: this.serverBoard };
+    }
+  }
+
+  deliverInFlightGet(): void {
+    if (!this.inFlightGet) return;
+    const g = this.inFlightGet;
+    this.inFlightGet = null;
+    const done = Sync.completeRefresh(this.state, g.token, g.snapshot, []);
+    this.state = done.state;
+    if (done.nextFetchToken !== undefined) {
+      this.inFlightGet = { token: done.nextFetchToken, snapshot: this.serverBoard };
+    }
   }
 
   nextId(prefix = 'id'): string {
@@ -294,20 +319,15 @@ class SyncHarness {
       case 'wsReconnect':
         if (!this.online) {
           this.online = true;
-          this.inFlightGet = { token: this.state.generation, snapshot: this.serverBoard };
+          this.state = Sync.applyWsOpen(this.state);
+          this.requestRefresh();
         }
         break;
       case 'getStart':
-        if (!this.inFlightGet) {
-          this.inFlightGet = { token: this.state.generation, snapshot: this.serverBoard };
-        }
+        this.requestRefresh();
         break;
       case 'getDeliver':
-        if (this.inFlightGet) {
-          const g = this.inFlightGet;
-          this.inFlightGet = null;
-          this.state = Sync.applyRefreshState(this.state, g.token, g.snapshot, []).state;
-        }
+        this.deliverInFlightGet();
         break;
     }
   }
@@ -319,12 +339,11 @@ class SyncHarness {
     }
     if (!this.online) {
       this.online = true;
-      this.inFlightGet = { token: this.state.generation, snapshot: this.serverBoard };
+      this.state = Sync.applyWsOpen(this.state);
+      this.requestRefresh();
     }
-    if (this.inFlightGet) {
-      const g = this.inFlightGet;
-      this.inFlightGet = null;
-      this.state = Sync.applyRefreshState(this.state, g.token, g.snapshot, []).state;
+    for (let guard = 0; guard < 10 && this.inFlightGet; guard++) {
+      this.deliverInFlightGet();
     }
     for (
       let guard = 0;
@@ -338,9 +357,11 @@ class SyncHarness {
       const frame = this.wsQueue.shift()!;
       this.state = Sync.applyWsBoardUpdate(this.state, frame).state;
     }
-    if (Sync.needsPostDrainRefresh(this.state, this.online)) {
-      const token = this.state.generation;
-      this.state = Sync.applyRefreshState(this.state, token, this.serverBoard, []).state;
+    if (Sync.needsPostDrainRefresh(this.state)) {
+      this.requestRefresh();
+    }
+    for (let guard = 0; guard < 10 && this.inFlightGet; guard++) {
+      this.deliverInFlightGet();
     }
   }
 }
@@ -357,50 +378,113 @@ describe('pure sync state machine model checking (fast-check)', () => {
         }
         sim.drainToQuiescence();
         expect(sim.state.pending).toEqual([]);
+        expect(sim.state.refreshPhase).toBe('idle');
         expect(sim.state.server).toEqual(sim.serverBoard);
         expect(sim.state.displayed).toEqual(sim.serverBoard);
       },
     );
     fc.assert(convergenceProperty, { seed: 1670928609, numRuns: 25 });
     fc.assert(convergenceProperty, { seed: -778838125, numRuns: 25 });
-    fc.assert(convergenceProperty, { numRuns: 800 });
+    fc.assert(convergenceProperty, { numRuns: 2000 });
   });
 
   it('never drops a final explicit user metadata save across arbitrary Tier-1 HTTP/WS/watcher/reset/Undo interleavings', () => {
-    fc.assert(
-      fc.property(
-        fc.array(simEventArb, { minLength: 1, maxLength: 25 }),
-        fc.constantFrom('Final Alpha', 'Init', 'Saved Title'),
-        fc.constantFrom('', 'a', 'b', 'c'),
-        (events, targetTitle, targetProject) => {
-          const sim = new SyncHarness();
-          for (const ev of events) {
-            sim.step(ev, false);
-          }
-          // Deliver already-emitted WS frames (while keeping any in-flight HTTP response held!)
-          // before the user inspects the screen and submits BoardForm.
-          while (sim.wsQueue.length > 0) {
-            const frame = sim.wsQueue.shift()!;
-            sim.state = Sync.applyWsBoardUpdate(sim.state, frame).state;
-          }
-          if (sim.pendingWatcherBroadcast) {
-            sim.pendingWatcherBroadcast = false;
-            sim.state = Sync.applyWsBoardUpdate(sim.state, { board: sim.serverBoard }).state;
-          }
-          const patch = Sync.computeRenamePatch(sim.state, targetTitle, targetProject);
-          const out = patch ? Sync.enqueueCommit(sim.state, patch, sim.nextId('ent_final')) : null;
-          expect(out?.ok ?? true).toBe(true);
-          if (out?.ok) {
-            sim.state = out.state;
-            sim.maybePrepareHttp();
-          }
-          sim.drainToQuiescence();
-          expect(sim.serverBoard.title).toBe(targetTitle);
-          expect(sim.serverBoard.project ?? '').toBe(targetProject);
-          expect(sim.state.displayed).toEqual(sim.serverBoard);
-        },
-      ),
-      { numRuns: 800 },
+    const explicitSaveProperty = fc.property(
+      fc.array(simEventArb, { minLength: 1, maxLength: 25 }),
+      fc.constantFrom('Final Alpha', 'Init', 'Saved Title'),
+      fc.constantFrom('', 'a', 'b', 'c'),
+      (events, targetTitle, targetProject) => {
+        const sim = new SyncHarness();
+        for (const ev of events) {
+          sim.step(ev, false);
+        }
+        // Deliver already-emitted WS frames (while keeping any in-flight HTTP response held!)
+        // before the user inspects the screen and submits BoardForm.
+        while (sim.wsQueue.length > 0) {
+          const frame = sim.wsQueue.shift()!;
+          sim.state = Sync.applyWsBoardUpdate(sim.state, frame).state;
+        }
+        if (sim.pendingWatcherBroadcast) {
+          sim.pendingWatcherBroadcast = false;
+          sim.state = Sync.applyWsBoardUpdate(sim.state, { board: sim.serverBoard }).state;
+        }
+        const patch = Sync.computeRenamePatch(sim.state, targetTitle, targetProject);
+        const out = patch ? Sync.enqueueCommit(sim.state, patch, sim.nextId('ent_final')) : null;
+        expect(out?.ok ?? true).toBe(true);
+        if (out?.ok) {
+          sim.state = out.state;
+          sim.maybePrepareHttp();
+        }
+        sim.drainToQuiescence();
+        expect(sim.serverBoard.title).toBe(targetTitle);
+        expect(sim.serverBoard.project ?? '').toBe(targetProject);
+        expect(sim.state.displayed).toEqual(sim.serverBoard);
+      },
     );
+    fc.assert(explicitSaveProperty, { seed: 2, path: '774:2:1:4:6:5:4:6', endOnFailure: true });
+    fc.assert(explicitSaveProperty, { seed: 2, numRuns: 1000 });
+    fc.assert(explicitSaveProperty, { numRuns: 2500 });
+  });
+
+  it('is strictly deterministic across wall-clock time and never stalls refreshPhase when WS opens mid-initial-GET followed by server restarts', async () => {
+    const trace: SimEvent[] = [
+      { kind: 'localRename', title: 'Alpha', project: 'c' },
+      { kind: 'localSticky', slot: 1, text: 'N1' },
+      { kind: 'undo' },
+      { kind: 'redo' },
+    ];
+    const runA = new SyncHarness();
+    for (const ev of trace) runA.step(ev, true);
+    await new Promise((resolve) => setTimeout(resolve, 12));
+    const runB = new SyncHarness();
+    for (const ev of trace) runB.step(ev, true);
+    expect(runB.state).toEqual(runA.state);
+
+    // WS opens while initial GET is still in flight, then server restarts with zero pending writes:
+    const boardV1 = createBoardDocument(
+      { title: 'V1', project: 'a' },
+      '2026-12-17T00:00:00.000Z',
+      'board_boot',
+    );
+    const boardV2 = applyBoardMetaPatch(
+      boardV1,
+      { title: 'V2 After Restart', project: 'b' },
+      '2026-12-17T00:02:00.000Z',
+    );
+    let st = Sync.createSyncState();
+    const bootGet = Sync.beginRefresh(st);
+    st = bootGet.state;
+    expect(bootGet.fetchToken).toBe(0);
+    expect(st.refreshPhase).toBe('busy');
+
+    // WS opens BEFORE initial GET completes -> queues follow-up refresh
+    st = Sync.applyWsOpen(st);
+    const wsOpenGet = Sync.beginRefresh(st);
+    st = wsOpenGet.state;
+    expect(wsOpenGet.fetchToken).toBeUndefined();
+    expect(st.refreshPhase).toBe('queued');
+
+    // Initial GET completes -> immediately transitions to busy with nextFetchToken!
+    const done1 = Sync.completeRefresh(st, bootGet.fetchToken ?? 0, boardV1, []);
+    st = done1.state;
+    expect(done1.nextFetchToken).toBeDefined();
+    expect(st.refreshPhase).toBe('busy');
+
+    // Queued GET completes -> cleanly returns refreshPhase to 'idle'!
+    const done2 = Sync.completeRefresh(st, done1.nextFetchToken ?? 0, boardV1, []);
+    st = done2.state;
+    expect(done2.nextFetchToken).toBeUndefined();
+    expect(st.refreshPhase).toBe('idle');
+
+    // Server restarts with no pending writes -> disconnect + reconnect issues fresh GET and updates to boardV2!
+    st = Sync.applyWsDisconnect(st);
+    st = Sync.applyWsOpen(st);
+    const reconnectGet = Sync.beginRefresh(st);
+    st = reconnectGet.state;
+    expect(reconnectGet.fetchToken).toBeDefined();
+    const done3 = Sync.completeRefresh(st, reconnectGet.fetchToken ?? 0, boardV2, []);
+    expect(done3.accepted).toBe(true);
+    expect(done3.state.refreshPhase).toBe('idle');
+    expect(done3.state.displayed).toEqual(boardV2);
   });
 });

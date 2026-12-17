@@ -11,6 +11,7 @@ import {
 import { deepEqual, metadataDiff, restore } from './undo';
 
 export type Change = BoardOperation[] | UpdateBoardMetaInput;
+export type RefreshPhase = 'idle' | 'busy' | 'queued' | 'closed';
 
 export interface HistoryEntry {
   readonly id: string;
@@ -33,6 +34,7 @@ export interface PendingTravelItem {
   readonly kind: 'travel';
   readonly entryId: string;
   readonly redo: boolean;
+  readonly dispatchedChange?: Change;
   readonly mutationId?: string;
   readonly dispatched?: boolean;
   readonly echoed?: boolean;
@@ -53,6 +55,8 @@ export interface SyncState {
   readonly pending: readonly PendingItem[];
   readonly completedMutations: readonly string[];
   readonly generation: number;
+  readonly online: boolean;
+  readonly refreshPhase: RefreshPhase;
   readonly needsResync: boolean;
   readonly serverUpdatedSinceDisconnect: boolean;
 }
@@ -86,6 +90,8 @@ export function createSyncState(): SyncState {
     pending: [],
     completedMutations: [],
     generation: 0,
+    online: false,
+    refreshPhase: 'idle',
     needsResync: false,
     serverUpdatedSinceDisconnect: false,
   };
@@ -98,8 +104,8 @@ export function isEmptyChange(change: Change): boolean {
 export function applyChangeToDoc(doc: BoardDocument, change: Change): BoardDocument {
   if (isEmptyChange(change)) return doc;
   return Array.isArray(change)
-    ? applyOperations(doc, change).board
-    : applyBoardMetaPatch(doc, change);
+    ? applyOperations(doc, change, doc.updatedAt).board
+    : applyBoardMetaPatch(doc, change, doc.updatedAt);
 }
 
 export function assignChangeIds(change: Change, nextId: (size: number) => string): Change {
@@ -124,6 +130,7 @@ function resolveItemChange(
   lookup: ReadonlyMap<string, HistoryEntry>,
 ): Change {
   if (item.kind === 'commit') return item.change;
+  if (item.dispatchedChange !== undefined) return item.dispatchedChange;
   const entry = lookup.get(item.entryId);
   if (!entry) return [];
   const destination = item.redo ? entry.after : entry.before;
@@ -307,7 +314,6 @@ function rebaseDispatchedEntry(state: SyncState, head: PendingItem, change: Chan
       after: applyChangeToDoc(state.server, change),
     });
   } catch {
-    // Keep existing optimistic entry; server response will reject invalid op cleanly.
     return state;
   }
 }
@@ -316,6 +322,7 @@ export function prepareNextWrite(
   state: SyncState,
   mutationId: string,
 ): { state: SyncState; request?: PreparedWrite; prunedSelection?: string[] } {
+  if (state.refreshPhase === 'closed') return { state };
   const base = state.server ?? state.displayed;
   if (!base) return { state };
   let working = state;
@@ -324,14 +331,13 @@ export function prepareNextWrite(
     if (!head || head.dispatched) return { state: working };
     const change = resolveItemChange(head, base, working.entries);
     if (!isEmptyChange(change)) {
-      const dispatchedHead: PendingItem = { ...head, dispatched: true, mutationId };
+      const dispatchedHead: PendingItem =
+        head.kind === 'travel'
+          ? { ...head, dispatched: true, mutationId, dispatchedChange: change }
+          : { ...head, dispatched: true, mutationId };
       const pending = [dispatchedHead, ...working.pending.slice(1)];
       const nextState = rebaseDispatchedEntry(
-        {
-          ...working,
-          pending,
-          generation: working.generation + 1,
-        },
+        { ...working, pending, generation: working.generation + 1 },
         head,
         change,
       );
@@ -339,8 +345,7 @@ export function prepareNextWrite(
     }
     working = pruneEntries({ ...working, pending: working.pending.slice(1) });
   }
-  const settled = working.server ? withDisplayed(working, working.server) : { state: working };
-  return settled;
+  return working.server ? withDisplayed(working, working.server) : { state: working };
 }
 
 export function applyWriteSuccess(
@@ -485,6 +490,10 @@ export function applyWsBoardUpdate(
   return withDisplayed(updated, targetDoc ?? updated.displayed);
 }
 
+export function applyWsOpen(state: SyncState): SyncState {
+  return state.refreshPhase === 'closed' ? state : { ...state, online: true };
+}
+
 export function applyWsDisconnect(state: SyncState): SyncState {
   const head = state.pending[0];
   const pending =
@@ -494,10 +503,19 @@ export function applyWsDisconnect(state: SyncState): SyncState {
   return {
     ...state,
     pending,
+    online: false,
     needsResync: true,
     serverUpdatedSinceDisconnect: false,
     generation: state.generation + 1,
   };
+}
+
+export function closeSync(state: SyncState): SyncState {
+  return { ...state, online: false, refreshPhase: 'closed' };
+}
+
+export function needsPostDrainRefresh(state: SyncState, isOnline: boolean = state.online): boolean {
+  return isOnline && state.needsResync && state.pending.length === 0;
 }
 
 export function applyRefreshState(
@@ -526,8 +544,42 @@ export function applyRefreshState(
   return { ...next, accepted: true };
 }
 
-export function needsPostDrainRefresh(state: SyncState, isOnline: boolean): boolean {
-  return isOnline && state.needsResync && state.pending.length === 0;
+export function beginRefresh(state: SyncState): { state: SyncState; fetchToken?: number } {
+  if (state.refreshPhase === 'closed') return { state };
+  if (state.refreshPhase !== 'idle') {
+    return { state: { ...state, refreshPhase: 'queued' } };
+  }
+  return { state: { ...state, refreshPhase: 'busy' }, fetchToken: state.generation };
+}
+
+export function completeRefresh(
+  state: SyncState,
+  token: number,
+  board: BoardDocument,
+  selectedIds: readonly string[],
+): {
+  state: SyncState;
+  accepted: boolean;
+  prunedSelection?: string[];
+  nextFetchToken?: number;
+} {
+  if (state.refreshPhase === 'closed') return { state, accepted: false };
+  const wasQueued = state.refreshPhase === 'queued';
+  const applied = applyRefreshState(state, token, board, selectedIds);
+  if (wasQueued || needsPostDrainRefresh(applied.state)) {
+    const busy: SyncState = { ...applied.state, refreshPhase: 'busy' };
+    return { ...applied, state: busy, nextFetchToken: busy.generation };
+  }
+  return { ...applied, state: { ...applied.state, refreshPhase: 'idle' } };
+}
+
+export function failRefresh(state: SyncState): { state: SyncState; nextFetchToken?: number } {
+  if (state.refreshPhase === 'closed') return { state };
+  if (state.refreshPhase === 'queued') {
+    const busy: SyncState = { ...state, refreshPhase: 'busy' };
+    return { state: busy, nextFetchToken: busy.generation };
+  }
+  return { state: { ...state, refreshPhase: 'idle' } };
 }
 
 export function applyWsRawFrame(

@@ -41,7 +41,7 @@ interface RestoreState {
 }
 
 function pushRestoreOp(state: RestoreState, op: BoardOperation): void {
-  state.working = applyOperations(state.working, [op]).board;
+  state.working = applyOperations(state.working, [op], state.working.updatedAt).board;
   state.operations.push(op);
 }
 

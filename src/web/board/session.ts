@@ -9,13 +9,9 @@ import {
 import { api, errorMessage, navigate } from '../ui/api';
 import * as Sync from './sync';
 
-type RefreshGate = 'idle' | 'busy' | 'queued' | 'closed';
 type Driver = {
   url: string;
   sync: () => Sync.SyncState;
-  online: () => boolean;
-  gate: () => RefreshGate;
-  setGate: (g: RefreshGate) => void;
   apply: (next: Sync.SyncState, pruned?: string[]) => void;
   fail: (err: unknown) => void;
 };
@@ -72,28 +68,26 @@ function createReconnectingSocket(cb: {
   };
 }
 
-async function runRefresh(d: Driver): Promise<void> {
-  if (d.gate() === 'closed') return;
-  if (d.gate() !== 'idle') {
-    d.setGate('queued');
-    return;
-  }
-  d.setGate('busy');
-  const token = d.sync().generation;
+async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
   try {
     const state = await api(d.url, BoardStateResponseSchema);
-    if (d.gate() === 'closed') return;
-    const out = Sync.applyRefreshState(d.sync(), token, state.board, state.selectedIds);
-    d.apply(out.state, out.prunedSelection);
+    const done = Sync.completeRefresh(d.sync(), token, state.board, state.selectedIds);
+    d.apply(done.state, done.prunedSelection);
+    if (done.nextFetchToken !== undefined) await executeRefreshLoop(d, done.nextFetchToken);
   } catch (err) {
     d.fail(err);
-  } finally {
-    const g = d.gate();
-    const again =
-      g === 'queued' || (g !== 'closed' && Sync.needsPostDrainRefresh(d.sync(), d.online()));
-    if (g !== 'closed') d.setGate('idle');
-    if (again) void runRefresh(d);
+    const failed = Sync.failRefresh(d.sync());
+    d.apply(failed.state);
+    if (failed.nextFetchToken !== undefined) await executeRefreshLoop(d, failed.nextFetchToken);
   }
+}
+
+function runRefresh(d: Driver): Promise<void> {
+  const start = Sync.beginRefresh(d.sync());
+  d.apply(start.state);
+  return start.fetchToken !== undefined
+    ? executeRefreshLoop(d, start.fetchToken)
+    : Promise.resolve();
 }
 
 async function runWritePump(d: Driver): Promise<void> {
@@ -111,7 +105,7 @@ async function runWritePump(d: Driver): Promise<void> {
       await runRefresh(d);
     }
   }
-  if (Sync.needsPostDrainRefresh(d.sync(), d.online())) void runRefresh(d);
+  if (Sync.needsPostDrainRefresh(d.sync())) void runRefresh(d);
 }
 
 function bindMutations(d: Driver, setError: (msg: string) => void) {
@@ -144,33 +138,45 @@ function bindMutations(d: Driver, setError: (msg: string) => void) {
   };
 }
 
+function mountSession(setSettled: (active: boolean) => void, start: () => void, stop: () => void) {
+  const wrap = (fn: () => void) => {
+    setSettled(true);
+    try {
+      fn();
+    } finally {
+      setSettled(false);
+    }
+  };
+  onSettled(() => {
+    wrap(start);
+    return () => wrap(stop);
+  });
+}
+
 export function createSession(id: string) {
-  const [sync, setSync] = createSignal(Sync.createSyncState());
-  const [gate, setGate] = createSignal<RefreshGate>('idle');
-  const [online, setOnline] = createSignal(false);
+  let current = Sync.createSyncState();
+  let inSettled = false;
+  const [sync, setSync] = createSignal(current);
   const [error, setError] = createSignal('');
 
   const apply = (next: Sync.SyncState, pruned?: string[]) => {
-    const synced =
+    current =
       pruned && ws.send({ type: 'selection', boardId: id, selectedIds: pruned })
         ? Sync.markSelectionSynced(next)
         : next;
-    setSync(synced);
-    flushSignals();
+    setSync(current);
+    if (!inSettled) flushSignals();
   };
   const driver: Driver = {
     url: '/api/boards/' + id,
-    sync,
-    online,
-    gate,
-    setGate,
+    sync: () => current,
     apply,
     fail: (e) => setError(errorMessage(e)),
   };
   const select = (ids: string[]) =>
     apply(
       Sync.setLocalSelection(
-        sync(),
+        current,
         ids,
         ws.send({ type: 'selection', boardId: id, selectedIds: ids }),
       ),
@@ -178,41 +184,43 @@ export function createSession(id: string) {
   const focus = () => {
     ws.send({ type: 'subscribe', boardId: id });
     ws.send({ type: 'focus', boardId: id });
-    if (sync().selectionDirty) select(sync().selection);
+    if (current.selectionDirty) select(current.selection);
   };
   const ws = createReconnectingSocket({
     onOpen: () => {
-      setOnline(true);
+      apply(Sync.applyWsOpen(current));
       focus();
       void runRefresh(driver);
     },
     onMessage: (ev) => {
-      const out = Sync.applyWsRawFrame(id, sync(), ev.data);
+      const out = Sync.applyWsRawFrame(id, current, ev.data);
       if (out?.deleted) navigate('/');
       else if (out) apply(out.state, out.prunedSelection);
     },
-    onDisconnect: () => {
-      setOnline(false);
-      setSync(Sync.applyWsDisconnect(sync()));
-    },
+    onDisconnect: () => apply(Sync.applyWsDisconnect(current)),
   });
 
-  onSettled(() => {
-    void runRefresh(driver);
-    ws.open();
-    window.addEventListener('focus', focus);
-    return () => {
-      setGate('closed');
+  mountSession(
+    (active) => {
+      inSettled = active;
+    },
+    () => {
+      void runRefresh(driver);
+      ws.open();
+      window.addEventListener('focus', focus);
+    },
+    () => {
+      apply(Sync.closeSync(current));
       ws.dispose();
       window.removeEventListener('focus', focus);
-    };
-  });
+    },
+  );
 
   return {
     board: () => sync().displayed,
     selection: () => sync().selection,
     select,
-    online,
+    online: () => sync().online,
     error,
     setError,
     canUndo: () => sync().past.length > 0,
