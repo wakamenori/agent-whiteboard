@@ -29,6 +29,7 @@ type PendingCommit = {
   change: Change;
   entryId?: string;
   mutationId?: string;
+  confirmedSocketEpoch?: number;
   dispatched?: boolean;
   echoed?: boolean;
 };
@@ -37,6 +38,7 @@ type HistoryTravel = {
   entryId: string;
   redo: boolean;
   mutationId?: string;
+  confirmedSocketEpoch?: number;
   dispatched?: boolean;
   echoed?: boolean;
 };
@@ -73,7 +75,10 @@ export function createSession(id: string) {
   let wsEpoch = 0;
   let lastWsResetEpoch = 0;
   let socketEpoch = 0;
+  let refreshSeq = 0;
+  let latestAcceptedRefreshSeq = 0;
   let writeCount = 0;
+  let completedWriteCount = 0;
 
   function send(message: WsClientMessage) {
     if (socket?.readyState === WebSocket.OPEN) {
@@ -103,23 +108,113 @@ export function createSession(id: string) {
     setFuture(replace);
   }
 
+  function rebaseDispatchedHead(baseDoc: BoardDocument) {
+    const head = pending[0];
+    if (head?.dispatched && !head.echoed && head.kind === 'commit' && head.entryId) {
+      try {
+        const existing = entriesById.get(head.entryId);
+        if (existing) {
+          updateStoredEntry({
+            ...existing,
+            before: baseDoc,
+            after: applyChangeToDoc(baseDoc, head.change),
+          });
+        }
+      } catch {
+        // Ignore if head.change conflicts with baseDoc; drainPending handles rejection.
+      }
+    }
+  }
+
   function applyServerState(doc: BoardDocument) {
     server = doc;
     display(pending.length ? projectPendingState(server).doc : server);
   }
 
   async function refresh() {
+    const seq = ++refreshSeq;
     const epoch = wsEpoch;
     const writes = writeCount;
+    const completedWrites = completedWriteCount;
+    const refreshConnEpoch = socketEpoch;
+    const headAtStart = pending[0];
+    const pendingMutationId =
+      headAtStart?.dispatched && headAtStart.mutationId ? headAtStart.mutationId : undefined;
+    const headers = pendingMutationId
+      ? { 'X-WB-Pending-Mutation-Id': pendingMutationId }
+      : undefined;
     try {
-      const state = await api(url, BoardStateResponseSchema);
+      const state = await api(url, BoardStateResponseSchema, 'GET', undefined, headers);
+      if (seq < latestAcceptedRefreshSeq) return;
       if (!board() && !selectionDirty) setSelection(state.selectedIds);
       // Accept unconditionally when no WS broadcast or write occurred during the GET
       // (supporting external cloud-sync replacements that lower or omit `revision`),
       // while ignoring stale in-flight GETs that raced with a live WS update or write.
       if (!server || (wsEpoch === epoch && writeCount === writes)) {
+        latestAcceptedRefreshSeq = seq;
+        const rev = getBoardRevision(state.board);
+        const prevBoard = lastWsBoard ?? server;
+        const changedFromPrev =
+          prevBoard !== undefined &&
+          (rev !== getBoardRevision(prevBoard) || !deepEqual(state.board, prevBoard));
+        const isReset =
+          prevBoard !== undefined &&
+          (rev < getBoardRevision(prevBoard) ||
+            (rev === getBoardRevision(prevBoard) && !deepEqual(state.board, prevBoard)));
+
+        const currentHead = pending[0];
+        const applied =
+          currentHead &&
+          currentHead === headAtStart &&
+          pendingMutationId !== undefined &&
+          state.appliedMutation?.mutationId === pendingMutationId
+            ? state.appliedMutation
+            : undefined;
+
+        if (applied && currentHead) {
+          currentHead.echoed = true;
+          if (currentHead.kind === 'commit' && currentHead.entryId) {
+            const existing = entriesById.get(currentHead.entryId);
+            if (existing) {
+              updateStoredEntry({
+                ...existing,
+                before: applied.previousBoard,
+                after: applied.board,
+              });
+            }
+          }
+        } else {
+          if (
+            currentHead &&
+            currentHead === headAtStart &&
+            currentHead.dispatched &&
+            !currentHead.echoed &&
+            socketEpoch === refreshConnEpoch
+          ) {
+            currentHead.confirmedSocketEpoch = refreshConnEpoch;
+          }
+          rebaseDispatchedHead(state.board);
+        }
+
+        const isPostAppliedReset =
+          applied !== undefined &&
+          (rev < getBoardRevision(applied.board) ||
+            (rev === getBoardRevision(applied.board) && !deepEqual(state.board, applied.board)));
+
+        if (changedFromPrev || applied !== undefined) {
+          wsEpoch++;
+          if (isReset || isPostAppliedReset) {
+            lastWsResetEpoch = wsEpoch;
+          }
+        }
         lastWsBoard = state.board;
         applyServerState(state.board);
+      } else if (
+        wsEpoch === epoch &&
+        completedWriteCount === completedWrites &&
+        pending[0]?.dispatched
+      ) {
+        void refresh();
       }
     } catch (err) {
       setError(errorMessage(err));
@@ -172,22 +267,6 @@ export function createSession(id: string) {
             head.mutationId !== undefined &&
             message.mutationId === head.mutationId,
           );
-          const rebaseDispatchedHead = (baseDoc: BoardDocument) => {
-            if (head?.dispatched && !head.echoed && head.kind === 'commit' && head.entryId) {
-              try {
-                const existing = entriesById.get(head.entryId);
-                if (existing) {
-                  updateStoredEntry({
-                    ...existing,
-                    before: baseDoc,
-                    after: applyChangeToDoc(baseDoc, head.change),
-                  });
-                }
-              } catch {
-                // Ignore if head.change conflicts with baseDoc; drainPending handles rejection.
-              }
-            }
-          };
 
           if (isOwnEcho && head) {
             head.echoed = true;
@@ -319,13 +398,13 @@ export function createSession(id: string) {
         continue;
       }
       const epoch = wsEpoch;
-      const connEpoch = socketEpoch;
       writeCount++;
       const mutationId = nanoid(10);
       const headers = { 'X-WB-Mutation-Id': mutationId };
       try {
         item.dispatched = true;
         item.mutationId = mutationId;
+        item.confirmedSocketEpoch = socketEpoch;
         if (item.kind === 'commit' && item.entryId && preDispatchServer) {
           const existing = entriesById.get(item.entryId);
           if (existing) {
@@ -358,7 +437,8 @@ export function createSession(id: string) {
           }
         }
 
-        const executedAfterReset = !item.echoed && socketEpoch === connEpoch;
+        completedWriteCount++;
+        const executedAfterReset = !item.echoed && socketEpoch === item.confirmedSocketEpoch;
         if (
           !server ||
           wsEpoch === epoch ||
@@ -368,6 +448,7 @@ export function createSession(id: string) {
           server = result.board;
         }
       } catch (err) {
+        completedWriteCount++;
         setError(errorMessage(err));
         const remainingCommits = new Set<string>();
         for (const queued of pending.slice(1)) {

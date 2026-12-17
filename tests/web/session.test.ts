@@ -1695,5 +1695,217 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     expect(inflightResetBoard.project).toBe('a');
     expect(inflightResetSession.board()?.project).toBe('a');
+    disposeInflightReset();
+
+    // Case I: WebSocket disconnects while 'c' PATCH is held before server execution, board changes to
+    // project 'b' (tested at BOTH lower revision 2 and higher revision 7), socket reconnects and refresh GET
+    // completes, Undo displays 'b', 'c' executes and delivers tagged WS echo while HTTP response is held,
+    // and user explicitly saves ('Updated', 'a') or ('Initial', 'a') -> MUST persist 'a' (never 'b')!
+    for (const remoteRev of [2, 7] as const) {
+      for (const nextTitle of ['Updated', 'Initial'] as const) {
+        let reconnBoard: BoardDocument = {
+          ...createBoardDocument({ title: 'Initial', project: 'a' }),
+          revision: 6,
+        };
+        const appliedOnServer = new Map<
+          string,
+          { previousBoard: BoardDocument; board: BoardDocument }
+        >();
+        let releasePatchToServer: (() => void) | undefined;
+        let releasePatchResponse: (() => void) | undefined;
+        let reconnCMutId: string | undefined;
+
+        const { sockets: reconnSockets } = installBrowserEnv(async (_url, init) => {
+          if (init?.method === 'PATCH') {
+            const rawBody = typeof init.body === 'string' ? init.body : '{}';
+            const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+            const mutId = readMutationHeader(init);
+            if (patch.project === 'c') {
+              reconnCMutId = mutId;
+              await new Promise<void>((resolve) => {
+                releasePatchToServer = resolve;
+              });
+              const previousBoard = reconnBoard;
+              reconnBoard = applyBoardMetaPatch(reconnBoard, patch);
+              const executedBoard = reconnBoard;
+              if (mutId) appliedOnServer.set(mutId, { previousBoard, board: executedBoard });
+              reconnSockets.at(-1)?.onmessage?.({
+                data: JSON.stringify({
+                  type: 'board:updated',
+                  board: executedBoard,
+                  mutationId: mutId,
+                }),
+              });
+              flush();
+              await new Promise<void>((resolve) => {
+                releasePatchResponse = resolve;
+              });
+              return new Response(JSON.stringify({ board: executedBoard, previousBoard }), {
+                status: 200,
+              });
+            }
+            const previousBoard = reconnBoard;
+            reconnBoard = applyBoardMetaPatch(reconnBoard, patch);
+            if (mutId) appliedOnServer.set(mutId, { previousBoard, board: reconnBoard });
+            return new Response(JSON.stringify({ board: reconnBoard, previousBoard }), {
+              status: 200,
+            });
+          }
+          const pendingHeader =
+            init?.headers && !Array.isArray(init.headers) && !(init.headers instanceof Headers)
+              ? init.headers['X-WB-Pending-Mutation-Id']
+              : undefined;
+          const match = pendingHeader ? appliedOnServer.get(pendingHeader) : undefined;
+          return new Response(
+            JSON.stringify({
+              board: reconnBoard,
+              selectedIds: [],
+              ...(match && pendingHeader
+                ? { appliedMutation: { mutationId: pendingHeader, ...match } }
+                : {}),
+            }),
+            { status: 200 },
+          );
+        });
+
+        let disposeReconn!: () => void;
+        const reconnSession = createRoot((d) => {
+          disposeReconn = d;
+          return createSession(reconnBoard.id);
+        });
+        onTestFinished(() => disposeReconn());
+        flush();
+
+        for (let i = 0; i < 50 && !reconnSession.board(); i++) await sleep(10);
+        reconnSockets[0]?.onopen?.();
+        await sleep(10);
+
+        // 1. Submit 'c', holding PATCH before server execution
+        reconnSession.rename('Initial', 'c');
+        for (let i = 0; i < 50 && !releasePatchToServer; i++) await sleep(5);
+
+        // 2. Disconnect WebSocket, replace board with project 'b' at rev 2 or rev 7, then reconnect!
+        reconnSockets[0]?.onclose?.();
+        reconnBoard = {
+          ...reconnBoard,
+          project: 'b',
+          revision: remoteRev,
+        };
+        // Wait for reconnect timer (500ms) or trigger new socket open immediately once created
+        for (let i = 0; i < 80 && reconnSockets.length < 2; i++) await sleep(10);
+        reconnSockets[1]?.onopen?.();
+        await sleep(25);
+
+        // 3. Undo displays 'b'
+        reconnSession.travel(false);
+        expect(reconnSession.board()?.project).toBe('b');
+
+        // 4. Release 'c' PATCH to execute on server and deliver tagged WS echo while holding HTTP response
+        releasePatchToServer?.();
+        for (let i = 0; i < 50 && !releasePatchResponse; i++) await sleep(5);
+
+        // Projection after echo + pending Undo must STILL be 'b' (never stale 'a')!
+        expect(reconnCMutId).toBeDefined();
+        expect(reconnSession.board()?.project).toBe('b');
+
+        // 5. Submit BoardForm with (nextTitle, 'a'), then release HTTP response
+        reconnSession.rename(nextTitle, 'a');
+        expect(reconnSession.board()).toMatchObject({ title: nextTitle, project: 'a' });
+
+        releasePatchResponse?.();
+        for (let i = 0; i < 80 && reconnBoard.project !== 'a'; i++) await sleep(10);
+        await sleep(20);
+
+        expect(reconnBoard).toMatchObject({ title: nextTitle, project: 'a' });
+        expect(reconnSession.board()).toMatchObject({ title: nextTitle, project: 'a' });
+        disposeReconn();
+      }
+    }
+
+    // Case J: 'c' executes on server while WS disconnects (holding 'c' HTTP response), external reset
+    // replaces board with 'b' at revision 2, WS reconnects & refresh GET completes with appliedMutation,
+    // and then 'c' stale HTTP response arrives -> must NOT overwrite 'b' with stale 'c'!
+    let staleHttpBoard: BoardDocument = {
+      ...createBoardDocument({ title: 'Initial', project: 'a' }),
+      revision: 6,
+    };
+    const staleApplied = new Map<string, { previousBoard: BoardDocument; board: BoardDocument }>();
+    let releaseStaleHttp: (() => void) | undefined;
+
+    const { sockets: staleHttpSockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        const mutId = readMutationHeader(init);
+        const previousBoard = staleHttpBoard;
+        staleHttpBoard = applyBoardMetaPatch(staleHttpBoard, patch);
+        const executedBoard = staleHttpBoard;
+        if (mutId) staleApplied.set(mutId, { previousBoard, board: executedBoard });
+        await new Promise<void>((resolve) => {
+          releaseStaleHttp = resolve;
+        });
+        return new Response(JSON.stringify({ board: executedBoard, previousBoard }), {
+          status: 200,
+        });
+      }
+      const pendingHeader =
+        init?.headers && !Array.isArray(init.headers) && !(init.headers instanceof Headers)
+          ? init.headers['X-WB-Pending-Mutation-Id']
+          : undefined;
+      const match = pendingHeader ? staleApplied.get(pendingHeader) : undefined;
+      return new Response(
+        JSON.stringify({
+          board: staleHttpBoard,
+          selectedIds: [],
+          ...(match && pendingHeader
+            ? { appliedMutation: { mutationId: pendingHeader, ...match } }
+            : {}),
+        }),
+        { status: 200 },
+      );
+    });
+
+    let disposeStaleHttp!: () => void;
+    const staleHttpSession = createRoot((d) => {
+      disposeStaleHttp = d;
+      return createSession(staleHttpBoard.id);
+    });
+    onTestFinished(() => disposeStaleHttp());
+    flush();
+
+    for (let i = 0; i < 50 && !staleHttpSession.board(); i++) await sleep(10);
+    staleHttpSockets[0]?.onopen?.();
+    await sleep(10);
+
+    staleHttpSession.rename('Initial', 'c');
+    for (let i = 0; i < 50 && !releaseStaleHttp; i++) await sleep(5);
+
+    // WS disconnects, external reset replaces disk with project 'b' at rev 2, and WS reconnects!
+    staleHttpSockets[0]?.onclose?.();
+    staleHttpBoard = {
+      ...staleHttpBoard,
+      title: 'Synced Reset',
+      project: 'b',
+      revision: 2,
+    };
+    for (let i = 0; i < 80 && staleHttpSockets.length < 2; i++) await sleep(10);
+    staleHttpSockets[1]?.onopen?.();
+    await sleep(25);
+
+    expect(staleHttpSession.board()).toMatchObject({
+      title: 'Synced Reset',
+      project: 'b',
+      revision: 2,
+    });
+
+    // Stale HTTP response for rev 7 ('c') arrives late -> must NOT clobber rev 2 ('b')!
+    releaseStaleHttp?.();
+    await sleep(30);
+
+    expect(staleHttpSession.board()).toMatchObject({
+      title: 'Synced Reset',
+      project: 'b',
+      revision: 2,
+    });
   });
 });

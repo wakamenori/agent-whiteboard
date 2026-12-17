@@ -321,9 +321,16 @@ export const BoardSummarySchema = z.object({
   elementCount: z.number().int().nonnegative(),
 });
 
+export const AppliedMutationSnapshotSchema = z.object({
+  mutationId: z.string(),
+  previousBoard: BoardDocumentSchema,
+  board: BoardDocumentSchema,
+});
+
 export const BoardStateResponseSchema = z.object({
   board: BoardDocumentSchema,
   selectedIds: z.array(ElementIdSchema),
+  appliedMutation: AppliedMutationSnapshotSchema.optional(),
 });
 
 export const HealthResponseSchema = z.object({

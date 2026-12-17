@@ -835,4 +835,66 @@ describe('dataDir lifetime lock and revision compatibility', () => {
       childAlive = false;
     },
   );
+
+  it('reports appliedMutation on GET /api/boards/:id only when X-WB-Pending-Mutation-Id matches an applied write', async () => {
+    const server = await startTestServer();
+    const created = await fetch(`${server.url}/api/boards`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Mutation Check', project: 'a' }),
+    });
+    const { board: initial } = (await created.json()) as { board: BoardDocument };
+
+    // Plain GET (used by `wb get`) never includes appliedMutation
+    const plainRes = await fetch(`${server.url}/api/boards/${initial.id}`);
+    const plainJson = (await plainRes.json()) as Record<string, unknown>;
+    expect(Object.keys(plainJson).sort()).toEqual(['board', 'selectedIds']);
+
+    // Unknown pending mutation ID omits appliedMutation
+    const unappliedRes = await fetch(`${server.url}/api/boards/${initial.id}`, {
+      headers: { 'X-WB-Pending-Mutation-Id': 'mut_not_applied' },
+    });
+    const unappliedJson = (await unappliedRes.json()) as Record<string, unknown>;
+    expect(unappliedJson.appliedMutation).toBeUndefined();
+
+    // Apply PATCH with X-WB-Mutation-Id, then overwrite board file externally at lower revision
+    const patchRes = await fetch(`${server.url}/api/boards/${initial.id}`, {
+      method: 'PATCH',
+      headers: {
+        'content-type': 'application/json',
+        'X-WB-Mutation-Id': 'mut_c_123',
+      },
+      body: JSON.stringify({ project: 'c' }),
+    });
+    const patched = (await patchRes.json()) as {
+      board: BoardDocument;
+      previousBoard: BoardDocument;
+    };
+    expect(patched.previousBoard.project).toBe('a');
+    expect(patched.board.project).toBe('c');
+
+    const boardFile = path.join(server.dataDir, 'boards', `${initial.id}.json`);
+    const resetDoc: BoardDocument = {
+      ...initial,
+      title: 'External Lower Rev',
+      project: 'b',
+      revision: 1,
+    };
+    await writeFile(boardFile, JSON.stringify(resetDoc, null, 2));
+
+    const checkRes = await fetch(`${server.url}/api/boards/${initial.id}`, {
+      headers: { 'X-WB-Pending-Mutation-Id': 'mut_c_123' },
+    });
+    const checkState = BoardStateResponseSchema.parse(await checkRes.json());
+    expect(checkState.board).toMatchObject({
+      title: 'External Lower Rev',
+      project: 'b',
+      revision: 1,
+    });
+    expect(checkState.appliedMutation).toEqual({
+      mutationId: 'mut_c_123',
+      previousBoard: patched.previousBoard,
+      board: patched.board,
+    });
+  });
 });
