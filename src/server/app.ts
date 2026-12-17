@@ -179,14 +179,14 @@ export async function createWhiteboardServer(
           return ok(boardState(requireBoard(await store.get(id), id)));
         case 'PATCH ': {
           const patch = UpdateBoardMetaInputSchema.parse(await readJson(req));
-          const board = requireBoard(await store.updateMeta(id, patch), id);
-          watcher?.noteLocalChange(board.id, board);
-          hub.broadcastBoardUpdated(board);
-          return ok({ board });
+          const updated = requireBoard(await store.updateMetaWithPrevious(id, patch), id);
+          watcher?.noteLocalChange(updated.board.id, updated.board);
+          hub.broadcastBoardUpdated(updated.board);
+          return ok(updated);
         }
         case 'POST /operations': {
           const { operations } = ApplyOperationsInputSchema.parse(await readJson(req));
-          const result = requireBoard(await store.applyOperations(id, operations), id);
+          const result = requireBoard(await store.applyOperationsWithPrevious(id, operations), id);
           watcher?.noteLocalChange(result.board.id, result.board);
           hub.broadcastBoardUpdated(result.board);
           return ok(result);

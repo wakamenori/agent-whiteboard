@@ -218,7 +218,10 @@ describe('REST API', () => {
 
     expect(await call(url, 'PATCH', `/api/boards/${id}`, { title: 'Plan B' })).toMatchObject({
       status: 200,
-      body: { board: { id, title: 'Plan B', project: 'alpha' } },
+      body: {
+        board: { id, title: 'Plan B', project: 'alpha' },
+        previousBoard: { id, title: 'Plan', project: 'alpha' },
+      },
     });
     const read = await call(url, 'GET', `/api/boards/${id}`);
     expect(BoardStateResponseSchema.parse(read.body)).toMatchObject({

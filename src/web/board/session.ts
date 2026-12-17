@@ -23,13 +23,10 @@ type Entry = {
   before: BoardDocument;
   after: BoardDocument;
   metadata: boolean;
-  appliedRevision?: number;
 };
 type PendingCommit = { kind: 'commit'; change: Change; entryId?: string };
 type HistoryTravel = { kind: 'travel'; entryId: string; redo: boolean };
 type PendingItem = PendingCommit | HistoryTravel;
-
-const MAX_TRACKED_REVISIONS = 64;
 
 function isEmptyChange(change: Change): boolean {
   return Array.isArray(change) ? change.length === 0 : Object.keys(change).length === 0;
@@ -61,11 +58,9 @@ export function createSession(id: string) {
   const [past, setPast] = createSignal<Entry[]>([]);
   const [future, setFuture] = createSignal<Entry[]>([]);
   const entriesById = new Map<string, Entry>();
-  const serverByRevision = new Map<number, BoardDocument>();
-  const revisionWaiters = new Map<number, Set<() => void>>();
   const pending: PendingItem[] = [];
   let server: BoardDocument | undefined;
-  let lastWsRevision: number | undefined;
+  let lastWsBoard: BoardDocument | undefined;
   let socket: WebSocket | undefined;
   let closed = false;
   let retry = 500;
@@ -103,53 +98,6 @@ export function createSession(id: string) {
     setFuture(replace);
   }
 
-  function recordServerSnapshot(doc: BoardDocument) {
-    const rev = getBoardRevision(doc);
-    serverByRevision.set(rev, doc);
-    while (serverByRevision.size > MAX_TRACKED_REVISIONS) {
-      const oldest = serverByRevision.keys().next().value;
-      if (oldest === undefined) break;
-      serverByRevision.delete(oldest);
-    }
-    const waiters = revisionWaiters.get(rev);
-    if (waiters) {
-      revisionWaiters.delete(rev);
-      for (const wake of waiters) wake();
-    }
-    // If an HTTP write response at revision `rev + 1` arrived ahead of the WebSocket
-    // broadcast for predecessor `rev`, rebase that entry's `before` onto `doc` now.
-    for (const entry of entriesById.values()) {
-      if (entry.appliedRevision === rev + 1) {
-        updateStoredEntry({ ...entry, before: doc });
-      }
-    }
-  }
-
-  function waitForServerRevision(rev: number, timeoutMs = 80): Promise<void> {
-    if (serverByRevision.has(rev) || socket?.readyState !== WebSocket.OPEN) {
-      return Promise.resolve();
-    }
-    return new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timerId);
-        const set = revisionWaiters.get(rev);
-        set?.delete(finish);
-        if (set?.size === 0) revisionWaiters.delete(rev);
-        resolve();
-      };
-      const timerId = window.setTimeout(finish, timeoutMs);
-      let set = revisionWaiters.get(rev);
-      if (!set) {
-        set = new Set();
-        revisionWaiters.set(rev, set);
-      }
-      set.add(finish);
-    });
-  }
-
   function applyServerState(doc: BoardDocument) {
     server = doc;
     display(pending.length ? projectPendingState(server).doc : server);
@@ -165,8 +113,7 @@ export function createSession(id: string) {
       // (supporting external cloud-sync replacements that lower or omit `revision`),
       // while ignoring stale in-flight GETs that raced with a live WS update or write.
       if (!server || (wsEpoch === epoch && writeCount === writes)) {
-        lastWsRevision = getBoardRevision(state.board);
-        recordServerSnapshot(state.board);
+        lastWsBoard = state.board;
         applyServerState(state.board);
       }
     } catch (err) {
@@ -206,29 +153,21 @@ export function createSession(id: string) {
           wsEpoch++;
           const rev = getBoardRevision(message.board);
           const isExternalReset =
-            lastWsRevision !== undefined
-              ? rev < lastWsRevision ||
-                (rev === lastWsRevision &&
-                  server !== undefined &&
-                  getBoardRevision(server) === rev &&
-                  !deepEqual(message.board, server))
+            lastWsBoard !== undefined
+              ? rev < getBoardRevision(lastWsBoard) ||
+                (rev === getBoardRevision(lastWsBoard) && !deepEqual(message.board, lastWsBoard))
               : server !== undefined &&
                 (rev < getBoardRevision(server) ||
                   (rev === getBoardRevision(server) && !deepEqual(message.board, server)));
-          lastWsRevision = rev;
+          lastWsBoard = message.board;
 
           if (isExternalReset) {
             lastWsResetEpoch = wsEpoch;
-            serverByRevision.clear();
-            recordServerSnapshot(message.board);
             applyServerState(message.board);
-          } else {
-            recordServerSnapshot(message.board);
-            if (!server || rev >= getBoardRevision(server)) {
-              applyServerState(message.board);
-            } else if (pending.length) {
-              display(projectPendingState(server).doc);
-            }
+          } else if (!server || rev >= getBoardRevision(server)) {
+            applyServerState(message.board);
+          } else if (pending.length) {
+            display(projectPendingState(server).doc);
           }
         }
       } else if (message.boardId === id) {
@@ -251,10 +190,6 @@ export function createSession(id: string) {
     return () => {
       closed = true;
       window.clearTimeout(timer);
-      for (const waiters of revisionWaiters.values()) {
-        for (const wake of waiters) wake();
-      }
-      revisionWaiters.clear();
       socket?.close();
       window.removeEventListener('focus', focus);
     };
@@ -300,9 +235,7 @@ export function createSession(id: string) {
         if (item.kind === 'commit' && item.entryId) {
           const existing = simulated.get(item.entryId);
           if (existing) {
-            const pred = sameBoardContent(next, acc)
-              ? (serverByRevision.get(getBoardRevision(acc) - 1) ?? existing.before)
-              : acc;
+            const pred = sameBoardContent(next, acc) ? existing.before : acc;
             simulated.set(item.entryId, { ...existing, before: pred, after: next });
           }
         }
@@ -327,7 +260,6 @@ export function createSession(id: string) {
         continue;
       }
       const epoch = wsEpoch;
-      const resetBefore = lastWsResetEpoch;
       writeCount++;
       try {
         if (item.kind === 'commit' && item.entryId && preDispatchServer) {
@@ -346,30 +278,19 @@ export function createSession(id: string) {
             })
           : await api(url, UpdateBoardResponseSchema, 'PATCH', change);
 
-        if (lastWsResetEpoch === resetBefore) {
-          recordServerSnapshot(result.board);
-          if (item.kind === 'commit' && item.entryId) {
-            const appliedRev = getBoardRevision(result.board);
-            if (
-              preDispatchServer &&
-              appliedRev > getBoardRevision(preDispatchServer) + 1 &&
-              !serverByRevision.has(appliedRev - 1)
-            ) {
-              await waitForServerRevision(appliedRev - 1);
-            }
-            const existing = entriesById.get(item.entryId);
-            if (existing) {
-              const inFlightPredecessor =
-                server && getBoardRevision(server) < appliedRev ? server : preDispatchServer;
-              const predecessor =
-                serverByRevision.get(appliedRev - 1) ?? inFlightPredecessor ?? existing.before;
-              updateStoredEntry({
-                ...existing,
-                before: predecessor,
-                after: result.board,
-                appliedRevision: appliedRev,
-              });
-            }
+        if (item.kind === 'commit' && item.entryId) {
+          const existing = entriesById.get(item.entryId);
+          if (existing) {
+            const inFlightPredecessor =
+              server && getBoardRevision(server) < getBoardRevision(result.board)
+                ? server
+                : preDispatchServer;
+            const predecessor = result.previousBoard ?? inFlightPredecessor ?? existing.before;
+            updateStoredEntry({
+              ...existing,
+              before: predecessor,
+              after: result.board,
+            });
           }
         }
 

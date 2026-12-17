@@ -344,10 +344,12 @@ export const CreateBoardResponseSchema = z.object({
 
 export const UpdateBoardResponseSchema = z.object({
   board: BoardDocumentSchema,
+  previousBoard: BoardDocumentSchema.optional(),
 });
 
 export const ApplyOperationsResponseSchema = z.object({
   board: BoardDocumentSchema,
+  previousBoard: BoardDocumentSchema.optional(),
   createdIds: z.array(ElementIdSchema),
   deletedIds: z.array(ElementIdSchema),
 });

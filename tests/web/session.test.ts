@@ -1072,13 +1072,12 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     }
   });
 
-  it('restores remote project b even when T1 HTTP response precedes remote b WS broadcast or an earlier write fails', async () => {
-    // Case A: T1 HTTP response (rev 2) arrives BEFORE WS broadcast for remote b (rev 3),
-    // so c (rev 4) dispatches while client server is still rev 2 ('a'), and WS rev 3 ('b')
-    // arrives AFTER c's HTTP response (rev 4) — tested for both queued Undo and subsequent Undo!
-    for (const undoMode of ['queued', 'subsequent'] as const) {
+  it('restores remote project b even when WS delivery is delayed by 220ms, an earlier write fails, or lower-revision cloud-sync reuses revision numbers', async () => {
+    // Case A: T1 HTTP response arrives BEFORE WS broadcast for remote b, and WS broadcasts are
+    // delayed by 220ms (> any short client timer) while PATCH responses include `previousBoard`.
+    for (const undoMode of ['queued', 'subsequent-before-ws'] as const) {
       let serverBoard = createBoardDocument({ title: 'Initial', project: 'a' });
-      let delayedRemoteB: BoardDocument | undefined;
+      let delayedFrames: BoardDocument[] = [];
       let unblockT1: (() => void) | undefined;
 
       const { sockets } = installBrowserEnv(async (_url, init) => {
@@ -1089,26 +1088,33 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
             await new Promise<void>((resolve) => {
               unblockT1 = resolve;
             });
+            const prevT1 = serverBoard;
             serverBoard = applyBoardMetaPatch(serverBoard, patch);
             const t1Response = serverBoard;
-            // Remote 'b' executes on server right after T1, while its WS packet is delayed until after 'c' responds!
+            // Remote 'b' executes on server right after T1; its WS frame is delayed by 220ms!
             serverBoard = applyBoardMetaPatch(serverBoard, { project: 'b' });
-            delayedRemoteB = serverBoard;
-            return new Response(JSON.stringify({ board: t1Response }), { status: 200 });
+            delayedFrames.push(serverBoard);
+            return new Response(JSON.stringify({ board: t1Response, previousBoard: prevT1 }), {
+              status: 200,
+            });
           }
+          const previousBoard = serverBoard;
           serverBoard = applyBoardMetaPatch(serverBoard, patch);
           const resp = serverBoard;
-          if (patch.project === 'c' && delayedRemoteB) {
-            const broadcastB = delayedRemoteB;
-            delayedRemoteB = undefined;
+          delayedFrames.push(resp);
+          if (patch.project === 'c') {
+            const toDeliver = [...delayedFrames];
+            delayedFrames = [];
             setTimeout(() => {
-              sockets[0]?.onmessage?.({
-                data: JSON.stringify({ type: 'board:updated', board: broadcastB }),
-              });
+              for (const frame of toDeliver) {
+                sockets[0]?.onmessage?.({
+                  data: JSON.stringify({ type: 'board:updated', board: frame }),
+                });
+              }
               flush();
-            }, 5);
+            }, 220);
           }
-          return new Response(JSON.stringify({ board: resp }), { status: 200 });
+          return new Response(JSON.stringify({ board: resp, previousBoard }), { status: 200 });
         }
         return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), {
           status: 200,
@@ -1135,14 +1141,16 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       }
       unblockT1?.();
 
-      if (undoMode === 'subsequent') {
-        for (let i = 0; i < 50 && serverBoard.project !== 'c'; i++) await sleep(10);
-        await sleep(20);
+      if (undoMode === 'subsequent-before-ws') {
+        // Trigger Undo BEFORE the 220ms delayed WebSocket frames arrive!
+        for (let i = 0; i < 50 && serverBoard.project !== 'c'; i++) await sleep(5);
+        await sleep(15);
         session.travel(false);
       }
 
       for (let i = 0; i < 80 && serverBoard.project !== 'b'; i++) await sleep(10);
-      await sleep(20);
+      // Wait past the 220ms delayed WS delivery to confirm late WS frames do not overwrite 'b' with 'c'
+      await sleep(260);
 
       expect(serverBoard).toMatchObject({ title: 'T1', project: 'b' });
       expect(session.board()).toMatchObject({ title: 'T1', project: 'b' });
@@ -1163,8 +1171,9 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       if (init?.method === 'PATCH') {
         const rawBody = typeof init.body === 'string' ? init.body : '{}';
         const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        const previousBoard = serverBoard;
         serverBoard = applyBoardMetaPatch(serverBoard, patch);
-        return new Response(JSON.stringify({ board: serverBoard }), { status: 200 });
+        return new Response(JSON.stringify({ board: serverBoard, previousBoard }), { status: 200 });
       }
       return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
     });
@@ -1191,5 +1200,61 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     expect(serverBoard.project).toBe('b');
     expect(session.board()?.project).toBe('b');
+    dispose();
+
+    // Case C: Lower-revision cloud-sync reset reuses revision numbers without corrupting older Undo entries
+    let resetBoard: BoardDocument = {
+      ...createBoardDocument({ title: 'T0', project: 'a' }),
+      revision: 3,
+    };
+    const { sockets: resetSockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        const previousBoard = resetBoard;
+        resetBoard = applyBoardMetaPatch(resetBoard, patch);
+        return new Response(JSON.stringify({ board: resetBoard, previousBoard }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: resetBoard, selectedIds: [] }), { status: 200 });
+    });
+
+    let disposeReset!: () => void;
+    const resetSession = createRoot((d) => {
+      disposeReset = d;
+      return createSession(resetBoard.id);
+    });
+    onTestFinished(() => disposeReset());
+    flush();
+
+    for (let i = 0; i < 50 && !resetSession.board(); i++) await sleep(10);
+
+    // Older title-only edit at revision 3 -> 4 (project remains 'a')
+    resetSession.rename('T1', 'a');
+    for (let i = 0; i < 50 && resetBoard.title !== 'T1'; i++) await sleep(10);
+    await sleep(10);
+
+    // Lower-revision cloud-sync reset back down to revision 2 (project 'a'), then remote/local edits reuse rev 3 ('c')!
+    resetBoard = { ...resetBoard, title: 'T1', project: 'a', revision: 2 };
+    resetSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: resetBoard }),
+    });
+    flush();
+
+    // Project change 'a' -> 'c' now produces revision 3 (reusing revision 3, which was predecessor of older rev 4!)
+    resetSession.rename('T1', 'c');
+    for (let i = 0; i < 50 && resetBoard.project !== 'c'; i++) await sleep(10);
+    resetSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: resetBoard }),
+    });
+    flush();
+
+    // Undo project change ('c' -> 'a'), then Undo older title-only change ('T1' -> 'T0'): project MUST stay 'a', never 'c'!
+    resetSession.travel(false);
+    resetSession.travel(false);
+    for (let i = 0; i < 50 && resetBoard.title !== 'T0'; i++) await sleep(10);
+    await sleep(20);
+
+    expect(resetBoard).toMatchObject({ title: 'T0', project: 'a' });
+    expect(resetSession.board()).toMatchObject({ title: 'T0', project: 'a' });
   });
 });

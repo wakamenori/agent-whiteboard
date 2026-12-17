@@ -101,14 +101,13 @@ const commands: Record<string, Command> = {
       return Array.isArray(input) ? { operations: input } : input;
     },
     async run({ client, boardId }, input) {
-      print(
-        await client.request(
-          'POST',
-          `${boardPath(boardId)}/operations`,
-          ApplyOperationsResponseSchema,
-          input,
-        ),
+      const { board, createdIds, deletedIds } = await client.request(
+        'POST',
+        `${boardPath(boardId)}/operations`,
+        ApplyOperationsResponseSchema,
+        input,
       );
+      print({ board, createdIds, deletedIds });
     },
   },
   layout: {
@@ -126,14 +125,13 @@ const commands: Record<string, Command> = {
       return { operations: [{ op: 'layout', mode, direction, sectionId: section, gap: gapPx }] };
     },
     async run({ client, boardId }, input) {
-      print(
-        await client.request(
-          'POST',
-          `${boardPath(boardId)}/operations`,
-          ApplyOperationsResponseSchema,
-          input,
-        ),
+      const { board, createdIds, deletedIds } = await client.request(
+        'POST',
+        `${boardPath(boardId)}/operations`,
+        ApplyOperationsResponseSchema,
+        input,
       );
+      print({ board, createdIds, deletedIds });
     },
   },
   delete: {
