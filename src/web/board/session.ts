@@ -32,7 +32,14 @@ type PendingCommit = {
   dispatched?: boolean;
   echoed?: boolean;
 };
-type HistoryTravel = { kind: 'travel'; entryId: string; redo: boolean };
+type HistoryTravel = {
+  kind: 'travel';
+  entryId: string;
+  redo: boolean;
+  mutationId?: string;
+  dispatched?: boolean;
+  echoed?: boolean;
+};
 type PendingItem = PendingCommit | HistoryTravel;
 
 function isEmptyChange(change: Change): boolean {
@@ -44,16 +51,6 @@ function applyChangeToDoc(doc: BoardDocument, change: Change): BoardDocument {
   return Array.isArray(change)
     ? applyOperations(doc, change).board
     : applyBoardMetaPatch(doc, change);
-}
-
-function sameBoardContent(a: BoardDocument, b: BoardDocument): boolean {
-  return (
-    a.title === b.title &&
-    (a.project ?? null) === (b.project ?? null) &&
-    deepEqual(a.elements, b.elements) &&
-    deepEqual(a.properties, b.properties) &&
-    deepEqual(a.labels, b.labels)
-  );
 }
 
 export function createSession(id: string) {
@@ -75,6 +72,7 @@ export function createSession(id: string) {
   let selectionDirty = false;
   let wsEpoch = 0;
   let lastWsResetEpoch = 0;
+  let socketEpoch = 0;
   let writeCount = 0;
 
   function send(message: WsClientMessage) {
@@ -167,42 +165,61 @@ export function createSession(id: string) {
                 (rev < getBoardRevision(server) ||
                   (rev === getBoardRevision(server) && !deepEqual(message.board, server)));
 
-          if (isExternalReset) {
+          const head = pending[0];
+          const isOwnEcho = Boolean(
+            head?.dispatched &&
+            !head.echoed &&
+            head.mutationId !== undefined &&
+            message.mutationId === head.mutationId,
+          );
+          const rebaseDispatchedHead = (baseDoc: BoardDocument) => {
+            if (head?.dispatched && !head.echoed && head.kind === 'commit' && head.entryId) {
+              try {
+                const existing = entriesById.get(head.entryId);
+                if (existing) {
+                  updateStoredEntry({
+                    ...existing,
+                    before: baseDoc,
+                    after: applyChangeToDoc(baseDoc, head.change),
+                  });
+                }
+              } catch {
+                // Ignore if head.change conflicts with baseDoc; drainPending handles rejection.
+              }
+            }
+          };
+
+          if (isOwnEcho && head) {
+            head.echoed = true;
+            if (head.kind === 'commit' && head.entryId) {
+              const existing = entriesById.get(head.entryId);
+              if (existing) updateStoredEntry({ ...existing, after: message.board });
+            }
+            if (isExternalReset) {
+              lastWsBoard = message.board;
+              lastWsResetEpoch = wsEpoch;
+              applyServerState(message.board);
+            } else {
+              if (!lastWsBoard || rev > getBoardRevision(lastWsBoard)) {
+                lastWsBoard = message.board;
+              }
+              if (!server || rev >= getBoardRevision(server)) {
+                applyServerState(message.board);
+              } else if (pending.length) {
+                display(projectPendingState(server).doc);
+              }
+            }
+          } else if (isExternalReset) {
             lastWsBoard = message.board;
             lastWsResetEpoch = wsEpoch;
+            rebaseDispatchedHead(message.board);
             applyServerState(message.board);
           } else {
             if (!lastWsBoard || rev > getBoardRevision(lastWsBoard)) {
               lastWsBoard = message.board;
             }
-            const head = pending[0];
-            if (
-              head?.kind === 'commit' &&
-              head.dispatched &&
-              !head.echoed &&
-              (!server || rev > getBoardRevision(server))
-            ) {
-              try {
-                const candidateAfter = applyChangeToDoc(message.board, head.change);
-                const isOwnEcho =
-                  message.mutationId !== undefined
-                    ? message.mutationId === head.mutationId
-                    : sameBoardContent(candidateAfter, message.board);
-                if (isOwnEcho) {
-                  head.echoed = true;
-                } else if (head.entryId) {
-                  const existing = entriesById.get(head.entryId);
-                  if (existing) {
-                    updateStoredEntry({
-                      ...existing,
-                      before: message.board,
-                      after: candidateAfter,
-                    });
-                  }
-                }
-              } catch {
-                // Ignore if head.change conflicts with message.board; drainPending handles rejection.
-              }
+            if (!server || rev > getBoardRevision(server)) {
+              rebaseDispatchedHead(message.board);
             }
             if (!server || rev >= getBoardRevision(server)) {
               applyServerState(message.board);
@@ -217,6 +234,7 @@ export function createSession(id: string) {
       }
     };
     socket.onclose = () => {
+      socketEpoch++;
       setOnline(false);
       if (closed) return;
       timer = window.setTimeout(connect, retry);
@@ -270,14 +288,14 @@ export function createSession(id: string) {
     let acc = base;
     const simulated = new Map(entriesById);
     for (const item of pending) {
+      if (item.echoed) continue;
       try {
         const change = resolvePendingChange(item, acc, simulated);
         const next = applyChangeToDoc(acc, change);
         if (item.kind === 'commit' && item.entryId) {
           const existing = simulated.get(item.entryId);
           if (existing) {
-            const pred = item.echoed || sameBoardContent(next, acc) ? existing.before : acc;
-            simulated.set(item.entryId, { ...existing, before: pred, after: next });
+            simulated.set(item.entryId, { ...existing, before: acc, after: next });
           }
         }
         acc = next;
@@ -301,22 +319,21 @@ export function createSession(id: string) {
         continue;
       }
       const epoch = wsEpoch;
+      const connEpoch = socketEpoch;
       writeCount++;
       const mutationId = nanoid(10);
       const headers = { 'X-WB-Mutation-Id': mutationId };
       try {
-        if (item.kind === 'commit') {
-          item.dispatched = true;
-          item.mutationId = mutationId;
-          if (item.entryId && preDispatchServer) {
-            const existing = entriesById.get(item.entryId);
-            if (existing) {
-              updateStoredEntry({
-                ...existing,
-                before: preDispatchServer,
-                after: applyChangeToDoc(preDispatchServer, change),
-              });
-            }
+        item.dispatched = true;
+        item.mutationId = mutationId;
+        if (item.kind === 'commit' && item.entryId && preDispatchServer) {
+          const existing = entriesById.get(item.entryId);
+          if (existing) {
+            updateStoredEntry({
+              ...existing,
+              before: preDispatchServer,
+              after: applyChangeToDoc(preDispatchServer, change),
+            });
           }
         }
         const result = Array.isArray(change)
@@ -332,11 +349,7 @@ export function createSession(id: string) {
         if (item.kind === 'commit' && item.entryId) {
           const existing = entriesById.get(item.entryId);
           if (existing) {
-            const inFlightPredecessor =
-              server && getBoardRevision(server) < getBoardRevision(result.board)
-                ? server
-                : preDispatchServer;
-            const predecessor = result.previousBoard ?? inFlightPredecessor ?? existing.before;
+            const predecessor = result.previousBoard ?? existing.before;
             updateStoredEntry({
               ...existing,
               before: predecessor,
@@ -345,10 +358,12 @@ export function createSession(id: string) {
           }
         }
 
+        const executedAfterReset = !item.echoed && socketEpoch === connEpoch;
         if (
           !server ||
           wsEpoch === epoch ||
-          (lastWsResetEpoch <= epoch && getBoardRevision(result.board) > getBoardRevision(server))
+          ((lastWsResetEpoch <= epoch || executedAfterReset) &&
+            getBoardRevision(result.board) > getBoardRevision(server))
         ) {
           server = result.board;
         }

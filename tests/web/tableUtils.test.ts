@@ -200,6 +200,20 @@ describe('table labels', () => {
     flush();
     expect(labelFilter.filter()).toEqual([]);
 
+    // Even WITHOUT any intermediate read of filter() between label delete and Undo, 'bug' is pruned!
+    labelFilter.setFilter(['bug', 'urgent']);
+    flush();
+    setLabels(new Map([['urgent', { id: 'urgent' }]]));
+    flush();
+    setLabels(
+      new Map([
+        ['bug', { id: 'bug' }],
+        ['urgent', { id: 'urgent' }],
+      ]),
+    );
+    flush();
+    expect(labelFilter.filter()).toEqual(['urgent']);
+
     // 'unlabeled' mode survives label deletions and toggles cleanly to a single label
     labelFilter.setFilter('unlabeled');
     flush();

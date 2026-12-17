@@ -1260,8 +1260,16 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     // Case D: Submit 'c' from 'a', receive remote 'b' while 'c' is in flight, Undo ('b' shown),
     // then receive 'c' WS echo BEFORE 'c' HTTP response and immediately save 'a' -> must persist 'a'!
+    const readMutationHeader = (init?: RequestInit): string | undefined => {
+      if (!init?.headers || Array.isArray(init.headers) || init.headers instanceof Headers) {
+        return undefined;
+      }
+      return init.headers['X-WB-Mutation-Id'];
+    };
+
     let echoBoard = createBoardDocument({ title: 'Initial', project: 'a' });
     let resolvePatchC: (() => void) | undefined;
+    let cMutationId: string | undefined;
     let cResponseDoc: BoardDocument | undefined;
     let cPreviousDoc: BoardDocument | undefined;
 
@@ -1270,6 +1278,7 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
         const rawBody = typeof init.body === 'string' ? init.body : '{}';
         const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
         if (patch.project === 'c') {
+          cMutationId = readMutationHeader(init);
           await new Promise<void>((resolve) => {
             resolvePatchC = resolve;
           });
@@ -1295,9 +1304,16 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     for (let i = 0; i < 50 && !echoSession.board(); i++) await sleep(10);
 
-    // 1. Submit 'c' (held in flight before reaching server) and receive remote 'b'
+    // 1. Submit 'c' (held in flight before reaching server) and receive untagged watcher 'c' then 'b'
     echoSession.rename('Initial', 'c');
     for (let i = 0; i < 50 && !resolvePatchC; i++) await sleep(5);
+
+    // Untagged file-watcher update with identical 'c' must NOT latch head.echoed, so subsequent 'b' rebases!
+    echoBoard = applyBoardMetaPatch(echoBoard, { project: 'c' });
+    echoSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: echoBoard }),
+    });
+    flush();
 
     echoBoard = applyBoardMetaPatch(echoBoard, { project: 'b' });
     echoSockets[0]?.onmessage?.({
@@ -1309,12 +1325,12 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     echoSession.travel(false);
     expect(echoSession.board()?.project).toBe('b');
 
-    // 3. Server processes 'c' on top of 'b' and delivers WS echo of 'c' BEFORE 'c' HTTP response!
+    // 3. Server processes 'c' on top of 'b' and delivers tagged WS echo of 'c' BEFORE 'c' HTTP response!
     cPreviousDoc = echoBoard;
     echoBoard = applyBoardMetaPatch(echoBoard, { project: 'c' });
     cResponseDoc = echoBoard;
     echoSockets[0]?.onmessage?.({
-      data: JSON.stringify({ type: 'board:updated', board: echoBoard }),
+      data: JSON.stringify({ type: 'board:updated', board: echoBoard, mutationId: cMutationId }),
     });
     flush();
 
@@ -1335,6 +1351,7 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     // Undo ('a' shown), receive an unrelated remote sticky creation, then save 'c' before HTTP completes!
     let stickyBoard = createBoardDocument({ title: 'Initial', project: 'a' });
     let resolveFirstC: (() => void) | undefined;
+    let firstCMutationId: string | undefined;
     let firstCResponse: BoardDocument | undefined;
     let firstCPrevious: BoardDocument | undefined;
     let heldFirstC = false;
@@ -1345,6 +1362,7 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
         const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
         if (patch.project === 'c' && !heldFirstC) {
           heldFirstC = true;
+          firstCMutationId = readMutationHeader(init);
           firstCPrevious = stickyBoard;
           stickyBoard = applyBoardMetaPatch(stickyBoard, patch);
           firstCResponse = stickyBoard;
@@ -1373,11 +1391,15 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     for (let i = 0; i < 50 && !stickySession.board(); i++) await sleep(10);
 
-    // 1. Submit 'c' and deliver its WS echo while HTTP response remains pending
+    // 1. Submit 'c' and deliver its tagged WS echo while HTTP response remains pending
     stickySession.rename('Initial', 'c');
     for (let i = 0; i < 50 && !resolveFirstC; i++) await sleep(5);
     stickySockets[0]?.onmessage?.({
-      data: JSON.stringify({ type: 'board:updated', board: stickyBoard }),
+      data: JSON.stringify({
+        type: 'board:updated',
+        board: stickyBoard,
+        mutationId: firstCMutationId,
+      }),
     });
     flush();
 
@@ -1411,9 +1433,10 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     // Case F: Save 'c' then Undo to 'a' (with both WS frames delayed), submit 'c' again,
     // receive stale earlier 'c' + 'a' WS frames then live remote 'b', Undo, receive new 'c' echo, and save 'a'!
     let staleEchoBoard = createBoardDocument({ title: 'Initial', project: 'a' });
-    const delayedWsQueue: BoardDocument[] = [];
+    const delayedWsQueue: Array<{ board: BoardDocument; mutationId?: string }> = [];
     let cPatchCount = 0;
     let resolveSecondC: (() => void) | undefined;
+    let secondCMutationId: string | undefined;
     let secondCResponse: BoardDocument | undefined;
     let secondCPrevious: BoardDocument | undefined;
 
@@ -1421,9 +1444,11 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       if (init?.method === 'PATCH') {
         const rawBody = typeof init.body === 'string' ? init.body : '{}';
         const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        const mutId = readMutationHeader(init);
         if (patch.project === 'c') {
           cPatchCount++;
           if (cPatchCount === 2) {
+            secondCMutationId = mutId;
             await new Promise<void>((resolve) => {
               resolveSecondC = resolve;
             });
@@ -1435,7 +1460,7 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
         }
         const previousBoard = staleEchoBoard;
         staleEchoBoard = applyBoardMetaPatch(staleEchoBoard, patch);
-        delayedWsQueue.push(staleEchoBoard);
+        delayedWsQueue.push({ board: staleEchoBoard, mutationId: mutId });
         return new Response(JSON.stringify({ board: staleEchoBoard, previousBoard }), {
           status: 200,
         });
@@ -1467,10 +1492,10 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     for (let i = 0; i < 50 && !resolveSecondC; i++) await sleep(5);
 
     staleEchoBoard = applyBoardMetaPatch(staleEchoBoard, { project: 'b' });
-    delayedWsQueue.push(staleEchoBoard);
+    delayedWsQueue.push({ board: staleEchoBoard });
     for (const frame of delayedWsQueue) {
       staleSockets[0]?.onmessage?.({
-        data: JSON.stringify({ type: 'board:updated', board: frame }),
+        data: JSON.stringify({ type: 'board:updated', ...frame }),
       });
     }
     flush();
@@ -1483,7 +1508,11 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     staleEchoBoard = applyBoardMetaPatch(staleEchoBoard, { project: 'c' });
     secondCResponse = staleEchoBoard;
     staleSockets[0]?.onmessage?.({
-      data: JSON.stringify({ type: 'board:updated', board: staleEchoBoard }),
+      data: JSON.stringify({
+        type: 'board:updated',
+        board: staleEchoBoard,
+        mutationId: secondCMutationId,
+      }),
     });
     flush();
 
@@ -1498,5 +1527,173 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     expect(staleEchoBoard.project).toBe('a');
     expect(staleSession.board()?.project).toBe('a');
+    disposeStale();
+
+    // Case G: Local 'c' echoes on WS while its HTTP completion is pending, THEN remote 'b' arrives
+    // before HTTP completion, then Undo and explicit save of 'a' (with title change) -> must persist 'a'!
+    let postEchoBoard = createBoardDocument({ title: 'Initial', project: 'a' });
+    let resolvePostEchoC: (() => void) | undefined;
+    let postEchoCMutId: string | undefined;
+    let postEchoCResp: BoardDocument | undefined;
+    let postEchoCPrev: BoardDocument | undefined;
+
+    const { sockets: postEchoSockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        if (patch.project === 'c') {
+          postEchoCMutId = readMutationHeader(init);
+          postEchoCPrev = postEchoBoard;
+          postEchoBoard = applyBoardMetaPatch(postEchoBoard, patch);
+          postEchoCResp = postEchoBoard;
+          await new Promise<void>((resolve) => {
+            resolvePostEchoC = resolve;
+          });
+          return new Response(
+            JSON.stringify({ board: postEchoCResp, previousBoard: postEchoCPrev }),
+            { status: 200 },
+          );
+        }
+        const previousBoard = postEchoBoard;
+        postEchoBoard = applyBoardMetaPatch(postEchoBoard, patch);
+        return new Response(JSON.stringify({ board: postEchoBoard, previousBoard }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ board: postEchoBoard, selectedIds: [] }), {
+        status: 200,
+      });
+    });
+
+    let disposePostEcho!: () => void;
+    const postEchoSession = createRoot((d) => {
+      disposePostEcho = d;
+      return createSession(postEchoBoard.id);
+    });
+    onTestFinished(() => disposePostEcho());
+    flush();
+
+    for (let i = 0; i < 50 && !postEchoSession.board(); i++) await sleep(10);
+
+    // 1. Local 'c' echoes on WS while HTTP completion remains pending
+    postEchoSession.rename('Initial', 'c');
+    for (let i = 0; i < 50 && !resolvePostEchoC; i++) await sleep(5);
+    postEchoSockets[0]?.onmessage?.({
+      data: JSON.stringify({
+        type: 'board:updated',
+        board: postEchoBoard,
+        mutationId: postEchoCMutId,
+      }),
+    });
+    flush();
+
+    // 2. Remote 'b' arrives AFTER local 'c' echoed, BEFORE 'c' HTTP completion!
+    postEchoBoard = applyBoardMetaPatch(postEchoBoard, { project: 'b' });
+    postEchoSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: postEchoBoard }),
+    });
+    flush();
+    expect(postEchoSession.board()?.project).toBe('b');
+
+    // 3. Undo (must preserve 'b', not replay echoed 'c' or revert to 'a') and save ('Updated', 'a')!
+    postEchoSession.travel(false);
+    expect(postEchoSession.board()?.project).toBe('b');
+    postEchoSession.rename('Updated', 'a');
+    expect(postEchoSession.board()).toMatchObject({ title: 'Updated', project: 'a' });
+
+    resolvePostEchoC?.();
+    for (let i = 0; i < 80 && postEchoBoard.project !== 'a'; i++) await sleep(10);
+    await sleep(20);
+
+    expect(postEchoBoard).toMatchObject({ title: 'Updated', project: 'a' });
+    expect(postEchoSession.board()).toMatchObject({ title: 'Updated', project: 'a' });
+    disposePostEcho();
+
+    // Case H: External lower-revision cloud-sync reset ('b' at rev 2 from rev 6 'a') arrives while 'c'
+    // is in flight, user clicks Undo ('b'), 'c' echoes at rev 3 before HTTP completion, and user saves 'a'!
+    let inflightResetBoard: BoardDocument = {
+      ...createBoardDocument({ title: 'Initial', project: 'a' }),
+      revision: 6,
+    };
+    let resolveInflightResetC: (() => void) | undefined;
+    let inflightResetCMutId: string | undefined;
+    let inflightResetCResp: BoardDocument | undefined;
+    let inflightResetCPrev: BoardDocument | undefined;
+
+    const { sockets: inflightResetSockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'PATCH') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const patch = JSON.parse(rawBody) as UpdateBoardMetaInput;
+        if (patch.project === 'c') {
+          inflightResetCMutId = readMutationHeader(init);
+          await new Promise<void>((resolve) => {
+            resolveInflightResetC = resolve;
+          });
+          return new Response(
+            JSON.stringify({ board: inflightResetCResp, previousBoard: inflightResetCPrev }),
+            { status: 200 },
+          );
+        }
+        const previousBoard = inflightResetBoard;
+        inflightResetBoard = applyBoardMetaPatch(inflightResetBoard, patch);
+        return new Response(JSON.stringify({ board: inflightResetBoard, previousBoard }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ board: inflightResetBoard, selectedIds: [] }), {
+        status: 200,
+      });
+    });
+
+    let disposeInflightReset!: () => void;
+    const inflightResetSession = createRoot((d) => {
+      disposeInflightReset = d;
+      return createSession(inflightResetBoard.id);
+    });
+    onTestFinished(() => disposeInflightReset());
+    flush();
+
+    for (let i = 0; i < 50 && !inflightResetSession.board(); i++) await sleep(10);
+
+    inflightResetSession.rename('Initial', 'c');
+    for (let i = 0; i < 50 && !resolveInflightResetC; i++) await sleep(5);
+
+    // Lower-revision external reset to rev 2 ('b') arrives while 'c' is in flight!
+    inflightResetBoard = {
+      ...inflightResetBoard,
+      project: 'b',
+      revision: 2,
+    };
+    inflightResetSockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: inflightResetBoard }),
+    });
+    flush();
+
+    inflightResetSession.travel(false);
+    expect(inflightResetSession.board()?.project).toBe('b');
+
+    // Server executes 'c' on top of rev 2 ('b') -> rev 3 ('c') and echoes on WS before HTTP completes!
+    inflightResetCPrev = inflightResetBoard;
+    inflightResetBoard = applyBoardMetaPatch(inflightResetBoard, { project: 'c' });
+    inflightResetCResp = inflightResetBoard;
+    inflightResetSockets[0]?.onmessage?.({
+      data: JSON.stringify({
+        type: 'board:updated',
+        board: inflightResetBoard,
+        mutationId: inflightResetCMutId,
+      }),
+    });
+    flush();
+
+    expect(inflightResetSession.board()?.project).toBe('b');
+    inflightResetSession.rename('Initial', 'a');
+    expect(inflightResetSession.board()?.project).toBe('a');
+
+    resolveInflightResetC?.();
+    for (let i = 0; i < 80 && inflightResetBoard.project !== 'a'; i++) await sleep(10);
+    await sleep(20);
+
+    expect(inflightResetBoard.project).toBe('a');
+    expect(inflightResetSession.board()?.project).toBe('a');
   });
 });

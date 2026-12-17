@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import {
   getBoardLabels,
   getElement,
@@ -104,6 +104,11 @@ export function createLabelFilter(labels: () => ReadonlyMap<string, unknown>) {
     const remaining = prev.filter((id) => valid.has(id));
     return remaining.length === prev.length ? prev : remaining;
   });
+  // Keep the derived signal eagerly pruned across intermediate flushes even when unsubscribed.
+  createEffect(
+    () => filter(),
+    () => {},
+  );
   function toggle(id: string) {
     const selected = filter();
     if (selected === 'unlabeled') setFilter([id]);
