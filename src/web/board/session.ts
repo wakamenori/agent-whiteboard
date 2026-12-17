@@ -6,7 +6,7 @@ import {
   UpdateBoardResponseSchema,
   type WsClientMessage,
 } from '../../shared';
-import { api, errorMessage, navigate } from '../ui/api';
+import { api, errorMessage, isNotFoundError, navigate } from '../ui/api';
 import * as Sync from './sync';
 
 type Driver = {
@@ -72,9 +72,10 @@ async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
     d.apply(done.state, done.prunedSelection);
     if (done.nextFetchToken !== undefined) await executeRefreshLoop(d, done.nextFetchToken);
   } catch (err) {
-    d.fail(err);
-    const failed = Sync.failRefresh(d.sync());
+    const failed = Sync.failRefresh(d.sync(), isNotFoundError(err));
     d.apply(failed.state);
+    if (failed.deleted) return navigate('/');
+    d.fail(err);
     if (failed.nextFetchToken === undefined) return;
     if (failed.retryDelayMs) {
       await new Promise<void>((r) => window.setTimeout(r, failed.retryDelayMs));
@@ -160,11 +161,10 @@ export function createSession(id: string) {
   const [sync, setSync] = createSignal(current);
   const [error, setError] = createSignal('');
 
+  const sendSelection = (selectedIds: string[]) =>
+    ws.send({ type: 'selection', boardId: id, selectedIds });
   const apply = (next: Sync.SyncState, pruned?: string[]) => {
-    current =
-      pruned && ws.send({ type: 'selection', boardId: id, selectedIds: pruned })
-        ? Sync.markSelectionSynced(next)
-        : next;
+    current = pruned && sendSelection(pruned) ? Sync.markSelectionSynced(next) : next;
     setSync(current);
     if (!inSettled) flushSignals();
   };
@@ -174,14 +174,7 @@ export function createSession(id: string) {
     apply,
     fail: (e) => setError(errorMessage(e)),
   };
-  const select = (ids: string[]) =>
-    apply(
-      Sync.setLocalSelection(
-        current,
-        ids,
-        ws.send({ type: 'selection', boardId: id, selectedIds: ids }),
-      ),
-    );
+  const select = (ids: string[]) => apply(Sync.setLocalSelection(current, ids, sendSelection(ids)));
   const focus = () => {
     ws.send({ type: 'subscribe', boardId: id });
     ws.send({ type: 'focus', boardId: id });

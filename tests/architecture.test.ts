@@ -1112,10 +1112,9 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
         (node.kind === 'let' || node.kind === 'var') &&
         !(
           parent &&
-          (parent.type === 'ForStatement' ||
-            parent.type === 'ForInStatement' ||
-            parent.type === 'ForOfStatement') &&
-          parentKey === 'init'
+          ((parent.type === 'ForStatement' && parentKey === 'init') ||
+            ((parent.type === 'ForInStatement' || parent.type === 'ForOfStatement') &&
+              parentKey === 'left'))
         )
       ) {
         mutableShellVars += countPatternBindings(node.declarations);

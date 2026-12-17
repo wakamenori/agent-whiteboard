@@ -507,12 +507,26 @@ export function completeRefresh(
   return { ...applied, state: { ...applied.state, refreshPhase: 'idle' } };
 }
 
-export function failRefresh(state: SyncState): {
+export function failRefresh(
+  state: SyncState,
+  notFound = false,
+): {
   state: SyncState;
+  deleted?: boolean;
   nextFetchToken?: number;
   retryDelayMs?: number;
 } {
   if (state.refreshPhase === 'closed') return { state };
+  if (notFound) {
+    const wasLoaded = state.displayed !== undefined || state.server !== undefined;
+    if (wasLoaded) {
+      return {
+        state: { ...createSyncState(), online: state.online },
+        deleted: true,
+      };
+    }
+    return { state: { ...state, refreshPhase: 'idle', needsResync: false } };
+  }
   if (state.refreshPhase === 'queued') {
     const busy: SyncState = { ...state, refreshPhase: 'busy' };
     return { state: busy, nextFetchToken: busy.generation, retryDelayMs: 0 };

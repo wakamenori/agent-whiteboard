@@ -613,6 +613,7 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     const origFetch = globalThis.fetch;
     const origWebSocket = globalThis.WebSocket;
     const sockets: StubSocket[] = [];
+    const navigatedPaths: string[] = [];
 
     class StubSocket {
       static readonly OPEN = 1;
@@ -629,9 +630,21 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       close() {}
     }
 
+    class StubPopStateEvent extends Event {
+      constructor(type: string) {
+        super(type);
+      }
+    }
+
     const windowTarget = new EventTarget();
     Object.assign(globalThis, {
       location: { protocol: 'http:', host: '127.0.0.1:43817' },
+      history: {
+        pushState: (_state: unknown, _unused: string, url: string) => {
+          navigatedPaths.push(url);
+        },
+      },
+      PopStateEvent: StubPopStateEvent,
       window: Object.assign(windowTarget, {
         setTimeout: globalThis.setTimeout.bind(globalThis),
         clearTimeout: globalThis.clearTimeout.bind(globalThis),
@@ -647,9 +660,11 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       globalThis.fetch = origFetch;
       globalThis.WebSocket = origWebSocket;
       Reflect.deleteProperty(globalThis, 'location');
+      Reflect.deleteProperty(globalThis, 'history');
+      Reflect.deleteProperty(globalThis, 'PopStateEvent');
       Reflect.deleteProperty(globalThis, 'window');
     });
-    return { sockets };
+    return { sockets, navigatedPaths };
   }
 
   function readMutationHeader(init?: RequestInit): string | undefined {
@@ -2057,5 +2072,50 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
 
     for (let i = 0; i < 50 && navBoard.title !== 'Title 2'; i++) await sleep(10);
     expect(navBoard.title).toBe('Title 2');
+
+    // Part 4 (Tier 2 offline deletion 404 convergence): Board loads, server restarts with board deleted
+    // (returning HTTP 404 on reconnect GET) -> must clear stale board, navigate to '/', and NOT spin-retry!
+    const removedBoard = createBoardDocument({ title: 'Soon Deleted', project: 'a' });
+    let boardDeletedOnServer = false;
+    let postDelete404Gets = 0;
+
+    const { sockets: delSockets, navigatedPaths } = installBrowserEnv(async () => {
+      if (boardDeletedOnServer) {
+        postDelete404Gets += 1;
+        return new Response(
+          JSON.stringify({ error: `board "${removedBoard.id}" does not exist` }),
+          { status: 404 },
+        );
+      }
+      return new Response(JSON.stringify({ board: removedBoard, selectedIds: [] }), {
+        status: 200,
+      });
+    });
+
+    let disposeDel!: () => void;
+    const delSession = createRoot((d) => {
+      disposeDel = d;
+      return createSession(removedBoard.id);
+    });
+    onTestFinished(() => disposeDel());
+    flush();
+
+    for (let i = 0; i < 50 && !delSession.board(); i++) await sleep(10);
+    delSockets[0]?.onopen?.();
+    await sleep(10);
+    expect(delSession.board()?.title).toBe('Soon Deleted');
+
+    // Server stops, board is deleted on disk, server restarts -> reconnect GET returns 404!
+    delSockets[0]?.onclose?.();
+    boardDeletedOnServer = true;
+    for (let i = 0; i < 80 && delSockets.length < 2; i++) await sleep(10);
+    delSockets[1]?.onopen?.();
+
+    for (let i = 0; i < 50 && !navigatedPaths.includes('/'); i++) await sleep(10);
+    await sleep(320);
+    expect(navigatedPaths).toContain('/');
+    expect(delSession.board()).toBeUndefined();
+    expect(postDelete404Gets).toBe(1);
+    disposeDel();
   });
 });

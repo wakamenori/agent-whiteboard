@@ -518,5 +518,16 @@ describe('pure sync state machine model checking (fast-check)', () => {
     expect(done3.accepted).toBe(true);
     expect(done3.state.refreshPhase).toBe('idle');
     expect(done3.state.displayed).toEqual(boardV2);
+
+    // Authoritative 404 after restart (board deleted while disconnected) clears stale board and halts retries!
+    st = Sync.applyWsDisconnect(done3.state);
+    st = Sync.applyWsOpen(st);
+    st = Sync.beginRefresh(st).state;
+    const deletedOnRestart = Sync.failRefresh(st, true);
+    expect(deletedOnRestart.deleted).toBe(true);
+    expect(deletedOnRestart.nextFetchToken).toBeUndefined();
+    expect(deletedOnRestart.state.displayed).toBeUndefined();
+    expect(deletedOnRestart.state.refreshPhase).toBe('idle');
+    expect(deletedOnRestart.state.needsResync).toBe(false);
   });
 });
