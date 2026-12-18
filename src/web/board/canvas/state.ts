@@ -7,14 +7,25 @@ import {
   type BoardElement,
   type BoardElements,
   type BoxElement,
+  type ConnectorEndpoint,
   type ElementPatch,
   type Point,
   type ShapeKind,
 } from '../../../shared';
 import type { Session } from '../session';
-import { content, editableTextField } from './actions';
-import { curve, getBox, resolveEdgeLabelPositions, snapTarget, type Rect } from './geometry';
-import { buildInsertedBoxOps, computeSelectionWorldBounds, type Gesture } from './gestures';
+import {
+  buildInsertedBoxOps,
+  content,
+  editableTextField,
+  resolveConnectorSectionId,
+} from './actions';
+import {
+  resolveEdgeLabelPositions,
+  routeConnectorEndpoints,
+  snapTarget,
+  type Rect,
+} from './geometry';
+import { computeSelectionWorldBounds, type Gesture } from './gestures';
 import type { Tool } from './shortcuts';
 import type { Viewport } from './viewport';
 
@@ -54,22 +65,26 @@ function createCanvasSelection(props: CanvasProps, visible: () => BoardElements)
 }
 
 function createConnectorPreview(viewport: Viewport, visible: () => BoardElements) {
-  const [source, setSource] = createSignal<string>();
+  const [source, setSource] = createSignal<ConnectorEndpoint>();
   const [cursor, setCursor] = createSignal<Point>();
 
   const snappedTarget = createMemo(() => {
-    const fromId = source();
+    const from = source();
     const end = cursor();
-    return fromId && end
-      ? snapTarget(visible(), end, fromId, 32 / viewport.view().zoom)
-      : undefined;
+    if (!from || !end) return undefined;
+    const excludeId = from.kind === 'box' ? from.id : undefined;
+    return snapTarget(visible(), end, excludeId, 32 / viewport.view().zoom);
   });
   const wire = createMemo(() => {
-    const from = getBox(visible(), source());
+    const from = source();
     const end = cursor();
     if (!from || !end) return undefined;
     const target = snappedTarget();
-    return target ? curve(from, target) : curve(from, { ...end, width: 0, height: 0 });
+    const to: ConnectorEndpoint = target
+      ? { kind: 'box', id: target.id }
+      : { kind: 'point', x: end.x, y: end.y };
+    const routing = from.kind === 'point' && to.kind === 'point' ? 'straight' : 'curved';
+    return routeConnectorEndpoints(visible(), from, to, routing);
   });
   const snapRect = createMemo(() => toScreenRect(viewport, snappedTarget()));
 
@@ -101,9 +116,12 @@ function createCanvasTools(
     }
   }
 
-  function connect(fromId: string, toId: string) {
-    if (fromId !== toId) {
+  function connect(start: ConnectorEndpoint, end: ConnectorEndpoint) {
+    const sameBox = start.kind === 'box' && end.kind === 'box' && start.id === end.id;
+    if (!sameBox) {
       const id = 'connector_' + nanoid(10);
+      const sectionId = resolveConnectorSectionId(elements(), start, end);
+      const routing = start.kind === 'point' && end.kind === 'point' ? 'straight' : undefined;
       if (
         props.session.commit([
           {
@@ -111,8 +129,10 @@ function createCanvasTools(
             element: {
               id,
               type: 'connector',
-              start: { kind: 'box', id: fromId },
-              end: { kind: 'box', id: toId },
+              start,
+              end,
+              ...(routing ? { routing } : {}),
+              sectionId,
             },
           },
         ])

@@ -15,9 +15,10 @@ import {
   type BoardElements,
   type BoxElement,
   type ConnectorElement,
+  type ConnectorHead,
   type Point,
 } from '../../../shared';
-import { palette } from '../../drawing/palette';
+import { palette, resolveBoxVisuals, resolveConnectorStroke } from '../../drawing/palette';
 import { LabelPill, type Labels } from '../LabelEditor';
 import { content } from './actions';
 import { connection, type Rect } from './geometry';
@@ -95,18 +96,21 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
     const e = item();
     return e.type === 'shape' ? e.shape : '';
   };
+  const visuals = createMemo(() => resolveBoxVisuals(item()));
   const style = createMemo((): JSX.CSSProperties => {
     const e = item();
-    const { fill, ink, text } = palette[e.color];
+    const v = visuals();
     const factor = e.type === 'shape' ? SHAPE_INSCRIBE_FACTOR[e.shape] : 1;
     return {
       ...position(e),
       'z-index': props.editing ? 2147483647 : e.zIndex,
       'font-size': (e.type === 'section' ? BODY_FONT_PX : resolveFontPx(e.type, e.fontSize)) + 'px',
       'line-height': LINE_HEIGHT,
-      '--fill': fill,
-      '--ink': ink,
-      '--text': text,
+      'text-align': e.type === 'section' ? undefined : v.textAlign,
+      '--fill': v.fill,
+      '--ink': v.ink,
+      '--border': v.border,
+      '--text': v.text,
       '--inset': 100 / factor + '%',
       '--header': SECTION_HEADER_HEIGHT + 'px',
       '--gutter': SECTION_PADDING + 'px',
@@ -120,7 +124,15 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
         'box',
         item().type,
         shape() || false,
-        { selected: props.selected, editing: props.editing, 'has-labels': !!cardLabels().length },
+        {
+          selected: props.selected,
+          editing: props.editing,
+          'has-labels': !!cardLabels().length,
+          'fill-soft': visuals().fillStyle === 'soft',
+          'fill-none': visuals().fillStyle === 'none',
+          'border-dashed': visuals().borderStyle === 'dashed',
+          'border-none': visuals().borderStyle === 'none',
+        },
       ]}
     >
       <Show when={shape() === 'diamond'}>
@@ -128,7 +140,11 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
           <polygon
             points="50,0 100,50 50,100 0,50"
             fill="var(--fill)"
-            stroke="var(--ink)"
+            fill-opacity={
+              visuals().fillStyle === 'soft' ? 0.32 : visuals().fillStyle === 'none' ? 0 : 1
+            }
+            stroke={visuals().borderStyle === 'none' ? 'none' : 'var(--border)'}
+            stroke-dasharray={visuals().borderStyle === 'dashed' ? '6 4' : undefined}
             vector-effect="non-scaling-stroke"
             stroke-width="2"
           />
@@ -147,38 +163,85 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
   );
 }
 
+type VisibleHead = Exclude<ConnectorHead, 'none'>;
+
+const MARKER_SPECS: Record<
+  VisibleHead,
+  { viewBox: string; refX: number; refY: number; thin: [number, number]; thick: [number, number] }
+> = {
+  arrow: { viewBox: '0 0 10 10', refX: 9, refY: 5, thin: [10, 10], thick: [14, 14] },
+  dot: { viewBox: '0 0 10 10', refX: 5, refY: 5, thin: [9, 9], thick: [12, 12] },
+  diamond: { viewBox: '0 0 12 10', refX: 11, refY: 5, thin: [12, 10], thick: [16, 13] },
+};
+
+function ConnectorMarker(props: { id: string; kind: VisibleHead; color: string; thick: boolean }) {
+  const spec = () => MARKER_SPECS[props.kind];
+  const size = () => (props.thick ? spec().thick : spec().thin);
+  return (
+    <marker
+      id={props.id}
+      viewBox={spec().viewBox}
+      markerWidth={size()[0]}
+      markerHeight={size()[1]}
+      refX={spec().refX}
+      refY={spec().refY}
+      orient="auto-start-reverse"
+      markerUnits="userSpaceOnUse"
+    >
+      {props.kind === 'dot' ? (
+        <circle cx="5" cy="5" r="4.5" fill={props.color} />
+      ) : (
+        <path
+          d={props.kind === 'diamond' ? 'M1 5 6 1 11 5 6 9Z' : 'M0 0 10 5 0 10 2 5Z'}
+          fill={props.color}
+        />
+      )}
+    </marker>
+  );
+}
+
 export function Edge(
   props: ItemProps & { element: ConnectorElement; elements: BoardElements; labelPos?: Point },
 ) {
   const edge = () => props.element;
   const route = createMemo(() => connection(props.elements, edge()));
-  const markerId = 'arrow-' + createUniqueId();
-  const marker = 'url(#' + markerId + ')';
+  const markerPrefix = 'head-' + createUniqueId();
   const stroke = () => (props.selected ? '#7044ee' : palette[edge().color].ink);
+  const strokeSpec = createMemo(() => resolveConnectorStroke(edge(), props.selected));
+  const usedHeads = createMemo((): VisibleHead[] => {
+    const heads = new Set<VisibleHead>();
+    if (edge().startHead !== 'none') heads.add(edge().startHead as VisibleHead);
+    if (edge().endHead !== 'none') heads.add(edge().endHead as VisibleHead);
+    return [...heads];
+  });
+  const markerUrl = (head: ConnectorHead) =>
+    head === 'none' ? undefined : `url(#${markerPrefix}-${head})`;
   return (
     <Show when={route()}>
       {(line) => (
         <>
           <svg data-id={edge().id} class="wire" style={{ 'z-index': edge().zIndex }}>
-            <defs>
-              <marker
-                id={markerId}
-                markerWidth="10"
-                markerHeight="10"
-                refX="9"
-                refY="5"
-                orient="auto-start-reverse"
-                markerUnits="userSpaceOnUse"
-              >
-                <path d="M0 0 10 5 0 10 2 5Z" fill={stroke()} />
-              </marker>
-            </defs>
+            <Show when={usedHeads().length}>
+              <defs>
+                <For each={usedHeads()}>
+                  {(head) => (
+                    <ConnectorMarker
+                      id={`${markerPrefix}-${head}`}
+                      kind={head}
+                      color={stroke()}
+                      thick={edge().strokeWidth === 'thick'}
+                    />
+                  )}
+                </For>
+              </defs>
+            </Show>
             <path
               d={line().path}
               stroke={stroke()}
-              stroke-width={props.selected ? 3 : 2}
-              marker-start={edge().startHead === 'arrow' ? marker : undefined}
-              marker-end={edge().endHead === 'arrow' ? marker : undefined}
+              stroke-width={strokeSpec().width}
+              stroke-dasharray={strokeSpec().dashArray}
+              marker-start={markerUrl(edge().startHead)}
+              marker-end={markerUrl(edge().endHead)}
             />
             <path
               class="hit"
@@ -296,6 +359,13 @@ export function GhostWire(props: {
   );
 }
 
+const LINK_HANDLES = [
+  { key: 'n', side: 'top' },
+  { key: 'e', side: 'right' },
+  { key: 's', side: 'bottom' },
+  { key: 'w', side: 'left' },
+] as const;
+
 export function SelectionHandles(props: { rect: () => Rect }) {
   return (
     <div class="handles" style={position(props.rect())}>
@@ -305,8 +375,15 @@ export function SelectionHandles(props: { rect: () => Rect }) {
       <For each={['nw', 'ne', 'se', 'sw']}>
         {(corner) => <span class={corner} data-handle={corner} />}
       </For>
-      <For each={['n', 'e', 's', 'w']}>
-        {(side) => <span class={`link-${side}`} data-handle="link" title="Drag to connect" />}
+      <For each={LINK_HANDLES}>
+        {(item) => (
+          <span
+            class={`link-${item.key}`}
+            data-handle="link"
+            data-side={item.side}
+            title="Drag to connect"
+          />
+        )}
       </For>
     </div>
   );

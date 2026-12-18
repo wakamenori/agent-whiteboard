@@ -7,7 +7,7 @@ import {
   type BoxElement,
 } from '../../shared';
 import { api } from '../ui/api';
-import { palette } from './palette';
+import { palette, resolveBoxVisuals, resolveConnectorStroke } from './palette';
 import { connection, elementsWorldBounds } from './previewGeometry';
 
 function thumbnailLabel(item: BoxElement): string {
@@ -60,26 +60,40 @@ export function Thumbnail(props: { board: BoardSummary }) {
         {(item) => {
           if (item.type === 'connector') {
             const { ink } = palette[item.color];
+            const strokeSpec = resolveConnectorStroke(item, false);
             return (
               <path
                 d={connection(board()!.elements, item)?.path}
                 stroke={ink}
-                stroke-width="2"
+                stroke-width={strokeSpec.width}
+                stroke-dasharray={strokeSpec.dashArray}
                 fill="none"
               />
             );
           }
-          const { fill, ink } = palette[item.color];
+          const visuals = resolveBoxVisuals(item);
           const { x, y, width, height } = item;
           const shape = item.type === 'shape' && item.shape;
+          const fillOpacity =
+            item.type === 'section'
+              ? 0.5
+              : visuals.fillStyle === 'soft'
+                ? 0.32
+                : visuals.fillStyle === 'none'
+                  ? 0
+                  : 1;
+          const stroke = visuals.borderStyle === 'none' ? 'none' : visuals.border;
+          const dashArray = visuals.borderStyle === 'dashed' ? '6 4' : undefined;
           return (
             <g>
               <Show when={item.type !== 'text'}>
                 {shape === 'diamond' ? (
                   <polygon
                     points={`${x + width / 2},${y} ${x + width},${y + height / 2} ${x + width / 2},${y + height} ${x},${y + height / 2}`}
-                    fill={fill}
-                    stroke={ink}
+                    fill={visuals.fill}
+                    fill-opacity={fillOpacity}
+                    stroke={stroke}
+                    stroke-dasharray={dashArray}
                   />
                 ) : (
                   <rect
@@ -89,9 +103,10 @@ export function Thumbnail(props: { board: BoardSummary }) {
                     height={height}
                     rx={shape === 'ellipse' ? width / 2 : 5}
                     ry={shape === 'ellipse' ? height / 2 : 5}
-                    fill={fill}
-                    stroke={ink}
-                    opacity={item.type === 'section' ? 0.5 : 1}
+                    fill={visuals.fill}
+                    fill-opacity={fillOpacity}
+                    stroke={stroke}
+                    stroke-dasharray={dashArray}
                   />
                 )}
               </Show>
@@ -101,7 +116,7 @@ export function Thumbnail(props: { board: BoardSummary }) {
                 text-anchor="middle"
                 dominant-baseline="middle"
                 font-size={String(Math.min(16, width / 10))}
-                fill={item.type === 'text' ? ink : '#303140'}
+                fill={item.type === 'text' ? visuals.ink : visuals.text}
               >
                 {thumbnailLabel(item).slice(0, 16)}
               </text>

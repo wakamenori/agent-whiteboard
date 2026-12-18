@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardElements, ConnectorElement } from '../../src/shared';
+import type { BoardElements, ConnectorElement, ShapeElement } from '../../src/shared';
 import { resize } from '../../src/web/board/canvas/actions';
 import {
   connection,
   resolveEdgeLabelPositions,
   snapTarget,
 } from '../../src/web/board/canvas/geometry';
+import { resolvePointerDownPlan } from '../../src/web/board/canvas/gestures';
+import {
+  DARK_CONTRAST_TEXT,
+  palette,
+  resolveBoxVisuals,
+  resolveConnectorStroke,
+} from '../../src/web/drawing/palette';
 
 describe('resolveEdgeLabelPositions', () => {
   it('keeps an unobstructed connector label at the curve midpoint', () => {
@@ -311,6 +318,73 @@ describe('resolveEdgeLabelPositions', () => {
     const overlapsPillBand = pos.x >= 172 && pos.x <= 290 && pos.y >= 11 && pos.y <= 45;
     expect(overlapsPillBand).toBe(false);
   });
+
+  it('places labels cleanly along elbow and straight polyline routes', () => {
+    const elbowEdge: ConnectorElement = {
+      id: 'elbow',
+      type: 'connector',
+      start: { kind: 'box', id: 'a', side: 'top' },
+      end: { kind: 'box', id: 'b', side: 'top' },
+      routing: 'elbow',
+      strokeStyle: 'dashed',
+      strokeWidth: 'thin',
+      label: 'リトライ',
+      startHead: 'none',
+      endHead: 'arrow',
+      color: 'orange',
+      sectionId: null,
+      zIndex: 3,
+    };
+    const straightEdge: ConnectorElement = {
+      id: 'straight',
+      type: 'connector',
+      start: { kind: 'point', x: 0, y: 200 },
+      end: { kind: 'point', x: 400, y: 200 },
+      routing: 'straight',
+      strokeStyle: 'solid',
+      strokeWidth: 'thick',
+      label: '時間軸',
+      startHead: 'none',
+      endHead: 'arrow',
+      color: 'gray',
+      sectionId: null,
+      zIndex: 4,
+    };
+    const elements: BoardElements = {
+      a: {
+        id: 'a',
+        type: 'shape',
+        shape: 'rounded',
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 60,
+        text: 'A',
+        color: 'white',
+        sectionId: null,
+        zIndex: 1,
+      },
+      b: {
+        id: 'b',
+        type: 'shape',
+        shape: 'rounded',
+        x: 300,
+        y: 0,
+        width: 100,
+        height: 60,
+        text: 'B',
+        color: 'white',
+        sectionId: null,
+        zIndex: 2,
+      },
+      elbow: elbowEdge,
+      straight: straightEdge,
+    };
+    const positions = resolveEdgeLabelPositions(elements);
+    expect(positions.elbow).toEqual(connection(elements, elbowEdge)!.mid);
+    expect(positions.elbow!.y).toBe(-24);
+    expect(positions.straight).toEqual({ x: 200, y: 200 });
+  });
 });
 
 describe('snapTarget', () => {
@@ -356,7 +430,14 @@ describe('snapTarget', () => {
 
   it('snaps magnetically to a nearby card within radius and excludes the source', () => {
     expect(snapTarget(elements, { x: 245, y: 100 }, 'a', 32)?.id).toBe('b');
-    expect(snapTarget(elements, { x: 100, y: 90 }, 'a', 32)?.id).toBe('sec');
+    expect(snapTarget(elements, { x: 100, y: 90 }, 'a', 32)).toBeUndefined();
+  });
+
+  it('does not snap inside a section interior, but snaps near its border perimeter', () => {
+    expect(snapTarget(elements, { x: 250, y: 220 }, undefined, 32)).toBeUndefined();
+    expect(snapTarget(elements, { x: 12, y: 200 }, undefined, 32)?.id).toBe('sec');
+    expect(snapTarget(elements, { x: -12, y: 200 }, undefined, 32)?.id).toBe('sec');
+    expect(snapTarget(elements, { x: 250, y: 290 }, undefined, 32)?.id).toBe('sec');
   });
 
   it('prefers a card over its enclosing section', () => {
@@ -365,6 +446,135 @@ describe('snapTarget', () => {
 
   it('returns undefined when outside snap radius of all boxes', () => {
     expect(snapTarget(elements, { x: 900, y: 900 }, 'a', 32)).toBeUndefined();
+  });
+});
+
+describe('connector gestures and visual derivation', () => {
+  it('records explicit anchor side when dragging from a link handle and starts free points inside section interiors', () => {
+    const card: ShapeElement = {
+      id: 'card',
+      type: 'shape',
+      shape: 'rounded',
+      x: 100,
+      y: 100,
+      width: 160,
+      height: 80,
+      text: 'Card',
+      color: 'blue-bold',
+      sectionId: 'sec',
+      zIndex: 1,
+    };
+    const elements: BoardElements = {
+      sec: {
+        id: 'sec',
+        type: 'section',
+        title: 'Zone',
+        x: 0,
+        y: 0,
+        width: 600,
+        height: 400,
+        color: 'blue',
+        sectionId: null,
+        zIndex: -999,
+      },
+      card,
+    };
+
+    const handlePlan = resolvePointerDownPlan({
+      pointerId: 1,
+      button: 0,
+      shiftKey: false,
+      start: { x: 180, y: 80 },
+      at: { x: 180, y: 80 },
+      view: { x: 0, y: 0, zoom: 1 },
+      tool: 'select',
+      space: false,
+      source: undefined,
+      hitElementId: undefined,
+      handle: 'link',
+      handleSide: 'top',
+      singleBox: card,
+      snappedTarget: undefined,
+      elements,
+      selection: ['card'],
+    });
+    expect(handlePlan).toMatchObject({
+      kind: 'startLink',
+      source: { kind: 'box', id: 'card', side: 'top' },
+    });
+
+    const interiorPlan = resolvePointerDownPlan({
+      pointerId: 2,
+      button: 0,
+      shiftKey: false,
+      start: { x: 400, y: 250 },
+      at: { x: 400, y: 250 },
+      view: { x: 0, y: 0, zoom: 1 },
+      tool: 'connector',
+      space: false,
+      source: undefined,
+      hitElementId: 'sec',
+      handle: undefined,
+      handleSide: undefined,
+      singleBox: undefined,
+      snappedTarget: undefined,
+      elements,
+      selection: [],
+    });
+    expect(interiorPlan).toMatchObject({
+      kind: 'startLink',
+      source: { kind: 'point', x: 400, y: 250 },
+      selectBox: false,
+    });
+  });
+
+  it('derives dark contrast text for bold shapes with soft or none fills and resolves border/stroke tokens', () => {
+    const base: ShapeElement = {
+      id: 's',
+      type: 'shape',
+      shape: 'rectangle',
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 60,
+      text: 'Zone',
+      color: 'blue-bold',
+      sectionId: null,
+      zIndex: 1,
+    };
+    expect(resolveBoxVisuals(base)).toMatchObject({
+      text: '#ffffff',
+      border: palette['blue-bold'].ink,
+      fillStyle: 'solid',
+      borderStyle: 'solid',
+      textAlign: 'center',
+    });
+    expect(
+      resolveBoxVisuals({
+        ...base,
+        fillStyle: 'soft',
+        borderStyle: 'dashed',
+        borderColor: 'red-bold',
+        textAlign: 'left',
+      }),
+    ).toMatchObject({
+      text: DARK_CONTRAST_TEXT,
+      border: palette['red-bold'].ink,
+      fillStyle: 'soft',
+      borderStyle: 'dashed',
+      textAlign: 'left',
+    });
+    expect(resolveBoxVisuals({ ...base, color: 'black', fillStyle: 'none' }).text).toBe(
+      DARK_CONTRAST_TEXT,
+    );
+    expect(resolveConnectorStroke({ strokeStyle: 'dashed', strokeWidth: 'thin' }, false)).toEqual({
+      width: 2,
+      dashArray: '8 6',
+    });
+    expect(resolveConnectorStroke({ strokeStyle: 'dashed', strokeWidth: 'thick' }, true)).toEqual({
+      width: 5,
+      dashArray: '11 8',
+    });
   });
 });
 

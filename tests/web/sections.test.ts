@@ -3,18 +3,22 @@ import {
   applyOperations,
   createBoardDocument,
   isBox,
+  translateConnectorPoints,
   type BoardDocument,
   type BoardElements,
   type BoxElement,
+  type ConnectorElement,
   type Point,
 } from '../../src/shared';
 import {
   adopt,
   duplicate,
   expanded,
+  hasPointEndpoint,
   membershipOperations,
   moveOperations,
   resize,
+  resolveConnectorSectionId,
 } from '../../src/web/board/canvas/actions';
 
 const size = { width: 100, height: 100 };
@@ -52,8 +56,9 @@ const parents = (doc: BoardDocument) =>
 function drag(doc: BoardDocument, ids: string[], delta: Point) {
   const items = ids.map((id) => doc.elements[id]!);
   const moved: BoardElements = {};
-  for (const e of expanded(adopt(doc.elements, items), items).filter(isBox)) {
-    moved[e.id] = { ...e, x: e.x + delta.x, y: e.y + delta.y };
+  for (const e of expanded(adopt(doc.elements, items), items)) {
+    if (isBox(e)) moved[e.id] = { ...e, x: e.x + delta.x, y: e.y + delta.y };
+    else if (hasPointEndpoint(e)) moved[e.id] = translateConnectorPoints(e, delta.x, delta.y);
   }
   return applyOperations(doc, moveOperations(doc.elements, moved, false)).board;
 }
@@ -187,5 +192,90 @@ describe('section contents', () => {
       loose: null,
       partial: null,
     });
+  });
+
+  it('resolves deepest section membership for free-point connectors and translates them with their section', () => {
+    const withAxes = applyOperations(board, [
+      { op: 'update', id: 'inner', patch: { sectionId: 'outer' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'axis-inner',
+          type: 'connector',
+          start: { kind: 'point', x: 120, y: 200 },
+          end: { kind: 'point', x: 280, y: 200 },
+          routing: 'straight',
+          sectionId: null,
+        },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'axis-outer',
+          type: 'connector',
+          start: { kind: 'point', x: 40, y: 400 },
+          end: { kind: 'point', x: 600, y: 400 },
+          routing: 'straight',
+          sectionId: null,
+        },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'hybrid-axis',
+          type: 'connector',
+          start: { kind: 'box', id: 'outside' },
+          end: { kind: 'point', x: 180, y: 180 },
+          routing: 'curved',
+          sectionId: null,
+        },
+      },
+    ]).board;
+
+    expect(
+      resolveConnectorSectionId(
+        withAxes.elements,
+        { kind: 'point', x: 120, y: 200 },
+        { kind: 'point', x: 280, y: 200 },
+      ),
+    ).toBe('inner');
+    expect(
+      resolveConnectorSectionId(
+        withAxes.elements,
+        { kind: 'point', x: 120, y: 200 },
+        { kind: 'point', x: 600, y: 400 },
+      ),
+    ).toBe('outer');
+    expect(
+      resolveConnectorSectionId(
+        withAxes.elements,
+        { kind: 'box', id: 'outside' },
+        { kind: 'point', x: 180, y: 180 },
+      ),
+    ).toBe('inner');
+    expect(
+      resolveConnectorSectionId(
+        withAxes.elements,
+        { kind: 'box', id: 'child' },
+        { kind: 'box', id: 'loose' },
+      ),
+    ).toBeNull();
+
+    // Moving outer adopts axis-outer (and inner's axis-inner when outer owns inner) and translates free points
+    const moved = drag(withAxes, ['outer'], { x: 100, y: 50 });
+    expect(moved.elements['axis-outer']).toMatchObject({
+      sectionId: 'outer',
+      start: { kind: 'point', x: 140, y: 450 },
+      end: { kind: 'point', x: 700, y: 450 },
+    });
+    expect(moved.elements['hybrid-axis']).toMatchObject({
+      sectionId: 'outer',
+      start: { kind: 'box', id: 'outside' },
+      end: { kind: 'point', x: 280, y: 230 },
+    });
+
+    // Shrinking outer releases axis-outer when one of its free points falls outside
+    const shrunk = resized(moved, 'outer', 'e', { x: -300, y: 0 });
+    expect((shrunk.elements['axis-outer'] as ConnectorElement).sectionId).toBeNull();
   });
 });

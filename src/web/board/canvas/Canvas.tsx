@@ -35,7 +35,7 @@ export function Canvas(props: CanvasProps) {
         }}
       >
         <div
-          class="layer"
+          class={['layer', { capture: Boolean(props.capture) }]}
           style={{
             transform: `translate(${view().x}px, ${view().y}px) scale(${view().zoom})`,
             '--zoom': view().zoom,

@@ -14,17 +14,29 @@ import {
 } from '../../../shared';
 import {
   bezierPoint,
-  bezierTangent,
   bounds,
   center,
   connection,
   curve,
   getBox,
+  routeConnectorEndpoints,
+  routePointAndTangent,
+  sampleRoute,
   type EdgeRoute,
   type Rect,
 } from '../../drawing/previewGeometry';
 
-export { bezierPoint, bounds, center, connection, curve, getBox, type EdgeRoute, type Rect };
+export {
+  bezierPoint,
+  bounds,
+  center,
+  connection,
+  curve,
+  getBox,
+  routeConnectorEndpoints,
+  type EdgeRoute,
+  type Rect,
+};
 
 const LABEL_PAD_X = 20;
 const LABEL_PAD_Y = 10;
@@ -72,14 +84,6 @@ function estimateLabelSize(label: string): Size {
   };
 }
 
-function sampleRoute(route: EdgeRoute, steps = 16): Point[] {
-  const points: Point[] = [];
-  for (let i = 1; i < steps; i++) {
-    points.push(bezierPoint(route.start, route.c1, route.c2, route.end, i / steps));
-  }
-  return points;
-}
-
 function centeredRect(point: Point, size: Size): Rect {
   return {
     x: point.x - size.width / 2,
@@ -89,14 +93,13 @@ function centeredRect(point: Point, size: Size): Rect {
   };
 }
 
-/** Label spots along the curve and beside it. `bias` grows with the distance from the curve's midpoint. */
+/** Label spots along the route and beside it. `bias` grows with the distance from the midpoint. */
 function labelCandidates(route: EdgeRoute): { point: Point; bias: number }[] {
   return NORMAL_OFFSETS.flatMap((offset) =>
     T_CANDIDATES.map((t) => {
       const bias = Math.abs(t - 0.5) * 20 + Math.abs(offset) * 1.5;
-      const base = bezierPoint(route.start, route.c1, route.c2, route.end, t);
+      const { point: base, tangent: tan } = routePointAndTangent(route, t);
       if (offset === 0) return { point: base, bias };
-      const tan = bezierTangent(route.start, route.c1, route.c2, route.end, t);
       const len = Math.hypot(tan.x, tan.y) || 1;
       return {
         point: { x: base.x + (-tan.y / len) * offset, y: base.y + (tan.x / len) * offset },
@@ -206,9 +209,21 @@ function distanceToRect(point: Point, rect: Rect): number {
   return Math.hypot(dx, dy);
 }
 
+function distanceToRectBorder(point: Point, rect: Rect): number {
+  const outside = distanceToRect(point, rect);
+  if (outside > 0) return outside;
+  return Math.min(
+    point.x - rect.x,
+    rect.x + rect.width - point.x,
+    point.y - rect.y,
+    rect.y + rect.height - point.y,
+  );
+}
+
 /**
  * Finds the best box to magnetically snap a connector endpoint to within `radius` world px.
  * Prefers non-section boxes over sections and direct hits over nearby edges.
+ * Sections snap only near their border perimeter so free-point connectors can draw inside them.
  */
 export function snapTarget(
   elements: BoardElements,
@@ -222,7 +237,8 @@ export function snapTarget(
 
   for (const el of Object.values(elements)) {
     if (!isBox(el) || el.id === excludeId) continue;
-    const dist = distanceToRect(point, el);
+    const dist =
+      el.type === 'section' ? distanceToRectBorder(point, el) : distanceToRect(point, el);
     if (dist > radius) continue;
     const rank = el.type === 'section' ? 1 : 0;
     if (
