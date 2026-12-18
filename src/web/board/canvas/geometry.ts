@@ -9,8 +9,8 @@ import {
   type Size,
 } from '../../../shared';
 import {
-  bezierPoint,
-  bezierTangent,
+  drawingBounds,
+  portPoint,
   bounds,
   center,
   connection,
@@ -20,7 +20,17 @@ import {
   type Rect,
 } from '../../drawing/previewGeometry';
 
-export { bezierPoint, bounds, center, connection, curve, getBox, type EdgeRoute, type Rect };
+export {
+  drawingBounds,
+  portPoint,
+  bounds,
+  center,
+  connection,
+  curve,
+  getBox,
+  type EdgeRoute,
+  type Rect,
+};
 
 const LABEL_PAD_X = 20;
 const LABEL_PAD_Y = 10;
@@ -57,7 +67,7 @@ function estimateLabelSize(label: string): Size {
 function sampleRoute(route: EdgeRoute, steps = 16): Point[] {
   const points: Point[] = [];
   for (let i = 1; i < steps; i++) {
-    points.push(bezierPoint(route.start, route.c1, route.c2, route.end, i / steps));
+    points.push(route.at(i / steps));
   }
   return points;
 }
@@ -76,9 +86,11 @@ function labelCandidates(route: EdgeRoute): { point: Point; bias: number }[] {
   return NORMAL_OFFSETS.flatMap((offset) =>
     T_CANDIDATES.map((t) => {
       const bias = Math.abs(t - 0.5) * 20 + Math.abs(offset) * 1.5;
-      const base = bezierPoint(route.start, route.c1, route.c2, route.end, t);
+      const base = route.at(t);
       if (offset === 0) return { point: base, bias };
-      const tan = bezierTangent(route.start, route.c1, route.c2, route.end, t);
+      const before = route.at(t - 0.001),
+        after = route.at(t + 0.001);
+      const tan = { x: after.x - before.x, y: after.y - before.y };
       const len = Math.hypot(tan.x, tan.y) || 1;
       return {
         point: { x: base.x + (-tan.y / len) * offset, y: base.y + (tan.x / len) * offset },
@@ -193,6 +205,7 @@ export function snapTarget(
   point: Point,
   excludeId?: string,
   radius = 32,
+  perimeterOnly = false,
 ): BoxElement | undefined {
   let best: BoxElement | undefined;
   let bestRank = Infinity;
@@ -200,7 +213,7 @@ export function snapTarget(
 
   for (const el of Object.values(elements)) {
     if (!isBox(el) || el.id === excludeId) continue;
-    const dist = distanceToRect(point, el);
+    const dist = targetDistance(point, el, perimeterOnly);
     if (dist > radius) continue;
     const rank = el.type === 'section' ? 1 : 0;
     if (
@@ -214,4 +227,17 @@ export function snapTarget(
     }
   }
   return best;
+}
+
+export function targetDistance(point: Point, rect: BoxElement, perimeterOnly: boolean) {
+  if (!perimeterOnly || rect.type !== 'section') return distanceToRect(point, rect);
+  return (
+    distanceToRect(point, rect) ||
+    Math.min(
+      point.x - rect.x,
+      rect.x + rect.width - point.x,
+      point.y - rect.y,
+      rect.y + rect.height - point.y,
+    )
+  );
 }

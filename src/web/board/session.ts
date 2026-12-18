@@ -14,6 +14,7 @@ type Driver = {
   apply: (next: Sync.SyncState, pruned?: string[]) => void;
   fail: (err: unknown) => void;
   clearError: () => void;
+  recover?: (value: string) => void;
 };
 
 function sendWriteRequest(url: string, { mutationId, change }: Sync.PreparedWrite) {
@@ -68,6 +69,7 @@ async function runWritePump(d: Driver): Promise<void> {
       const out = Sync.applyWriteSuccess(d.sync(), prep.request.mutationId, res);
       d.apply(out.state, out.prunedSelection);
     } catch (err) {
+      for (const text of Sync.unsavedText(d.sync().pending[0])) d.recover?.(text);
       d.fail(err);
       d.apply(Sync.applyWriteFailure(d.sync()));
       await runRefresh(d);
@@ -137,7 +139,7 @@ function createBoardSocket(id: string, d: Driver, onFocus: () => void) {
   );
 }
 
-export function createSession(id: string) {
+export function createSession(id: string, recover?: (value: string) => void) {
   let current = Sync.createSyncState();
   let inSettled = false;
   const [sync, setSync] = createSignal(current);
@@ -151,6 +153,7 @@ export function createSession(id: string) {
     if (!inSettled) flushSignals();
   };
   const driver: Driver = {
+    recover,
     url: '/api/boards/' + id,
     sync: () => current,
     apply,
@@ -188,6 +191,8 @@ export function createSession(id: string) {
     setError,
     canUndo: () => sync().past.length > 0,
     canRedo: () => sync().future.length > 0,
+    externalChanges: () => Sync.summarizeExternalChanges(sync()),
+    dismissChanges: () => apply(Sync.discardExternal(current)),
     ...bindMutations(driver, setError),
   };
 }

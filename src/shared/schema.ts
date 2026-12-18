@@ -116,11 +116,29 @@ export const SectionElementSchema = z.object({
   title: z.string(),
 });
 
+const BoardPointSchema = z.strictObject({ x: coordinate, y: coordinate });
+const PortSchema = z.strictObject({
+  side: z.enum(['n', 'e', 's', 'w']),
+  offset: z.number().min(0).max(1),
+});
+export type Port = z.infer<typeof PortSchema>;
+export type Anchor = Port | z.infer<typeof BoardPointSchema>;
+const anchor = z.union([PortSchema, BoardPointSchema]).nullish();
+export const LineStyleSchema = z.enum(['solid', 'dashed', 'dotted']);
+export const connectorFields = {
+  fromId: ElementIdSchema.nullable(),
+  toId: ElementIdSchema.nullable(),
+  fromAnchor: anchor,
+  toAnchor: anchor,
+  waypoint: BoardPointSchema.nullish(),
+  lineStyle: LineStyleSchema.nullish(),
+  strokeWidth: z.number().min(1).max(8).nullish(),
+};
+
 export const ConnectorElementSchema = z.object({
   id: ElementIdSchema,
   type: z.literal('connector'),
-  fromId: ElementIdSchema,
-  toId: ElementIdSchema,
+  ...connectorFields,
   label,
   startHead: ConnectorHeadSchema,
   endHead: ConnectorHeadSchema,
@@ -195,7 +213,16 @@ export function findReferenceProblem(
 ): { code: BoardOperationErrorCode; message: string } | null {
   if (element.type === 'connector') {
     for (const field of ['fromId', 'toId'] as const) {
-      const target = getElement(elements, element[field]);
+      const id = element[field];
+      const position = field === 'fromId' ? element.fromAnchor : element.toAnchor;
+      const free = !!position && 'x' in position;
+      if ((id === null) !== free)
+        return {
+          code: 'INVALID',
+          message: `${field} must be null exactly when its anchor is a board point`,
+        };
+      if (id === null) continue;
+      const target = getElement(elements, id);
       if (!target)
         return { code: 'NOT_FOUND', message: `${field} "${element[field]}" does not exist` };
       if (target.type === 'connector') {

@@ -2,8 +2,17 @@ import { createRoot, createSignal, flush } from 'solid-js';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { applyOperations, createBoardDocument, getBoardProperties, isCard } from '../../src/shared';
 import { parsePropertyInput } from '../../src/web/board/state/card';
-import { createLabelFilter } from '../../src/web/board/table/TableView';
-import { filterCardsByLabels, sortCards, type SortKey } from '../../src/web/board/table/tableUtils';
+import type { PropertyDefinition } from '../../src/shared';
+import { createTableState, pruneTableState } from '../../src/web/board/table/TableView';
+import {
+  anchorRowIndex,
+  filterCardsByLabels,
+  pruneLabelFilter,
+  pruneSort,
+  sortCards,
+  toggleLabelFilter,
+  type SortKey,
+} from '../../src/web/board/table/tableUtils';
 
 describe('parsePropertyInput', () => {
   it('clears blank values and preserves non-blank text verbatim', () => {
@@ -143,85 +152,174 @@ describe('table labels', () => {
     expect(ids('asc')).toEqual(['apple', 'both', 'kiwi', 'pear', 'none']);
     expect(ids('desc')).toEqual(['pear', 'kiwi', 'both', 'apple', 'none']);
   });
+});
 
-  it('prunes deleted labels permanently from createLabelFilter so undoing label deletion does not resurrect stale filters', () => {
-    let setLabels!: (next: Map<string, unknown>) => void;
-    let labelFilter!: ReturnType<typeof createLabelFilter>;
-    let dispose!: () => void;
+describe('table label filter', () => {
+  it('toggles labels and leaves the unlabeled view for the chosen label', () => {
+    expect(toggleLabelFilter([], 'bug')).toEqual(['bug']);
+    expect(toggleLabelFilter(['bug', 'urgent'], 'bug')).toEqual(['urgent']);
+    expect(toggleLabelFilter('unlabeled', 'bug')).toEqual(['bug']);
+  });
 
-    createRoot((d) => {
-      dispose = d;
-      const [labels, writeLabels] = createSignal<Map<string, unknown>>(
-        new Map([
-          ['bug', { id: 'bug' }],
-          ['urgent', { id: 'urgent' }],
-        ]),
-      );
-      setLabels = writeLabels;
-      labelFilter = createLabelFilter(labels);
+  it('drops deleted labels and keeps the same filter when nothing was deleted', () => {
+    const labels = new Map([['urgent', {}]]);
+    const filter = ['urgent'];
+    expect(pruneLabelFilter(['bug', 'urgent'], labels)).toEqual(['urgent']);
+    expect(pruneLabelFilter(filter, labels)).toBe(filter);
+    expect(pruneLabelFilter('unlabeled', new Map())).toBe('unlabeled');
+  });
+});
+
+describe('table state', () => {
+  const size: PropertyDefinition = { id: 'size', name: 'Size', type: 'number' };
+
+  function mount() {
+    const [labels, setLabels] = createSignal<ReadonlyMap<string, unknown>>(
+      new Map([
+        ['bug', {}],
+        ['urgent', {}],
+      ]),
+    );
+    const [definitions, setDefinitions] = createSignal<PropertyDefinition[]>([size]);
+    const state = createRoot((dispose) => {
+      onTestFinished(dispose);
+      const created = createTableState();
+      pruneTableState(created, labels, definitions);
+      return created;
     });
-    onTestFinished(() => dispose());
     flush();
+    return { state, setLabels, setDefinitions };
+  }
 
-    expect(labelFilter.filter()).toEqual([]);
+  it('starts unfiltered, unsorted and unscrolled', () => {
+    const { state } = mount();
+    expect([state.filter(), state.sort(), state.anchor()]).toEqual([[], null, null]);
+  });
 
-    // Select both 'bug' and 'urgent'
-    labelFilter.toggle('bug');
+  it('never resurrects a filter for a label whose deletion was undone', () => {
+    const { state, setLabels } = mount();
+    state.setFilter(['bug', 'urgent']);
     flush();
-    labelFilter.toggle('urgent');
+    setLabels(new Map([['urgent', {}]]));
     flush();
-    expect(labelFilter.filter()).toEqual(['bug', 'urgent']);
-
-    // Delete 'bug' -> pruned to ['urgent']
-    setLabels(new Map([['urgent', { id: 'urgent' }]]));
-    flush();
-    expect(labelFilter.filter()).toEqual(['urgent']);
-
-    // Immediately Undo 'bug' deletion without touching filter -> stays ['urgent'], never resurrects 'bug'
+    expect(state.filter()).toEqual(['urgent']);
     setLabels(
       new Map([
-        ['bug', { id: 'bug' }],
-        ['urgent', { id: 'urgent' }],
+        ['bug', {}],
+        ['urgent', {}],
       ]),
     );
     flush();
-    expect(labelFilter.filter()).toEqual(['urgent']);
+    expect(state.filter()).toEqual(['urgent']);
+    setLabels(new Map([['bug', {}]]));
+    flush();
+    expect(state.filter()).toEqual([]);
+  });
 
-    // Delete 'urgent' too -> pruned to [] ('All'), stays [] after Undo
-    setLabels(new Map([['bug', { id: 'bug' }]]));
+  it('keeps the unlabeled view across label deletions', () => {
+    const { state, setLabels } = mount();
+    state.setFilter('unlabeled');
     flush();
-    expect(labelFilter.filter()).toEqual([]);
-    setLabels(
-      new Map([
-        ['bug', { id: 'bug' }],
-        ['urgent', { id: 'urgent' }],
-      ]),
-    );
+    setLabels(new Map());
     flush();
-    expect(labelFilter.filter()).toEqual([]);
+    expect(state.filter()).toBe('unlabeled');
+  });
 
-    // Even WITHOUT any intermediate read of filter() between label delete and Undo, 'bug' is pruned!
-    labelFilter.setFilter(['bug', 'urgent']);
+  it('clears a sort on a deleted property and keeps it cleared after undo', () => {
+    const { state, setDefinitions } = mount();
+    state.setSort({ key: 'prop:size', direction: 'desc' });
     flush();
-    setLabels(new Map([['urgent', { id: 'urgent' }]]));
+    setDefinitions([]);
     flush();
-    setLabels(
-      new Map([
-        ['bug', { id: 'bug' }],
-        ['urgent', { id: 'urgent' }],
-      ]),
-    );
+    expect(state.sort()).toBeNull();
+    setDefinitions([size]);
     flush();
-    expect(labelFilter.filter()).toEqual(['urgent']);
+    expect(state.sort()).toBeNull();
+  });
 
-    // 'unlabeled' mode survives label deletions and toggles cleanly to a single label
-    labelFilter.setFilter('unlabeled');
-    flush();
-    setLabels(new Map([['bug', { id: 'bug' }]]));
-    flush();
-    expect(labelFilter.filter()).toBe('unlabeled');
-    labelFilter.toggle('bug');
-    flush();
-    expect(labelFilter.filter()).toEqual(['bug']);
+  it('keeps sorts on built-in columns and on properties that still exist', () => {
+    expect(pruneSort({ key: 'text', direction: 'asc' }, [])).toEqual({
+      key: 'text',
+      direction: 'asc',
+    });
+    expect(pruneSort({ key: 'prop:size', direction: 'asc' }, [size])).toEqual({
+      key: 'prop:size',
+      direction: 'asc',
+    });
+    expect(pruneSort(null, [size])).toBeNull();
+  });
+});
+
+describe('table scroll anchor', () => {
+  const { board } = applyOperations(createBoardDocument({ title: 'Test' }), [
+    { op: 'defineLabel', label: { id: 'todo', name: 'Todo', color: 'blue' } },
+    { op: 'defineProperty', property: { id: 'effort', name: 'Effort', type: 'number' } },
+    {
+      op: 'upsert',
+      element: { type: 'sticky', id: 'first', text: 'Same', zIndex: 1, labelIds: ['todo'] },
+    },
+    {
+      op: 'upsert',
+      element: {
+        type: 'sticky',
+        id: 'second',
+        text: 'Same',
+        zIndex: 2,
+        labelIds: ['todo'],
+        properties: { effort: 3 },
+      },
+    },
+    {
+      op: 'upsert',
+      element: {
+        type: 'shape',
+        id: 'third',
+        text: 'Other',
+        zIndex: 3,
+        labelIds: ['todo'],
+        properties: { effort: 1 },
+      },
+    },
+    { op: 'upsert', element: { type: 'sticky', id: 'loose', text: 'Same', zIndex: 4 } },
+  ]);
+  const definitions = getBoardProperties(board);
+  const visible = (elements = board.elements) =>
+    sortCards(
+      filterCardsByLabels(Object.values(elements).filter(isCard), ['todo']),
+      elements,
+      definitions,
+      { key: 'prop:effort', direction: 'asc' },
+    ).map((card) => card.id);
+  const anchor = { id: 'second', index: 1, offset: -12, left: 40 };
+
+  it('restores to the anchored card by id, not by its duplicate name', () => {
+    expect(visible()).toEqual(['third', 'second', 'first']);
+    expect(anchorRowIndex(anchor, visible())).toBe(1);
+    expect(anchorRowIndex({ ...anchor, id: 'first', index: 2 }, visible())).toBe(2);
+  });
+
+  it('follows the anchored card when other rows move or disappear', () => {
+    const { board: edited } = applyOperations(board, [
+      { op: 'update', id: 'third', patch: { properties: { effort: 9 } } },
+    ]);
+    expect(visible(edited.elements)).toEqual(['second', 'third', 'first']);
+    expect(anchorRowIndex(anchor, visible(edited.elements))).toBe(0);
+  });
+
+  it('lands on the row that took the place of a vanished anchor instead of another same-named card', () => {
+    const { board: edited } = applyOperations(board, [{ op: 'delete', id: 'second' }]);
+    const ids = visible(edited.elements);
+    expect(ids).toEqual(['third', 'first']);
+    expect(anchorRowIndex(anchor, ids)).toBe(1);
+    expect(anchorRowIndex({ ...anchor, index: 5 }, ids)).toBe(1);
+    expect(anchorRowIndex(anchor, [])).toBe(-1);
+  });
+
+  it('drops the anchored card from the restored rows once its label is removed', () => {
+    const { board: edited } = applyOperations(board, [
+      { op: 'update', id: 'second', patch: { removeLabelIds: ['todo'] } },
+    ]);
+    expect(anchorRowIndex(anchor, visible(edited.elements))).toBe(1);
+    expect(visible(edited.elements)[1]).toBe('first');
   });
 });

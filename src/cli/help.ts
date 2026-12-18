@@ -24,6 +24,11 @@ Elements for "upsert":
   {"type":"text","text":"...","fontSize":"${FontSizeSchema.options.join('|')}"}
   {"type":"section","title":"..."}
   {"type":"connector","fromId":"a","toId":"b","label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
+  Connectors: fromAnchor/toAnchor {"side":"n|e|s|w","offset":0.5} pin a point on an edge.
+  Offset runs 0–1 from left to right or top to bottom. Omit for automatic routing.
+  A free end uses a null fromId or toId and an anchor {"x":120,"y":80} in board pixels.
+  Optional: waypoint {"x":40,"y":20}, lineStyle solid|dashed|dotted, strokeWidth 1–8.
+  Set optional connector fields to null to reset them. Update an endpoint id and anchor together.
   Optional on all:               id, color, sectionId, zIndex
   Optional on all but connector: x, y, width, height
   Optional on sticky and shape:  properties, labelIds

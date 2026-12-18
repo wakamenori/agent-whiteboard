@@ -27,6 +27,13 @@ import {
   type WsBoardUpdateInput,
 } from './syncCore';
 import {
+  discardExternal,
+  summarizeExternalChanges,
+  suspendExternal,
+  type ExternalChangeSummary,
+  type ExternalChanges,
+} from './syncExternal';
+import {
   applyRefreshState,
   applyWsBoardUpdate,
   applyWsDisconnect,
@@ -39,6 +46,8 @@ import {
   needsPostDrainRefresh,
 } from './syncRemote';
 import { metadataDiff } from './undo';
+
+export { unsavedText } from './syncChange';
 
 export {
   applyChangeToDoc,
@@ -53,6 +62,7 @@ export {
   closeSync,
   completeRefresh,
   createSyncState,
+  discardExternal,
   ensureDeterministicChangeIds,
   failRefresh,
   isEmptyChange,
@@ -60,7 +70,10 @@ export {
   needsPostDrainRefresh,
   projectPending,
   setLocalSelection,
+  summarizeExternalChanges,
   type Change,
+  type ExternalChangeSummary,
+  type ExternalChanges,
   type HistoryEntry,
   type PendingCommitItem,
   type PendingItem,
@@ -265,12 +278,14 @@ export function applyWriteFailure(state: SyncState): SyncState {
   for (const item of remaining) {
     if (item.kind === 'commit' && item.entryId) keepIds.add(item.entryId);
   }
-  return pruneEntries({
-    ...state,
-    pending: remaining,
-    past: state.past.filter((e) => keepIds.has(e.id)),
-    future: [],
-    needsResync: true,
-    generation: state.generation + 1,
-  });
+  return suspendExternal(
+    pruneEntries({
+      ...state,
+      pending: remaining,
+      past: state.past.filter((e) => keepIds.has(e.id)),
+      future: [],
+      needsResync: true,
+      generation: state.generation + 1,
+    }),
+  );
 }

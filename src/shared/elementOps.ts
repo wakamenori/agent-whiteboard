@@ -106,10 +106,8 @@ export function upsertElement(
 
 function createConnector(elements: BoardElements, id: string, input: ConnectorInput): BoardElement {
   return {
+    ...input,
     id,
-    type: 'connector',
-    fromId: input.fromId,
-    toId: input.toId,
     label: input.label,
     startHead: input.startHead ?? 'none',
     endHead: input.endHead ?? 'arrow',
@@ -191,6 +189,12 @@ function nextZIndex(elements: BoardElements, type: ElementType): number {
   );
 }
 
+function clearConnectorDefaults(next: Record<string, unknown>) {
+  for (const key of ['fromAnchor', 'toAnchor', 'lineStyle', 'strokeWidth', 'waypoint']) {
+    if (next[key] === null) delete next[key];
+  }
+}
+
 export function updateElement(
   elements: BoardElements,
   current: BoardElement,
@@ -217,6 +221,7 @@ export function updateElement(
   }
 
   const next: Record<string, unknown> = { ...current, ...changes };
+  if (current.type === 'connector') clearConnectorDefaults(next);
   if (isCard(current) && patch.properties) {
     const merged = mergeProperties(
       getBoardProperties(definitions),

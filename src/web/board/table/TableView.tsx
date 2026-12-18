@@ -1,134 +1,104 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import {
   getBoardLabels,
   getElement,
   getSectionTitle,
   isCard,
   type BoardDocument,
-  type CardElement,
   type PropertyDefinition,
 } from '../../../shared';
-import { palette } from '../../drawing/palette';
-import { editKey } from '../../ui/editKey';
 import { Icon } from '../../ui/icons';
-import {
-  CardLabelPicker,
-  createLabels,
-  LabelManager,
-  LabelPill,
-  type Labels,
-} from '../LabelEditor';
-import { AddProperty, createDefinitions, PropertyInput } from '../PropertyEditor';
+import { createLabels, LabelManager, LabelPill, type Labels } from '../LabelEditor';
+import { AddProperty, createDefinitions } from '../PropertyEditor';
 import type { Session } from '../session';
+import { TableRow } from './TableRow';
 import {
+  anchorRowIndex,
   filterCardsByLabels,
+  pruneLabelFilter,
+  pruneSort,
   sortCards,
+  toggleLabelFilter,
   type CardSort,
   type LabelFilter,
+  type ScrollAnchor,
   type SortKey,
 } from './tableUtils';
 
-function CardText(props: { session: Session; card: CardElement }) {
-  const [draft, setDraft] = createSignal<string>();
-  function save() {
-    const text = draft();
-    if (text !== undefined && text !== props.card.text) {
-      props.session.commit([{ op: 'update', id: props.card.id, patch: { text } }]);
-    }
-    setDraft(undefined);
-  }
-  return (
-    <div class="card-cell">
-      <span class="card-dot" style={{ background: palette[props.card.color].fill }} />
-      <span class="muted">{props.card.type === 'sticky' ? 'Sticky' : 'Shape'}</span>
-      <textarea
-        rows={1}
-        aria-label="Card text"
-        placeholder="Untitled"
-        value={draft() ?? props.card.text}
-        onInput={(event) => setDraft(event.currentTarget.value)}
-        onBlur={save}
-        onKeyDown={(event) => editKey(event, () => setDraft(undefined))}
-      />
-    </div>
-  );
+/** Filter, sort and scroll position the Table restores while its board stays open. */
+export function createTableState() {
+  const [filter, setFilter] = createSignal<LabelFilter>([]);
+  const [sort, setSort] = createSignal<CardSort | null>(null);
+  const [anchor, setAnchor] = createSignal<ScrollAnchor | null>(null);
+  return { filter, setFilter, sort, setSort, anchor, setAnchor };
 }
 
-function LabelCell(props: { session: Session; card: CardElement; labels: Labels }) {
-  const [open, setOpen] = createSignal(false);
-  return (
-    <td
-      class="label-cell"
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') setOpen(false);
-      }}
-    >
-      <div class="cell-labels">
-        <For each={props.card.labelIds}>
-          {(id) => (
-            <Show when={props.labels.get(id)}>
-              {(label) => (
-                <LabelPill
-                  label={label()}
-                  onRemove={() =>
-                    props.session.commit([
-                      { op: 'update', id: props.card.id, patch: { removeLabelIds: [id] } },
-                    ])
-                  }
-                />
-              )}
-            </Show>
-          )}
-        </For>
-        <button
-          class="add-label"
-          aria-label="Add labels"
-          title="Add labels"
-          aria-expanded={open() ? 'true' : 'false'}
-          onClick={() => setOpen(!open())}
-        >
-          <Icon name={open() ? 'minus' : 'plus'} size={15} />
-        </button>
-      </div>
-      <Show when={open()}>
-        <CardLabelPicker session={props.session} card={props.card} labels={props.labels} />
-      </Show>
-    </td>
-  );
-}
+export type TableState = ReturnType<typeof createTableState>;
 
-export function createLabelFilter(labels: () => ReadonlyMap<string, unknown>) {
-  const [filter, setFilter] = createSignal<LabelFilter>((prev = []) => {
-    const valid = labels();
-    if (prev === 'unlabeled') return prev;
-    const remaining = prev.filter((id) => valid.has(id));
-    return remaining.length === prev.length ? prev : remaining;
-  });
-  // Keep the derived signal eagerly pruned across intermediate flushes even when unsubscribed.
+// Prune eagerly so undoing a label or property deletion never resurrects a stale filter or sort.
+export function pruneTableState(
+  state: TableState,
+  labels: () => ReadonlyMap<string, unknown>,
+  definitions: () => PropertyDefinition[],
+) {
   createEffect(
-    () => filter(),
-    () => {},
+    () => ({
+      filter: pruneLabelFilter(state.filter(), labels()),
+      sort: pruneSort(state.sort(), definitions()),
+    }),
+    (next) => {
+      state.setFilter(next.filter);
+      state.setSort(next.sort);
+    },
   );
-  function toggle(id: string) {
-    const selected = filter();
-    if (selected === 'unlabeled') setFilter([id]);
-    else
-      setFilter(selected.includes(id) ? selected.filter((key) => key !== id) : [...selected, id]);
+}
+
+function firstRowBelow(rows: HTMLCollectionOf<HTMLTableRowElement>, top: number) {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    const bottom = rows.item(middle)?.getBoundingClientRect().bottom ?? top;
+    if (bottom > top) high = middle;
+    else low = middle + 1;
   }
-  return { filter, setFilter, toggle };
+  return low;
+}
+
+// Rows render in `ids` order, so a row's index is also its card's index.
+function readScrollAnchor(scroller: HTMLElement, ids: string[]): ScrollAnchor | undefined {
+  const table = scroller.querySelector('table');
+  const rows = table?.tBodies[0]?.rows;
+  if (!table || !rows?.length) return undefined;
+  const top = scroller.getBoundingClientRect().top;
+  const header = table.tHead?.offsetHeight ?? 0;
+  const index = Math.min(firstRowBelow(rows, top + header), rows.length - 1);
+  const id = ids[index];
+  const row = rows.item(index);
+  if (id === undefined || !row) return undefined;
+  const offset = row.getBoundingClientRect().top - top;
+  return { id, index, offset, left: scroller.scrollLeft };
+}
+
+function restoreScroll(scroller: HTMLElement, anchor: ScrollAnchor, ids: string[]) {
+  scroller.scrollLeft = anchor.left;
+  const row = scroller.querySelector('tbody')?.rows.item(anchorRowIndex(anchor, ids));
+  if (!row) return;
+  const offset = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  scroller.scrollTop += offset - anchor.offset;
 }
 
 function SortableHeader(props: {
   field: SortKey;
   label: string;
   property?: PropertyDefinition;
-  sort: () => CardSort | null;
-  setSort: (next: CardSort | null) => void;
+  state: TableState;
   session: Session;
 }) {
-  const direction = () => (props.sort()?.key === props.field ? props.sort()?.direction : undefined);
+  const direction = () =>
+    props.state.sort()?.key === props.field ? props.state.sort()?.direction : undefined;
   function cycle() {
-    props.setSort(
+    props.state.setSort(
       direction() === 'desc' ? null : { key: props.field, direction: direction() ? 'desc' : 'asc' },
     );
   }
@@ -157,10 +127,7 @@ function SortableHeader(props: {
               class="danger"
               title="Delete property and its values"
               aria-label={'Delete ' + props.label}
-              onClick={() => {
-                if (direction()) props.setSort(null);
-                props.session.commit([{ op: 'deleteProperty', id: property().id }]);
-              }}
+              onClick={() => props.session.commit([{ op: 'deleteProperty', id: property().id }])}
             >
               <Icon name="close" size={15} />
             </button>
@@ -175,17 +142,16 @@ function LabelFilterBar(props: {
   cardsCount: () => number;
   labels: () => Labels;
   counts: () => { byId: Map<string, number>; unlabeled: number };
-  filter: () => LabelFilter;
-  setFilter: (next: LabelFilter) => void;
-  toggle: (id: string) => void;
+  state: TableState;
   session: Session;
 }) {
+  const filter = () => props.state.filter();
   return (
     <>
       <div class="label-filters" role="group" aria-label="Filter by label">
         <button
-          aria-pressed={!props.filter().length ? 'true' : 'false'}
-          onClick={() => props.setFilter([])}
+          aria-pressed={!filter().length ? 'true' : 'false'}
+          onClick={() => props.state.setFilter([])}
         >
           All <span>{props.cardsCount()}</span>
         </button>
@@ -194,14 +160,14 @@ function LabelFilterBar(props: {
             <LabelPill
               label={props.labels().get(id)!}
               count={props.counts().byId.get(id) ?? 0}
-              active={props.filter() !== 'unlabeled' && props.filter().includes(id)}
-              onToggle={() => props.toggle(id)}
+              active={filter() !== 'unlabeled' && filter().includes(id)}
+              onToggle={() => props.state.setFilter(toggleLabelFilter(filter(), id))}
             />
           )}
         </For>
         <button
-          aria-pressed={props.filter() === 'unlabeled' ? 'true' : 'false'}
-          onClick={() => props.setFilter(props.filter() === 'unlabeled' ? [] : 'unlabeled')}
+          aria-pressed={filter() === 'unlabeled' ? 'true' : 'false'}
+          onClick={() => props.state.setFilter(filter() === 'unlabeled' ? [] : 'unlabeled')}
         >
           No label <span>{props.counts().unlabeled}</span>
         </button>
@@ -222,7 +188,12 @@ function LabelFilterBar(props: {
   );
 }
 
-export function TableView(props: { board: () => BoardDocument; session: Session }) {
+export function TableView(props: {
+  board: () => BoardDocument;
+  session: Session;
+  state: TableState;
+  showOnCanvas: (id: string) => void;
+}) {
   const elements = () => props.board().elements;
   const definitions = createDefinitions(() => props.board());
   const labels = createLabels(() => props.board());
@@ -236,51 +207,65 @@ export function TableView(props: { board: () => BoardDocument; session: Session 
     }
     return { byId, unlabeled };
   });
-  const { filter, setFilter, toggle } = createLabelFilter(labels);
-  const [sort, setSort] = createSignal<CardSort | null>(null);
+  pruneTableState(props.state, labels, definitions);
   const ids = createMemo(() =>
     sortCards(
-      filterCardsByLabels(cards(), filter()),
+      filterCardsByLabels(cards(), props.state.filter()),
       elements(),
       definitions(),
-      sort(),
+      props.state.sort(),
       getBoardLabels(props.board()),
     ).map((card) => card.id),
   );
+  let scroller: HTMLDivElement | undefined;
+  function remember() {
+    const anchor = scroller && readScrollAnchor(scroller, ids());
+    if (anchor) props.state.setAnchor(anchor);
+  }
+  onSettled(() => {
+    const anchor = props.state.anchor();
+    if (scroller && anchor) restoreScroll(scroller, anchor, ids());
+  });
+  function show(id: string) {
+    // Leaving would discard a rejected property value, so keep its error in view instead.
+    const invalid = scroller?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if (invalid) {
+      invalid.focus();
+      return;
+    }
+    remember();
+    props.showOnCanvas(id);
+  }
 
   return (
-    <div class="table-view">
+    <div
+      class="table-view"
+      ref={(el) => {
+        scroller = el;
+      }}
+      onScroll={remember}
+    >
       <LabelFilterBar
         cardsCount={() => cards().length}
         labels={labels}
         counts={counts}
-        filter={filter}
-        setFilter={setFilter}
-        toggle={toggle}
+        state={props.state}
         session={props.session}
       />
       <table aria-label="Board cards">
         <thead>
           <tr>
-            <SortableHeader
-              field="text"
-              label="Card"
-              sort={sort}
-              setSort={setSort}
-              session={props.session}
-            />
+            <SortableHeader field="text" label="Card" state={props.state} session={props.session} />
             <SortableHeader
               field="section"
               label="Section"
-              sort={sort}
-              setSort={setSort}
+              state={props.state}
               session={props.session}
             />
             <SortableHeader
               field="labels"
               label="Labels"
-              sort={sort}
-              setSort={setSort}
+              state={props.state}
               session={props.session}
             />
             <For each={definitions()}>
@@ -289,8 +274,7 @@ export function TableView(props: { board: () => BoardDocument; session: Session 
                   field={`prop:${property.id}`}
                   label={property.name}
                   property={property}
-                  sort={sort}
-                  setSort={setSort}
+                  state={props.state}
                   session={props.session}
                 />
               )}
@@ -307,36 +291,17 @@ export function TableView(props: { board: () => BoardDocument; session: Session 
                 const el = getElement(elements(), id);
                 return el && isCard(el) ? el : undefined;
               });
-              const select = () => {
-                if (props.session.selection().length !== 1 || props.session.selection()[0] !== id)
-                  props.session.select([id]);
-              };
               return (
                 <Show when={item()}>
                   {(card) => (
-                    <tr
-                      class={{ selected: props.session.selection().includes(id) }}
-                      onClick={select}
-                      onFocusIn={select}
-                    >
-                      <td>
-                        <CardText session={props.session} card={card()} />
-                      </td>
-                      <td class="section-cell">{getSectionTitle(card(), elements()) || '—'}</td>
-                      <LabelCell session={props.session} card={card()} labels={labels()} />
-                      <For each={definitions()}>
-                        {(property) => (
-                          <td>
-                            <PropertyInput
-                              session={props.session}
-                              card={card()}
-                              property={property}
-                            />
-                          </td>
-                        )}
-                      </For>
-                      <td />
-                    </tr>
+                    <TableRow
+                      session={props.session}
+                      card={card()}
+                      section={getSectionTitle(card(), elements())}
+                      labels={labels()}
+                      definitions={definitions()}
+                      onShow={() => show(id)}
+                    />
                   )}
                 </Show>
               );
@@ -357,7 +322,7 @@ export function TableView(props: { board: () => BoardDocument; session: Session 
             }
           >
             <h2>No matching cards</h2>
-            <button onClick={() => setFilter([])}>Clear filter</button>
+            <button onClick={() => props.state.setFilter([])}>Clear filter</button>
           </Show>
         </div>
       </Show>

@@ -1208,10 +1208,11 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
     });
 
+    const recovered: string[] = [];
     let dispose!: () => void;
     const session = createRoot((d) => {
       dispose = d;
-      return createSession(serverBoard.id);
+      return createSession(serverBoard.id, (value) => recovered.push(value));
     });
     onTestFinished(() => dispose());
     flush();
@@ -1228,6 +1229,7 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     for (let i = 0; i < 80 && !session.error(); i++) await sleep(10);
     await sleep(30);
 
+    expect(recovered).toEqual(['Will fail']);
     expect(serverBoard.project).toBe('b');
     expect(session.board()?.project).toBe('b');
     dispose();
@@ -2240,5 +2242,74 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(bootSession.board()?.title).toBe('Synced Before Subscribe');
     expect(bootSession.error()).toBe('');
     disposeBoot();
+  });
+
+  it('exposes external changes without own echoes, dismisses them, and discards them on disconnect', async () => {
+    let serverBoard: BoardDocument = applyOperations(createBoardDocument({ title: 'Notice' }), [
+      { op: 'upsert', element: { id: 'a', type: 'sticky', text: 'A' } },
+      { op: 'upsert', element: { id: 'b', type: 'sticky', text: 'B' } },
+    ]).board;
+    let posts = 0;
+    const { sockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'POST') {
+        posts++;
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as { operations: BoardOperation[] };
+        const previousBoard = serverBoard;
+        const applied = applyOperations(serverBoard, body.operations);
+        serverBoard = applied.board;
+        const mutationId = readMutationHeader(init);
+        sockets[0]?.onmessage?.({
+          data: JSON.stringify({
+            type: 'board:updated',
+            board: serverBoard,
+            mutationId,
+            previousBoard,
+          }),
+        });
+        return new Response(JSON.stringify({ ...applied, previousBoard }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
+    });
+    const external = (ops: BoardOperation[]) => {
+      serverBoard = applyOperations(serverBoard, ops).board;
+      sockets[0]?.onmessage?.({
+        data: JSON.stringify({ type: 'board:updated', board: serverBoard }),
+      });
+      flush();
+    };
+
+    let dispose!: () => void;
+    const session = createRoot((d) => {
+      dispose = d;
+      return createSession(serverBoard.id);
+    });
+    onTestFinished(() => dispose());
+    flush();
+    sockets[0]?.onopen?.();
+    flush();
+    for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+    await sleep(20);
+    expect(session.externalChanges()).toBeUndefined();
+
+    external([{ op: 'upsert', element: { id: 'far', type: 'sticky', text: 'Agent', x: 9000 } }]);
+    expect(session.externalChanges()).toEqual({ ids: ['far'], deleted: 0 });
+
+    session.commit([{ op: 'update', id: 'a', patch: { text: 'Mine' } }]);
+    for (let i = 0; i < 50 && posts < 1; i++) await sleep(5);
+    await sleep(20);
+    expect(session.board()?.elements.a).toMatchObject({ text: 'Mine' });
+    expect(session.externalChanges()).toEqual({ ids: ['far'], deleted: 0 });
+
+    session.dismissChanges();
+    expect(session.externalChanges()).toBeUndefined();
+
+    external([{ op: 'delete', id: 'b' }]);
+    expect(session.externalChanges()).toEqual({ ids: [], deleted: 1 });
+
+    sockets[0]?.onclose?.();
+    flush();
+    expect(session.online()).toBe(false);
+    expect(session.externalChanges()).toBeUndefined();
   });
 });

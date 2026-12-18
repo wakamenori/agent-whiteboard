@@ -145,7 +145,11 @@ export function elementsMatch(a: BoardElement, b: BoardElement): boolean {
   return deepEqual(normalizeElementShape(a), normalizeElementShape(b));
 }
 
-export function isValidConnectorEndpoint(elements: BoardElements, endpointId: string): boolean {
+export function isValidConnectorEndpoint(
+  elements: BoardElements,
+  endpointId: string | null,
+): boolean {
+  if (endpointId === null) return true;
   const target = getElement(elements, endpointId);
   return target !== undefined && target.type !== 'connector';
 }
@@ -154,6 +158,7 @@ export function normalizeScalarField(element: BoardElement, field: string): unkn
   const record = element as Record<string, unknown>;
   if (field === 'sectionId') return element.sectionId ?? null;
   if (field === 'label' && element.type === 'connector') return element.label ?? '';
+  if (element.type === 'connector') return record[field] ?? null;
   return record[field];
 }
 
@@ -195,6 +200,16 @@ export function isPropertyUncontestedOnCards(
   return true;
 }
 
+// An id and its anchor describe one endpoint. Never undo just half of that pair.
+export function canRestoreField(field: string, live: BoardElement, expected: BoardElement) {
+  const matches = (key: string) =>
+    deepEqual(normalizeScalarField(live, key), normalizeScalarField(expected, key));
+  if (field === 'fromId' || field === 'fromAnchor')
+    return matches('fromId') && matches('fromAnchor');
+  if (field === 'toId' || field === 'toAnchor') return matches('toId') && matches('toAnchor');
+  return matches(field);
+}
+
 export function mergeCascadeDeletedConnector(
   old: ConnectorElement,
   target: ConnectorElement,
@@ -205,6 +220,11 @@ export function mergeCascadeDeletedConnector(
   for (const field of [
     'fromId',
     'toId',
+    'fromAnchor',
+    'toAnchor',
+    'waypoint',
+    'lineStyle',
+    'strokeWidth',
     'label',
     'startHead',
     'endHead',
@@ -213,12 +233,7 @@ export function mergeCascadeDeletedConnector(
     'zIndex',
   ] as const) {
     if (deepEqual(normalizeScalarField(old, field), normalizeScalarField(target, field))) continue;
-    if (
-      !deepEqual(
-        normalizeScalarField(liveBeforeBatch, field),
-        normalizeScalarField(projectedOld, field),
-      )
-    ) {
+    if (!canRestoreField(field, liveBeforeBatch, projectedOld)) {
       continue;
     }
     if (field === 'label') {

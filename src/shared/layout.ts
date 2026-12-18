@@ -39,6 +39,10 @@ export interface FlowLayoutOptions extends LayoutScope {
 export interface GridLayoutOptions extends LayoutScope {
   /** Defaults to a roughly square grid. */
   columns?: number;
+  /** Space between columns. Defaults to `gap`. */
+  columnGap?: number;
+  /** Space between rows. Defaults to `gap`. */
+  rowGap?: number;
 }
 
 const FLOW_GAP = 48;
@@ -68,6 +72,7 @@ export function layoutFlow(doc: BoardDocument, options: FlowLayoutOptions): Boar
   const targetIds = new Set(targets.map(({ id }) => id));
   for (const element of Object.values(doc.elements)) {
     if (element.type !== 'connector') continue;
+    if (!element.fromId || !element.toId) continue;
     const from = findTargetContaining(doc.elements, targetIds, element.fromId);
     const to = findTargetContaining(doc.elements, targetIds, element.toId);
     if (!from || !to || from === to) continue;
@@ -86,13 +91,17 @@ export function layoutFlow(doc: BoardDocument, options: FlowLayoutOptions): Boar
   return placeTargets(doc, targets, positions, section, options.elementIds !== undefined, 'grow');
 }
 
+export function defaultGridColumns(count: number) {
+  return Math.ceil(Math.sqrt(count));
+}
+
 /** Row-major grid whose columns and rows are as large as their largest element. */
 export function layoutGrid(doc: BoardDocument, options: GridLayoutOptions = {}): BoardDocument {
   const { targets, section } = resolveTargets(doc.elements, options);
   if (targets.length === 0) return doc;
 
   const gap = options.gap ?? GRID_GAP;
-  const columns = options.columns ?? Math.ceil(Math.sqrt(targets.length));
+  const columns = options.columns ?? defaultGridColumns(targets.length);
   if (!Number.isInteger(columns) || columns < 1) {
     throw new BoardOperationError('INVALID', 'columns must be a positive integer');
   }
@@ -104,8 +113,8 @@ export function layoutGrid(doc: BoardDocument, options: GridLayoutOptions = {}):
     columnWidths[column] = Math.max(columnWidths[column] ?? 0, width);
     rowHeights[row] = Math.max(rowHeights[row] ?? 0, height);
   });
-  const columnOffsets = offsets(columnWidths, gap);
-  const rowOffsets = offsets(rowHeights, gap);
+  const columnOffsets = offsets(columnWidths, options.columnGap ?? gap);
+  const rowOffsets = offsets(rowHeights, options.rowGap ?? gap);
 
   const positions = targets.map((_, index) => ({
     x: columnOffsets[index % columns] ?? 0,
@@ -219,7 +228,21 @@ function requireSection(elements: BoardElements, id: string): SectionElement {
   return section;
 }
 
-/** Connectors in `elementIds` are ignored, and so are elements whose section is also listed. */
+/**
+ * The boxes a layout of `elementIds` moves, in the order listed. Connectors, unknown ids, and
+ * elements whose section is also listed are left out.
+ */
+export function layoutTargets(elements: BoardElements, elementIds: Iterable<string>): BoxElement[] {
+  const requestedIds = new Set(elementIds);
+  return [...requestedIds]
+    .flatMap((id) => getElement(elements, id) ?? [])
+    .filter(isBox)
+    .filter(
+      ({ id }) =>
+        !getAncestorSectionIds(elements, id).some((ancestorId) => requestedIds.has(ancestorId)),
+    );
+}
+
 function resolveTargets(
   elements: BoardElements,
   scope: LayoutScope,
@@ -233,18 +256,11 @@ function resolveTargets(
     return { targets, section };
   }
 
-  const requestedIds = new Set(scope.elementIds);
-  const targets = [...requestedIds]
-    .map((id) => {
-      const element = getElement(elements, id);
-      if (!element) throw new BoardOperationError('NOT_FOUND', `element "${id}" does not exist`);
-      return element;
-    })
-    .filter(isBox)
-    .filter(
-      ({ id }) =>
-        !getAncestorSectionIds(elements, id).some((ancestorId) => requestedIds.has(ancestorId)),
-    );
+  const missingId = scope.elementIds.find((id) => !getElement(elements, id));
+  if (missingId !== undefined) {
+    throw new BoardOperationError('NOT_FOUND', `element "${missingId}" does not exist`);
+  }
+  const targets = layoutTargets(elements, scope.elementIds);
 
   const parentIds = new Set(targets.map((element) => element.sectionId ?? null));
   if (section && [...parentIds].some((parentId) => parentId !== section.id)) {

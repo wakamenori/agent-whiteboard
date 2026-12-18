@@ -24,6 +24,24 @@ Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (de
    - Omit `width`/`height` unless fixed dimensions are needed; the engine auto-sizes boxes for both Latin and Japanese text.
    - When updating a board the user already arranged by hand, use `upsert`/`update` on specific elements instead of re-running top-level `layout`.
 
+## Requests copied from the browser
+
+The user can select elements, click **Ask agent**, and paste the copied request into your chat. It starts with a fixed board ID and element IDs:
+
+```text
+agent-whiteboard request: Summarize
+Board ID: board_abc123
+Element IDs (3): ["n1","n2","n3"]
+```
+
+- Read that board with `wb get <boardId>`, even if the user has switched boards since copying. Do not use `wb get --focused` or the current `selectedIds`, because they may point somewhere else now.
+- Check that every listed ID is still in `board.elements`. If any is missing, stop, name the missing IDs, and change nothing.
+- **Summarize**: write the summary in the board order of the listed elements and add it as one new `text` element with `wb apply <boardId>`. Leave the listed elements where they are.
+- **Suggest labels**: propose labels in chat and wait. After the user agrees, define only the agreed labels with `defineLabel` and add them with `update` and `addLabelIds`.
+- **Extend diagram**: add new elements and connectors with new IDs. Do not move, edit, or delete existing elements, and do not run a top-level `layout`.
+- The user may have edited the request. Their wording wins over these defaults.
+- The browser does not track the request. Reply with the IDs you created or changed.
+
 ## Commands
 
 ```bash
@@ -54,6 +72,9 @@ Allowed `color` tokens:
 - **Text**: `{ "op": "upsert", "element": { "id": "t1", "type": "text", "text": "...", "fontSize": "sm"|"md"|"lg"|"xl", "color": "gray" } }`
 - **Connector**: `{ "op": "upsert", "element": { "id": "c1", "type": "connector", "fromId": "n1", "toId": "n2", "label": "optional", "startHead": "none"|"arrow", "endHead": "arrow", "color": "gray" } }`
 - **Update**: `{ "op": "update", "id": "n1", "patch": { "text": "...", "color": "green" } }`
+  - Omit anchors for automatic placement. To pin the end to the bottom edge, use `"toAnchor":{"side":"s","offset":0.5}`. Sides are `n`, `e`, `s`, `w`. Offset runs from 0 to 1, left to right or top to bottom.
+  - A free end uses `"toId":null,"toAnchor":{"x":300,"y":80}`. Use `fromId` and `fromAnchor` for the start. Change an id and its anchor together. Set the anchor to null when reattaching to an automatic position.
+  - A manual bend uses `"waypoint":{"x":150,"y":240}`. Set it to null for automatic routing. Preserve existing bends, anchors, `lineStyle`, and `strokeWidth` unless the requested edit changes them.
 - **Delete**: `{ "op": "delete", "id": "n1" }` (cascades to attached connectors)
 - **Layout**: `{ "op": "layout", "mode": "flow"|"grid", "direction": "LR"|"TB", "sectionId": "sec1" }`
 - **Define property**: `{ "op": "defineProperty", "property": { "id": "effort", "name": "Effort", "type": "text"|"number" } }` (renames the property if the id exists; its type cannot change)

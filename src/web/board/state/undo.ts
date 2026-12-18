@@ -257,8 +257,8 @@ function pruneRetainedDeleteDependencies(
   for (const element of Object.values(workingElements)) {
     if (candidateDeleteIds.has(element.id)) continue;
     if (element.type === 'connector') {
-      if (candidateDeleteIds.delete(element.fromId)) changed = true;
-      if (candidateDeleteIds.delete(element.toId)) changed = true;
+      if (element.fromId && candidateDeleteIds.delete(element.fromId)) changed = true;
+      if (element.toId && candidateDeleteIds.delete(element.toId)) changed = true;
     }
     if (element.sectionId && candidateDeleteIds.delete(element.sectionId)) {
       changed = true;

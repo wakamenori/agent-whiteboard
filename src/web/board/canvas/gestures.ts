@@ -2,6 +2,7 @@ import {
   estimateElementSize,
   getElement,
   isBox,
+  type ColorToken,
   type BoardElement,
   type BoardElements,
   type BoardOperation,
@@ -13,18 +14,42 @@ import {
 } from '../../../shared';
 import { adopt, expanded, membershipOperations, outerParent, resize } from './actions';
 import { bounds, connection, getBox, sectionAt, snapTarget, type Rect } from './geometry';
+import { snapPort, type Snap, type WireEdit } from './connector';
+import type { Side } from './quick';
 import { resolveShortcut, type Shortcut, type ShortcutKeyEvent, type Tool } from './shortcuts';
 
 type GestureStart = { pointer: number; start: Point };
 
 export type Gesture = GestureStart &
   (
+    | WireEdit
     | { type: 'pan'; initial: Point & { zoom: number } }
     | { type: 'move'; boxes: BoxElement[] }
     | { type: 'resize'; box: BoxElement; corner: string }
     | { type: 'marquee'; keep: string[] }
-    | { type: 'link'; box: BoxElement }
+    | {
+        type: 'link';
+        box?: BoxElement;
+        side?: Side;
+      }
   );
+
+/** Pointer jitter is measured on screen, independently of the canvas zoom. */
+export function linkIntent(
+  elements: BoardElements,
+  fromId: string | null,
+  at: Point,
+  pointer: Point,
+  zoom: number,
+  action?: Gesture,
+  previous?: Snap,
+) {
+  const link = action?.type === 'link' ? action : undefined;
+  const dragged = !!link && Math.hypot(pointer.x - link.start.x, pointer.y - link.start.y) >= 8;
+  const fromHandle = !!link?.side;
+  const snap = fromHandle && !dragged ? undefined : snapPort(elements, fromId, at, zoom, previous);
+  return { dragged, target: snap?.box, snap };
+}
 
 export function computePinch(
   points: Iterable<Point>,
@@ -88,7 +113,7 @@ export function computeSelectionWorldBounds(
       rects.push(e);
     } else {
       const line = connection(visible, e);
-      if (line) rects.push({ ...line.mid, width: 0, height: 0 });
+      if (line) rects.push(line.extent);
     }
   }
   return rects.length > 0 ? bounds(rects) : undefined;
@@ -100,16 +125,17 @@ export function collectSelectionZoomTargets(
 ): BoardElements {
   const targets: BoardElements = {};
   for (const e of selected) {
+    if (e.type === 'connector') targets[e.id] = e;
     const ids = e.type === 'connector' ? [e.fromId, e.toId] : [e.id];
     for (const id of ids) {
       const box = getBox(elements, id);
-      if (box) targets[id] = box;
+      if (box) targets[box.id] = box;
     }
   }
   return targets;
 }
 
-function defaultInsertedBoxSize(type: BoxElement['type'], kind: ShapeKind): Size {
+export function defaultInsertedBoxSize(type: BoxElement['type'], kind: ShapeKind): Size {
   if (type === 'section') return estimateElementSize('section', '');
   if (type === 'sticky') return { width: 192, height: 176 };
   if (type === 'shape') return { width: 180, height: kind === 'diamond' ? 140 : 104 };
@@ -122,6 +148,7 @@ export function buildInsertedBoxOps(
   type: BoxElement['type'],
   kind: ShapeKind,
   at: Point,
+  stickyColor?: ColorToken,
 ): BoardOperation[] {
   const size = defaultInsertedBoxSize(type, kind);
   const common = {
@@ -137,12 +164,20 @@ export function buildInsertedBoxOps(
       ? { ...common, type, title: 'Section' }
       : type === 'shape'
         ? { ...common, type, text: '', shape: kind }
-        : { ...common, type, text: '' };
+        : {
+            ...common,
+            type,
+            text: '',
+            ...(type === 'sticky' && stickyColor ? { color: stickyColor } : {}),
+          };
   const contents = type === 'section' ? membershipOperations(elements, common) : [];
   return [{ op: 'upsert', element }, ...contents];
 }
 
 export interface PointerDownContext {
+  side?: Side;
+  locked?: ReadonlySet<string>;
+  background?: boolean;
   pointerId: number;
   button: number;
   shiftKey: boolean;
@@ -151,7 +186,7 @@ export interface PointerDownContext {
   view: Point & { zoom: number };
   tool: Tool;
   space: boolean;
-  sourceId: string | undefined;
+  sourceId: string | null | undefined;
   hitElementId: string | undefined;
   handle: string | undefined;
   singleBox: BoxElement | undefined;
@@ -162,9 +197,9 @@ export interface PointerDownContext {
 
 export type PointerDownPlan =
   | { kind: 'pan'; gesture: Gesture }
-  | { kind: 'connect'; fromId: string; toId: string }
+  | { kind: 'connect'; toId: string | null; at: Point }
   | { kind: 'clearSource' }
-  | { kind: 'startLink'; boxId: string; at: Point; selectBox: boolean; gesture: Gesture }
+  | { kind: 'startLink'; boxId: string | null; at: Point; selectBox: boolean; gesture: Gesture }
   | { kind: 'insert'; boxType: BoxElement['type']; at: Point }
   | { kind: 'resize'; gesture: Gesture }
   | { kind: 'marquee'; clearSelection: boolean; gesture: Gesture }
@@ -172,19 +207,17 @@ export type PointerDownPlan =
   | { kind: 'selectAndMove'; nextSelection?: string[]; gesture?: Gesture };
 
 function resolveConnectorPointerDown(ctx: PointerDownContext, base: GestureStart): PointerDownPlan {
-  if (ctx.sourceId) {
+  if (ctx.sourceId !== undefined) {
     const target = ctx.snappedTarget ?? getBox(ctx.elements, ctx.hitElementId);
-    return target
-      ? { kind: 'connect', fromId: ctx.sourceId, toId: target.id }
-      : { kind: 'clearSource' };
+    if (target && target.id === ctx.sourceId) return { kind: 'clearSource' };
+    return { kind: 'connect', toId: target?.id ?? null, at: ctx.at };
   }
   const startBox =
     getBox(ctx.elements, ctx.hitElementId) ??
     snapTarget(ctx.elements, ctx.at, undefined, 24 / ctx.view.zoom);
-  if (!startBox) return { kind: 'clearSource' };
   return {
     kind: 'startLink',
-    boxId: startBox.id,
+    boxId: startBox?.id ?? null,
     at: ctx.at,
     selectBox: true,
     gesture: { ...base, type: 'link', box: startBox },
@@ -199,7 +232,7 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
         boxId: ctx.singleBox.id,
         at: ctx.at,
         selectBox: false,
-        gesture: { ...base, type: 'link', box: ctx.singleBox },
+        gesture: { ...base, type: 'link', box: ctx.singleBox, side: ctx.side },
       };
     }
     return {
@@ -208,7 +241,7 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
     };
   }
   const item = ctx.hitElementId ? getElement(ctx.elements, ctx.hitElementId) : undefined;
-  if (!item) {
+  if (!item || (ctx.background && ctx.locked?.has(item.id))) {
     const keep = ctx.shiftKey ? ctx.selection : [];
     return {
       kind: 'marquee',
@@ -216,6 +249,13 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
       gesture: { ...base, type: 'marquee', keep },
     };
   }
+  return selectItem(ctx, base, item);
+}
+function selectItem(
+  ctx: PointerDownContext,
+  base: GestureStart,
+  item: BoardElement,
+): PointerDownPlan {
   if (ctx.shiftKey) {
     const nextSelection = ctx.selection.includes(item.id)
       ? ctx.selection.filter((key) => key !== item.id)
@@ -223,7 +263,7 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
     return { kind: 'selectionOnly', nextSelection };
   }
   const nextSelection = ctx.selection.includes(item.id) ? undefined : [item.id];
-  if (!isBox(item)) return { kind: 'selectAndMove', nextSelection };
+  if (!isBox(item) || ctx.locked?.has(item.id)) return { kind: 'selectAndMove', nextSelection };
   const activeIds = nextSelection ?? ctx.selection;
   const activeSelected = activeIds.flatMap((id) => getElement(ctx.elements, id) ?? []);
   return {
@@ -264,6 +304,7 @@ export function resolveGestureMovePlan(input: {
   action: Gesture;
   current: Point;
   zoom: number;
+  locked?: ReadonlySet<string>;
   hasActiveOverlay: boolean;
   toWorld: (p: Point) => Point;
   elements: BoardElements;
@@ -302,7 +343,7 @@ export function resolveGestureMovePlan(input: {
     const b = toWorld({ x: rect.x + rect.width, y: rect.y + rect.height });
     const ids = new Set(action.keep);
     for (const e of Object.values(elements).filter(isBox)) {
-      if (isBoxInsideMarquee(e, a, b)) ids.add(e.id);
+      if (!input.locked?.has(e.id) && isBoxInsideMarquee(e, a, b)) ids.add(e.id);
     }
     const changed = ids.size !== selection.length || selection.some((id) => !ids.has(id));
     return { kind: 'marquee', rect, nextSelection: changed ? [...ids] : undefined };

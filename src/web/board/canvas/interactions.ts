@@ -1,8 +1,10 @@
 import { flush, onSettled } from 'solid-js';
-import { getElement, type Point } from '../../../shared';
+import { getElement, isCard, type Point } from '../../../shared';
 import { isEditableEventTarget } from '../../ui/editKey';
 import { moveOperations } from './actions';
 import { getBox } from './geometry';
+import { quickRequest } from './editor';
+import { startWire, moveWire, currentWire, wireUpdate } from './connector';
 import {
   computePinch,
   resolveGestureMovePlan,
@@ -25,13 +27,12 @@ function applyPointerDownPlan(
   beginGesture: (action: Gesture) => void,
 ) {
   if (plan.kind === 'pan' || plan.kind === 'resize') return beginGesture(plan.gesture);
-  if (plan.kind === 'connect') return state.connect(plan.fromId, plan.toId);
+  if (plan.kind === 'connect') return state.connect(plan.toId, plan.at);
   if (plan.kind === 'clearSource') return state.setSource(undefined);
   if (plan.kind === 'insert') return state.insert(plan.boxType, plan.at);
   if (plan.kind === 'startLink') {
-    if (plan.selectBox) select([plan.boxId]);
-    state.setSource(plan.boxId);
-    state.setCursor(plan.at);
+    if (plan.selectBox) select(plan.boxId ? [plan.boxId] : []);
+    state.setSource(plan.boxId, plan.at, plan.gesture);
     return beginGesture(plan.gesture);
   }
   if (plan.kind === 'marquee') {
@@ -75,8 +76,19 @@ function handleWheelEvent(event: WheelEvent, viewport: Viewport) {
   }
 }
 
+type LinkAction = Extract<Gesture, { type: 'link' }>;
+function finishLink(action: LinkAction, props: CanvasProps, state: CanvasState) {
+  const origin = getBox(props.board().elements, action.box?.id);
+  const dragged = state.intent()?.dragged;
+  const target = state.snappedTarget();
+  if (!dragged && state.tool() === 'connector') return false;
+  if (action.side && origin && isCard(origin) && !target) {
+    state.beginQuick(quickRequest(origin, action.side, dragged ? state.cursor() : undefined));
+  } else if (dragged) state.connect(target?.id ?? null, state.cursor());
+  return true;
+}
+
 function completeGestureOnPointerUp(
-  event: PointerEvent,
   action: Gesture,
   surface: HTMLDivElement | undefined,
   props: CanvasProps,
@@ -84,14 +96,12 @@ function completeGestureOnPointerUp(
 ): boolean {
   const elements = props.board().elements;
   const activePreview = state.preview();
-  if (action.type === 'link') {
-    const dragged = Math.hypot(event.clientX - action.start.x, event.clientY - action.start.y) >= 8;
-    const target =
-      state.snappedTarget() ??
-      getBox(elements, hitId(document.elementFromPoint(event.clientX, event.clientY)));
-    if (target && target.id !== action.box.id) {
-      state.connect(action.box.id, target.id);
-    } else if (state.tool() === 'connector' && !dragged) {
+  if (action.type === 'wire') {
+    if (!currentWire(elements, action)) props.session.setError('Connection changed. Try again.');
+    const op = wireUpdate(elements, action);
+    if (op) state.commit([op]);
+  } else if (action.type === 'link') {
+    if (!finishLink(action, props, state)) {
       if (surface?.hasPointerCapture(action.pointer)) {
         surface.releasePointerCapture(action.pointer);
       }
@@ -100,29 +110,45 @@ function completeGestureOnPointerUp(
     }
   } else if (activePreview) {
     const ops = moveOperations(elements, activePreview, action.type === 'resize');
-    if (ops.length) props.session.commit(ops);
+    if (ops.length) state.commit(ops);
   }
   return true;
 }
 
+function readSide(side?: string) {
+  return side === 'n' || side === 'e' || side === 's' || side === 'w' ? side : undefined;
+}
 function buildPointerDownPlanForEvent(
   event: PointerEvent,
   props: CanvasProps,
   state: CanvasState,
 ): PointerDownPlan {
   const start = point(event);
+  const target = event.target instanceof HTMLElement ? event.target : undefined;
+  const at = props.viewport.world(start);
+  const edit = startWire(props.board().elements, target?.dataset.wire, target?.dataset.endpoint);
+  if (edit && !state.space() && event.button === 0)
+    return {
+      kind: 'selectAndMove',
+      nextSelection: [edit.line.id],
+      gesture: { ...edit, pointer: event.pointerId, start },
+    };
+  const side = target?.dataset.side;
   return resolvePointerDownPlan({
     pointerId: event.pointerId,
     button: event.button,
     shiftKey: event.shiftKey,
     start,
-    at: props.viewport.world(start),
+    at,
+    side: readSide(side),
+    locked: props.locked(),
+    background: target?.classList.contains('section'),
     view: props.viewport.view(),
     tool: state.tool(),
     space: state.space(),
     sourceId: state.source(),
     hitElementId: hitId(event.target),
-    handle: event.target instanceof HTMLElement ? event.target.dataset.handle : undefined,
+    handle: target?.dataset.handle,
     singleBox: state.single(),
     snappedTarget: state.snappedTarget(),
     elements: props.board().elements,
@@ -131,9 +157,26 @@ function buildPointerDownPlanForEvent(
 }
 
 function applyGestureMove(action: Gesture, current: Point, props: CanvasProps, state: CanvasState) {
+  if (action.type === 'wire') {
+    if (!action.draft && Math.hypot(current.x - action.start.x, current.y - action.start.y) < 4)
+      return;
+    const elements = props.board().elements;
+    if (currentWire(elements, action))
+      state.setGesture({
+        ...action,
+        draft: moveWire(
+          elements,
+          action,
+          props.viewport.world(current),
+          props.viewport.view().zoom,
+        ),
+      });
+    return;
+  }
   const plan = resolveGestureMovePlan({
     action,
     current,
+    locked: props.locked(),
     zoom: props.viewport.view().zoom,
     hasActiveOverlay: Boolean(state.preview() || state.marquee()),
     toWorld: (p) => props.viewport.world(p),
@@ -148,6 +191,20 @@ function applyGestureMove(action: Gesture, current: Point, props: CanvasProps, s
   }
 }
 
+function editAtPoint(event: MouseEvent, props: CanvasProps, state: CanvasState) {
+  if (state.tool() !== 'select' || state.space() || state.editing()) return;
+  const id = hitId(document.elementFromPoint(event.clientX, event.clientY));
+  if (!id) return;
+  props.session.select([id]);
+  state.setEditing(getElement(props.board().elements, id));
+}
+
+function hoveredWire(event: PointerEvent) {
+  if (event.pointerType === 'touch' || !(event.target instanceof Element)) return;
+  const wire = event.target.closest<HTMLElement>('.wire,.edge-label,[data-wire]');
+  return wire?.dataset.wire ?? wire?.dataset.id;
+}
+
 function createPointerHandlers(
   props: CanvasProps,
   state: CanvasState,
@@ -156,7 +213,6 @@ function createPointerHandlers(
   getSurface: () => HTMLDivElement | undefined,
   cancel: () => void,
 ) {
-  const select = (ids: string[]) => props.session.select(ids);
   const beginGesture = (action: Gesture) => {
     getSurface()?.setPointerCapture(action.pointer);
     state.setGesture(action);
@@ -173,18 +229,30 @@ function createPointerHandlers(
         return;
       }
     }
+    if (state.wrap()) {
+      state.setWrapId(undefined);
+      return;
+    }
     if (state.gesture()) return;
+    state.setHover(undefined);
+    state.setHoveredWire(undefined);
     event.preventDefault();
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     getSurface()?.focus({ preventScroll: true });
-    const plan = buildPointerDownPlanForEvent(event, props, state);
-    applyPointerDownPlan(plan, state, select, beginGesture);
+    applyPointerDownPlan(
+      buildPointerDownPlanForEvent(event, props, state),
+      state,
+      props.session.select,
+      beginGesture,
+    );
   }
 
   function move(event: PointerEvent) {
     const current = point(event);
+    if (!state.gesture()) state.setHoveredWire(hoveredWire(event));
     if (handleTouchPinch(touches, event, current, props.viewport)) return;
-    if (state.source()) state.setCursor(props.viewport.world(current));
+    if (state.source() !== undefined || state.tool() === 'sticky' || state.tool() === 'shape')
+      state.setCursor(props.viewport.world(current));
     const action = state.gesture();
     if (action && action.pointer === event.pointerId) {
       applyGestureMove(action, current, props, state);
@@ -195,18 +263,10 @@ function createPointerHandlers(
     touches.delete(event.pointerId);
     const action = state.gesture();
     if (!action || action.pointer !== event.pointerId) return;
-    if (completeGestureOnPointerUp(event, action, getSurface(), props, state)) cancel();
+    if (completeGestureOnPointerUp(action, getSurface(), props, state)) cancel();
   }
 
-  function edit(event: MouseEvent) {
-    if (state.tool() !== 'select' || state.space() || state.editing()) return;
-    const id = hitId(document.elementFromPoint(event.clientX, event.clientY));
-    if (!id) return;
-    select([id]);
-    state.setEditing(getElement(props.board().elements, id));
-  }
-
-  return { down, move, up, edit };
+  return { down, move, up, edit: (event: MouseEvent) => editAtPoint(event, props, state) };
 }
 
 export function bindCanvasInteractions(props: CanvasProps, state: CanvasState) {
@@ -220,6 +280,8 @@ export function bindCanvasInteractions(props: CanvasProps, state: CanvasState) {
       surface.releasePointerCapture(action.pointer);
     }
     if (action?.type === 'link') state.setSource(undefined);
+    state.setHover(undefined);
+    state.setHoveredWire(undefined);
     keyboard.discardNudge();
     state.setGesture(undefined);
     state.setPreview(undefined);

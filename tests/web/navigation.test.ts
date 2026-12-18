@@ -1,0 +1,189 @@
+import { describe, expect, it } from 'vitest';
+import {
+  describeInspection,
+  describeResults,
+  elementBounds,
+  findMatches,
+  focusView,
+  isFindShortcut,
+  isViewEmpty,
+  originOf,
+  stepMatch,
+  summarizeExternalChanges,
+  unionBounds,
+  type View,
+} from '../../src/web/board/canvas/navigation';
+import { boardWith, connector, section, sticky } from '../shared/helpers';
+
+const SCREEN = { width: 1200, height: 800 };
+const at = (x: number, y: number, text: string) => ({ x, y, width: 100, height: 80, text });
+
+describe('search results', () => {
+  const board = boardWith(
+    section('frame', { x: 0, y: 1000, width: 600, height: 400, title: '審査フロー' }),
+    sticky('right', at(400, 0, '一次審査')),
+    sticky('left', at(0, 0, '一次審査')),
+    sticky('below', at(200, 300, 'ＡＢＣ 審査\n手順')),
+    sticky('other', at(800, 0, 'Plan')),
+    sticky('a', at(0, 600, 'A')),
+    sticky('b', at(400, 600, 'B')),
+    connector('ab', 'a', 'b', { label: '審査待ち' }),
+  ).elements;
+
+  it('finds card text, section titles and connector labels in reading order', () => {
+    expect(findMatches(board, '審査')).toEqual(['left', 'right', 'below', 'ab', 'frame']);
+  });
+
+  it('keeps same-text cards as separate results', () => {
+    expect(findMatches(board, '一次審査')).toEqual(['left', 'right']);
+  });
+
+  it('matches full-width, case and line breaks the way they read', () => {
+    expect(findMatches(board, 'abc')).toEqual(['below']);
+    expect(findMatches(board, '審査 手順')).toEqual(['below']);
+    expect(findMatches(board, 'plan')).toEqual(['other']);
+  });
+
+  it('returns nothing for a blank query or a missing word', () => {
+    expect(findMatches(board, '   ')).toEqual([]);
+    expect(findMatches(board, '承認')).toEqual([]);
+  });
+
+  it('skips a connector that no longer has both ends', () => {
+    const dangling = { ...board };
+    delete dangling.b;
+    expect(findMatches(dangling, '審査待ち')).toEqual([]);
+  });
+
+  it('gives a connector-only result the bounds of its curve', () => {
+    const rect = elementBounds(board, 'ab');
+    expect(rect).toBeDefined();
+    expect(rect?.x).toBeLessThanOrEqual(100);
+    expect((rect?.x ?? 0) + (rect?.width ?? 0)).toBeGreaterThanOrEqual(400);
+    expect(rect?.height).toBeGreaterThan(0);
+    expect(unionBounds(board, ['ab', 'missing'])).toEqual(rect);
+    expect(unionBounds(board, ['missing'])).toBeUndefined();
+  });
+});
+
+describe('stepping through results', () => {
+  const matches = ['a', 'b', 'c'];
+
+  it('starts at either end and wraps around', () => {
+    expect(stepMatch(matches, { index: 0 }, 1)).toEqual({ id: 'a', index: 0 });
+    expect(stepMatch(matches, { index: 0 }, -1)).toEqual({ id: 'c', index: 2 });
+    expect(stepMatch(matches, { id: 'c', index: 2 }, 1)).toEqual({ id: 'a', index: 0 });
+  });
+
+  it('keeps its place when the current result is deleted', () => {
+    const remaining = ['a', 'c'];
+    expect(stepMatch(remaining, { id: 'b', index: 1 }, 1)).toEqual({ id: 'c', index: 1 });
+    expect(stepMatch(remaining, { id: 'b', index: 1 }, -1)).toEqual({ id: 'a', index: 0 });
+  });
+
+  it('does nothing without results', () => {
+    expect(stepMatch([], { id: 'a', index: 0 }, 1)).toEqual({ index: 0 });
+  });
+
+  it('describes the count and the current position', () => {
+    expect(describeResults(' ', [], { index: 0 })).toBe('');
+    expect(describeResults('x', [], { index: 0 })).toBe('No results');
+    expect(describeResults('x', ['a'], { index: 0 })).toBe('1 result');
+    expect(describeResults('x', matches, { index: 0 })).toBe('3 results');
+    expect(describeResults('x', matches, { id: 'b', index: 1 })).toBe('2 of 3');
+    expect(describeResults('x', matches, { id: 'gone', index: 1 })).toBe('3 results');
+  });
+});
+
+describe('moving the view to a result', () => {
+  const card = { x: 0, y: 0, width: 100, height: 80 };
+
+  it('leaves the view alone when the result is already readable on screen', () => {
+    const view: View = { x: 500, y: 300, zoom: 1 };
+    expect(focusView(view, card, SCREEN)).toBe(view);
+    const close: View = { x: 500, y: 300, zoom: 2 };
+    expect(focusView(close, card, SCREEN)).toBe(close);
+  });
+
+  it('centers an off-screen result without changing a readable zoom', () => {
+    const next = focusView({ x: -5000, y: 0, zoom: 1.5 }, card, SCREEN);
+    expect(next.zoom).toBe(1.5);
+    expect(next.x + 50 * 1.5).toBeCloseTo(600);
+    expect(next.y + 40 * 1.5).toBeCloseTo((136 + 800 - 108) / 2);
+  });
+
+  it('zooms in from an overview so the result can be read', () => {
+    expect(focusView({ x: 500, y: 300, zoom: 0.1 }, card, SCREEN).zoom).toBe(0.75);
+  });
+
+  it('zooms out until a large result fits', () => {
+    const wide = { x: 0, y: 0, width: 4000, height: 200 };
+    const next = focusView({ x: 0, y: 0, zoom: 1 }, wide, SCREEN);
+    expect(next.zoom).toBeLessThan(1);
+    expect(next.x).toBeGreaterThanOrEqual(24);
+    expect(next.x + 4000 * next.zoom).toBeLessThanOrEqual(SCREEN.width - 24);
+  });
+});
+
+describe('temporary modes', () => {
+  const start: View = { x: 1, y: 2, zoom: 1 };
+  const elsewhere: View = { x: 900, y: 900, zoom: 0.5 };
+
+  it('returns to where the first temporary mode started', () => {
+    expect(originOf({ kind: 'idle' }, start)).toBe(start);
+    expect(originOf({ kind: 'search', origin: start }, elsewhere)).toBe(start);
+    expect(originOf({ kind: 'inspect', origin: start, ids: [] }, elsewhere)).toBe(start);
+  });
+
+  it('claims only plain Cmd or Ctrl F', () => {
+    const key = { key: 'f', code: 'KeyF', shiftKey: false, altKey: false };
+    expect(isFindShortcut({ ...key, metaKey: true, ctrlKey: false })).toBe(true);
+    expect(isFindShortcut({ ...key, key: 'F', metaKey: false, ctrlKey: true })).toBe(true);
+    expect(isFindShortcut({ ...key, metaKey: false, ctrlKey: false })).toBe(false);
+    expect(isFindShortcut({ ...key, metaKey: true, ctrlKey: false, shiftKey: true })).toBe(false);
+    expect(isFindShortcut({ ...key, metaKey: true, ctrlKey: false, altKey: true })).toBe(false);
+  });
+});
+
+describe('empty view', () => {
+  const board = boardWith(sticky('far', at(5000, 5000, 'far'))).elements;
+
+  it('offers a way back only when the board has content outside the screen', () => {
+    expect(isViewEmpty(board, { x: 0, y: 0, zoom: 1 }, SCREEN)).toBe(true);
+    expect(isViewEmpty(board, { x: -4900, y: -4900, zoom: 1 }, SCREEN)).toBe(false);
+    expect(isViewEmpty({}, { x: 0, y: 0, zoom: 1 }, SCREEN)).toBe(false);
+  });
+});
+
+describe('external change notice', () => {
+  const { gone: _gone, ...board } = boardWith(
+    sticky('a', at(0, 0, 'A')),
+    sticky('b', at(400, 0, 'B')),
+    sticky('gone', at(800, 0, 'Gone')),
+    connector('ab', 'a', 'b'),
+    connector('loose', 'a', 'gone'),
+  ).elements;
+
+  it('counts changed items that can be shown and deleted ones', () => {
+    expect(summarizeExternalChanges(board, { ids: ['a', 'ab'], deleted: 0 })).toEqual({
+      ids: ['a', 'ab'],
+      message: '2 items changed externally',
+    });
+    expect(summarizeExternalChanges(board, { ids: ['b'], deleted: 2 })?.message).toBe(
+      '1 item changed and 2 deleted externally',
+    );
+  });
+
+  it('shows only the count when everything changed was deleted', () => {
+    expect(summarizeExternalChanges(board, { ids: ['loose', 'missing'], deleted: 1 })).toEqual({
+      ids: [],
+      message: '1 item deleted externally',
+    });
+    expect(summarizeExternalChanges(board, { ids: ['missing'], deleted: 0 })).toBeUndefined();
+  });
+
+  it('labels the inspection', () => {
+    expect(describeInspection(['a'])).toBe('Viewing 1 external change');
+    expect(describeInspection(['a', 'b'])).toBe('Viewing 2 external changes');
+  });
+});

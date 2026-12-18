@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardElements, ConnectorElement } from '../../src/shared';
+import { linkIntent } from '../../src/web/board/canvas/gestures';
 import { resize } from '../../src/web/board/canvas/actions';
 import {
   connection,
@@ -277,6 +278,27 @@ describe('snapTarget', () => {
   it('snaps magnetically to a nearby card within radius and excludes the source', () => {
     expect(snapTarget(elements, { x: 245, y: 100 }, 'a', 32)?.id).toBe('b');
     expect(snapTarget(elements, { x: 100, y: 90 }, 'a', 32)?.id).toBe('sec');
+  });
+
+  it('keeps a click on the same side despite small pointer motion at any zoom', () => {
+    const a = elements.a;
+    if (!a || a.type !== 'shape') throw Error('missing fixture');
+    const start = { x: 30, y: 30 };
+    const action = { type: 'link', side: 'e', start, pointer: 1, box: a } as const;
+    for (const zoom of [0.25, 1, 2]) {
+      const near = { x: 270, y: 80 };
+      expect(linkIntent(elements, 'a', near, { x: 36, y: 32 }, zoom, action)).toEqual({
+        dragged: false,
+        target: undefined,
+      });
+      expect(linkIntent(elements, 'a', near, { x: 38, y: 30 }, zoom, action).target?.id).toBe('b');
+    }
+  });
+
+  it('leaves the section interior free for new cards while snapping to its perimeter', () => {
+    expect(snapTarget(elements, { x: 180, y: 200 }, 'a', 32, true)).toBeUndefined();
+    expect(snapTarget(elements, { x: 2, y: 200 }, 'a', 32, true)?.id).toBe('sec');
+    expect(snapTarget(elements, { x: 270, y: 80 }, 'a', 32, true)?.id).toBe('b');
   });
 
   it('prefers a card over its enclosing section', () => {
