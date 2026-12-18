@@ -1,6 +1,7 @@
 import { createSignal } from 'solid-js';
-import { isBox, type BoardElements, type Point } from '../../../shared';
-import { bounds, center } from './geometry';
+import { type BoardElements, type Point } from '../../../shared';
+import { revealDelta } from './organize';
+import { drawingBounds, bounds, center, type Rect } from './geometry';
 
 const limit = (zoom: number) => Math.min(5, Math.max(0.02, zoom));
 const screenCenter = () => ({ x: innerWidth / 2, y: innerHeight / 2 });
@@ -23,7 +24,7 @@ export function createViewport() {
   }
 
   function fit(elements: BoardElements, maxZoom = 1) {
-    const boxes = Object.values(elements).filter(isBox);
+    const boxes = drawingBounds(elements);
     const middle = screenCenter();
     if (!boxes.length) {
       setView({ ...middle, zoom: 1 });
@@ -41,7 +42,19 @@ export function createViewport() {
     setView({ x: middle.x - origin.x * zoom, y: middle.y - origin.y * zoom, zoom });
   }
 
-  return { view, setView, world, screen, zoomBy, fit };
+  function reveal(rect: Rect) {
+    const pos = screen(rect);
+    const zoom = view().zoom;
+    const x = revealDelta(pos.x, pos.x + rect.width * zoom, 24, innerWidth - 24);
+    const y = revealDelta(
+      pos.y,
+      pos.y + rect.height * zoom,
+      innerWidth <= 720 ? 132 : 86,
+      innerHeight - 108,
+    );
+    if (x || y) setView((v) => ({ ...v, x: v.x + x, y: v.y + y }));
+  }
+  return { view, setView, world, screen, zoomBy, fit, reveal };
 }
 
 export type Viewport = ReturnType<typeof createViewport>;

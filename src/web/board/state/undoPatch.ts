@@ -13,6 +13,7 @@ import {
   type PropertyDefinition,
 } from '../../../shared';
 import {
+  canRestoreField,
   deepEqual,
   isValidConnectorEndpoint,
   normalizeScalarField,
@@ -92,6 +93,15 @@ function applyCardLabelsPatch(
   if (removed.length > 0) patch.removeLabelIds = removed;
 }
 
+function canRestoreReference(element: BoardElement, field: string, elements: BoardElements) {
+  if (element.type !== 'connector') return true;
+  if (field === 'fromId' || field === 'fromAnchor')
+    return isValidConnectorEndpoint(elements, element.fromId);
+  if (field === 'toId' || field === 'toAnchor')
+    return isValidConnectorEndpoint(elements, element.toId);
+  return true;
+}
+
 function applyScalarFieldDiffs(
   patch: ElementPatch,
   old: BoardElement,
@@ -111,12 +121,7 @@ function applyScalarFieldDiffs(
     if (deepEqual(oldVal, toVal) || deepEqual(normalizeScalarField(liveWorking, field), toVal)) {
       continue;
     }
-    if (
-      !deepEqual(
-        normalizeScalarField(liveBeforeBatch, field),
-        normalizeScalarField(projectedOld, field),
-      )
-    ) {
+    if (!canRestoreField(field, liveBeforeBatch, projectedOld)) {
       continue;
     }
     if (field === 'sectionId') {
@@ -129,10 +134,7 @@ function applyScalarFieldDiffs(
       if (!deepEqual(normalizeScalarField(liveWorking, 'sectionId'), desiredSectionId)) {
         patch.sectionId = desiredSectionId;
       }
-    } else if (
-      (field !== 'fromId' && field !== 'toId') ||
-      isValidConnectorEndpoint(workingElements, toVal as string)
-    ) {
+    } else if (canRestoreReference(element, field, workingElements)) {
       Object.assign(patch, { [field]: toVal });
     }
   }

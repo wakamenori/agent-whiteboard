@@ -1,3 +1,4 @@
+import { dashPattern } from '../../drawing/previewGeometry';
 import { createMemo, createUniqueId, For, onSettled, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
@@ -19,6 +20,7 @@ import {
 } from '../../../shared';
 import { palette } from '../../drawing/palette';
 import { LabelPill, type Labels } from '../LabelEditor';
+import type { Side } from './quick';
 import { content } from './actions';
 import { connection, type Rect } from './geometry';
 
@@ -31,7 +33,10 @@ export function position(rect: Rect): JSX.CSSProperties {
   };
 }
 
-function InlineEditor(props: { element: BoardElement; finish: (text?: string) => void }) {
+function InlineEditor(props: {
+  element: BoardElement;
+  finish: (text?: string, advance?: boolean) => void;
+}) {
   let composing = false;
   let input!: HTMLTextAreaElement;
   onSettled(() => {
@@ -55,6 +60,16 @@ function InlineEditor(props: { element: BoardElement; finish: (text?: string) =>
       onBlur={(event) => props.finish(event.currentTarget.value)}
       onKeyDown={(event) => {
         if (event.isComposing || composing || event.keyCode === 229) return;
+        if (
+          event.key === 'Enter' &&
+          (event.metaKey || event.ctrlKey) &&
+          !event.shiftKey &&
+          isCard(props.element)
+        ) {
+          event.preventDefault();
+          if (!event.repeat) props.finish(event.currentTarget.value, true);
+          return;
+        }
         if (event.key === 'Escape') {
           event.preventDefault();
           props.finish();
@@ -70,7 +85,7 @@ function InlineEditor(props: { element: BoardElement; finish: (text?: string) =>
 function InlineText(props: {
   element: BoardElement;
   editing: boolean;
-  finish: (text?: string) => void;
+  finish: (text?: string, advance?: boolean) => void;
 }) {
   return (
     <Show when={props.editing} fallback={content(props.element)}>
@@ -82,7 +97,7 @@ function InlineText(props: {
 interface ItemProps {
   selected: boolean;
   editing: boolean;
-  finish: (text?: string) => void;
+  finish: (text?: string, advance?: boolean) => void;
 }
 
 export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) {
@@ -148,24 +163,34 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
 }
 
 export function Edge(
-  props: ItemProps & { element: ConnectorElement; elements: BoardElements; labelPos?: Point },
+  props: ItemProps & {
+    element: ConnectorElement;
+    zoom: number;
+    elements: BoardElements;
+    labelPos?: Point;
+  },
 ) {
   const edge = () => props.element;
   const route = createMemo(() => connection(props.elements, edge()));
   const markerId = 'arrow-' + createUniqueId();
   const marker = 'url(#' + markerId + ')';
-  const stroke = () => (props.selected ? '#7044ee' : palette[edge().color].ink);
+  const stroke = () => palette[edge().color].ink;
   return (
     <Show when={route()}>
       {(line) => (
         <>
-          <svg data-id={edge().id} class="wire" style={{ 'z-index': edge().zIndex }}>
+          <svg
+            data-id={edge().id}
+            class={['wire', { selected: props.selected }]}
+            style={{ 'z-index': edge().zIndex }}
+          >
             <defs>
               <marker
                 id={markerId}
-                markerWidth="10"
-                markerHeight="10"
-                refX="9"
+                viewBox="0 0 10 10"
+                markerWidth={10 / Math.min(1, props.zoom)}
+                markerHeight={10 / Math.min(1, props.zoom)}
+                refX="10"
                 refY="5"
                 orient="auto-start-reverse"
                 markerUnits="userSpaceOnUse"
@@ -176,7 +201,9 @@ export function Edge(
             <path
               d={line().path}
               stroke={stroke()}
-              stroke-width={props.selected ? 3 : 2}
+              stroke-width={edge().strokeWidth ?? 2}
+              stroke-dasharray={dashPattern(edge())}
+              stroke-linecap="round"
               marker-start={edge().startHead === 'arrow' ? marker : undefined}
               marker-end={edge().endHead === 'arrow' ? marker : undefined}
             />
@@ -210,13 +237,14 @@ export function Edge(
 }
 
 export function CanvasItem(props: {
+  zoom: number;
   id: string;
   visible: () => BoardElements;
   labels: () => Labels;
   selection: () => string[];
   editingId: () => string | undefined;
   labelPositions: () => Record<string, Point>;
-  finish: (value?: string) => void;
+  finish: (value?: string, advance?: boolean) => void;
 }) {
   const element = createMemo(() => getElement(props.visible(), props.id));
   const box = () => {
@@ -243,6 +271,7 @@ export function CanvasItem(props: {
       <Show when={edge()}>
         {(item) => (
           <Edge
+            zoom={props.zoom}
             element={item()}
             elements={props.visible()}
             labelPos={props.labelPositions()[props.id]}
@@ -257,6 +286,7 @@ export function CanvasItem(props: {
 }
 
 export function GhostWire(props: {
+  zoom: number;
   line: () => { path: string; end: Point };
   snapped: () => boolean;
 }) {
@@ -265,9 +295,10 @@ export function GhostWire(props: {
       <defs>
         <marker
           id="ghost-arrow"
-          markerWidth="10"
-          markerHeight="10"
-          refX="9"
+          viewBox="0 0 10 10"
+          markerWidth={10 / Math.min(1, props.zoom)}
+          markerHeight={10 / Math.min(1, props.zoom)}
+          refX="10"
           refY="5"
           orient="auto"
           markerUnits="userSpaceOnUse"
@@ -282,21 +313,15 @@ export function GhostWire(props: {
         stroke-dasharray={props.snapped() ? undefined : '6 4'}
         marker-end="url(#ghost-arrow)"
       />
-      <Show when={props.snapped()}>
-        <circle
-          cx={props.line().end.x}
-          cy={props.line().end.y}
-          r="5"
-          fill="#6945ed"
-          stroke="white"
-          stroke-width="2"
-        />
-      </Show>
     </svg>
   );
 }
 
-export function SelectionHandles(props: { rect: () => Rect }) {
+export function SelectionHandles(props: {
+  rect: () => Rect;
+  suggest: (side?: Side) => void;
+  add?: (side: Side) => void;
+}) {
   return (
     <div class="handles" style={position(props.rect())}>
       <For each={['n', 'e', 's', 'w']}>
@@ -305,8 +330,27 @@ export function SelectionHandles(props: { rect: () => Rect }) {
       <For each={['nw', 'ne', 'se', 'sw']}>
         {(corner) => <span class={corner} data-handle={corner} />}
       </For>
-      <For each={['n', 'e', 's', 'w']}>
-        {(side) => <span class={`link-${side}`} data-handle="link" title="Drag to connect" />}
+      <For each={['n', 'e', 's', 'w'] as const}>
+        {(side) => (
+          <button
+            type="button"
+            class={'link-' + side}
+            data-side={side}
+            data-handle="link"
+            title={props.add ? 'Click to add · Drag to connect' : 'Drag to connect'}
+            aria-label={
+              (props.add ? 'Add ' : 'Connect ') +
+              { n: 'above', e: 'right', s: 'below', w: 'left' }[side]
+            }
+            onPointerEnter={() => props.suggest(side)}
+            onPointerLeave={() => props.suggest()}
+            onFocus={() => props.suggest(side)}
+            onBlur={() => props.suggest()}
+            onClick={(e) => {
+              if (e.detail === 0) props.add?.(side);
+            }}
+          />
+        )}
       </For>
     </div>
   );
@@ -316,6 +360,8 @@ export function CanvasOverlays(props: {
   snapRect: () => Rect | undefined;
   handleRect: () => Rect | undefined;
   marquee: () => Rect | undefined;
+  suggest: (side?: Side) => void;
+  add?: (side: Side) => void;
   showEmptyHint: () => boolean;
 }) {
   return (
@@ -323,7 +369,9 @@ export function CanvasOverlays(props: {
       <Show when={props.snapRect()}>
         {(rect) => <div class="snap-ring" style={position(rect())} />}
       </Show>
-      <Show when={props.handleRect()}>{(rect) => <SelectionHandles rect={rect} />}</Show>
+      <Show when={props.handleRect()}>
+        {(rect) => <SelectionHandles rect={rect} suggest={props.suggest} add={props.add} />}
+      </Show>
       <Show when={props.marquee()}>
         {(rect) => <div class="marquee" style={position(rect())} />}
       </Show>

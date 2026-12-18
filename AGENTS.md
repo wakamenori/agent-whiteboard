@@ -11,7 +11,7 @@
 
 - **Layer A — Irreversible**: Data persistence, cross-process exclusivity, and trust-boundary validation. Guarantee atomic writes, strict single-owner exclusivity, and zero data loss under all faults.
 - **Layer B — Semi-Irreversible**: Persisted schemas, wire contracts, CLI interfaces, and module dependency directions. Keep minimal, backward-compatible, and free of internal UI or transient state concerns.
-- **Layer C — Reversible**: Presentation and local interaction ergonomics. Optimize clarity and responsiveness within module boundaries without leaking complexity into Layer B or Layer A.
+- **Layer C — Reversible**: Presentation and local interaction ergonomics. Apply the [UX principles](docs/ux-principles.md) when designing, implementing, and reviewing interactions. Optimize clarity and responsiveness within module boundaries without leaking complexity into Layer B or Layer A.
 
 ## 3. System and Fault Model
 

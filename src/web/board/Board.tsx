@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onSettled, Show } from 'solid-js';
-import type { BoardDocument } from '../../shared';
+import { getElement, isCard, type ColorToken, type BoardDocument } from '../../shared';
 import { navigate } from '../ui/api';
 import { BoardForm } from '../ui/BoardForm';
 import { matchHistoryShortcut } from '../ui/editKey';
@@ -8,7 +8,7 @@ import { Canvas } from './canvas/Canvas';
 import { CardInspector } from './canvas/CardInspector';
 import { createViewport, type Viewport } from './canvas/viewport';
 import { createSession, type Session } from './session';
-import { TableView } from './table/TableView';
+import { createTableState, TableView } from './table/TableView';
 
 function BoardTopbar(props: {
   doc: () => BoardDocument;
@@ -119,9 +119,36 @@ function BoardTopbar(props: {
   );
 }
 
+function createLocks(session: Session) {
+  const [locked, setLocked] = createSignal<ReadonlySet<string>>(new Set());
+  createEffect(
+    () => session.board(),
+    (doc) => {
+      if (!doc) return;
+      setLocked((current) => {
+        const keep = [...current].filter((id) => getElement(doc.elements, id)?.type === 'section');
+        return keep.length === current.size ? current : new Set(keep);
+      });
+    },
+  );
+
+  function toggleLock(id: string) {
+    setLocked((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+  return { locked, toggleLock };
+}
 export function Board(props: { id: string }) {
-  const session = createSession(props.id);
+  const [stickyColor, setStickyColor] = createSignal<ColorToken>('yellow');
   const viewport = createViewport();
+  const tableState = createTableState();
+  const [recovery, setRecovery] = createSignal<string[]>([]);
+  const recover = (value: string) => setRecovery((rows) => [...rows, value]);
+  const session = createSession(props.id, recover);
+  const { locked, toggleLock } = createLocks(session);
   const [table, setTable] = createSignal(false);
   const [renaming, setRenaming] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
@@ -139,6 +166,16 @@ export function Board(props: { id: string }) {
       }
     },
   );
+  function showOnCanvas(id: string) {
+    const item = getElement(session.board()?.elements ?? {}, id);
+    if (!item || !isCard(item)) {
+      session.setError('This card no longer exists.');
+      return;
+    }
+    session.select([id]);
+    setTable(false);
+    viewport.fit({ [id]: item });
+  }
   async function copy() {
     try {
       await navigator.clipboard.writeText(props.id);
@@ -180,8 +217,27 @@ export function Board(props: { id: string }) {
       >
         {(doc) => (
           <>
-            <Show when={!table()} fallback={<TableView board={doc} session={session} />}>
-              <Canvas board={doc} session={session} viewport={viewport} />
+            <Show
+              when={!table()}
+              fallback={
+                <TableView
+                  board={doc}
+                  session={session}
+                  state={tableState}
+                  showOnCanvas={showOnCanvas}
+                />
+              }
+            >
+              <Canvas
+                recover={recover}
+                stickyColor={stickyColor}
+                setStickyColor={setStickyColor}
+                board={doc}
+                session={session}
+                viewport={viewport}
+                locked={locked}
+                toggleLock={toggleLock}
+              />
               <CardInspector board={doc} session={session} />
             </Show>
             <BoardTopbar
@@ -204,6 +260,18 @@ export function Board(props: { id: string }) {
             </Show>
           </>
         )}
+      </Show>
+      <Show when={recovery().length}>
+        <div class="panel recovered" role="alert">
+          <strong>Couldn’t save this edit. Copy your text before closing.</strong>
+          <textarea
+            readonly
+            aria-label="Unsaved text"
+            value={recovery().join('\n\n')}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <button onClick={() => setRecovery([])}>Dismiss</button>
+        </div>
       </Show>
       <Show when={session.error()}>
         <div role="alert" class="panel toast">

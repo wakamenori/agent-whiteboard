@@ -40,6 +40,20 @@ export interface PendingTravelItem {
 
 export type PendingItem = PendingCommitItem | PendingTravelItem;
 
+/** Recover only authored text. Undo and echoed writes already have a server copy. */
+export function unsavedText(item?: PendingItem): string[] {
+  if (item?.kind !== 'commit' || item.echoed || !Array.isArray(item.change)) return [];
+  return item.change.flatMap((operation) => {
+    if (operation.op === 'update') {
+      const { text, title, label } = operation.patch;
+      return (text ?? title ?? label) || [];
+    }
+    if (operation.op === 'upsert' && 'text' in operation.element)
+      return operation.element.text || [];
+    return [];
+  });
+}
+
 export function isEmptyChange(change: Change): boolean {
   return Array.isArray(change) ? change.length === 0 : Object.keys(change).length === 0;
 }

@@ -9,6 +9,7 @@ import {
   type BoardOperation,
   type BoxElement,
   type Point,
+  type ElementPatch,
 } from '../../../shared';
 import { center, sectionAt, type Rect } from './geometry';
 
@@ -121,13 +122,29 @@ function allocateCopyId(prefix: string, used: Set<string>, nextId?: () => string
   return id;
 }
 
+function offsetPoints(line: Extract<BoardElement, { type: 'connector' }>) {
+  const patch: ElementPatch = {};
+  for (const field of ['fromAnchor', 'toAnchor', 'waypoint'] as const) {
+    const p = line[field];
+    if (p && 'x' in p) patch[field] = { x: p.x + 28, y: p.y + 28 };
+  }
+  return patch;
+}
+
 export function duplicate(elements: BoardElements, items: BoardElement[], nextId?: () => string) {
   const adopted = adopt(elements, items);
   const originals = expanded(adopted, items);
   const used = new Set(Object.keys(adopted));
   const copies = new Map(originals.map((e) => [e.id, allocateCopyId(e.type, used, nextId)]));
   for (const e of Object.values(adopted)) {
-    if (e.type === 'connector' && copies.has(e.fromId) && copies.has(e.toId) && !copies.has(e.id)) {
+    if (
+      e.type === 'connector' &&
+      e.fromId &&
+      copies.has(e.fromId) &&
+      e.toId &&
+      copies.has(e.toId) &&
+      !copies.has(e.id)
+    ) {
       originals.push(e);
       copies.set(e.id, allocateCopyId('connector', used, nextId));
     }
@@ -145,8 +162,9 @@ export function duplicate(elements: BoardElements, items: BoardElement[], nextId
             ? {
                 ...e,
                 ...common,
-                fromId: copies.get(e.fromId) ?? e.fromId,
-                toId: copies.get(e.toId) ?? e.toId,
+                ...offsetPoints(e),
+                fromId: e.fromId && (copies.get(e.fromId) ?? e.fromId),
+                toId: e.toId && (copies.get(e.toId) ?? e.toId),
               }
             : { ...e, ...common, x: e.x + 28, y: e.y + 28 },
       },

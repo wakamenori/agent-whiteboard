@@ -1,5 +1,6 @@
 import { getElement, type BoardDocument } from '../../../shared';
 import type { Change, HistoryEntry, PendingItem } from './syncChange';
+import type { ExternalChanges } from './syncExternal';
 
 export type RefreshPhase = 'idle' | 'busy' | 'queued' | 'closed';
 
@@ -19,6 +20,7 @@ export interface SyncState {
   readonly refreshPhase: RefreshPhase;
   readonly needsResync: boolean;
   readonly serverUpdatedSinceDisconnect: boolean;
+  readonly external: ExternalChanges;
 }
 
 export interface PreparedWrite {
@@ -51,6 +53,7 @@ export function createSyncState(): SyncState {
     refreshPhase: 'idle',
     needsResync: false,
     serverUpdatedSinceDisconnect: false,
+    external: undefined,
   };
 }
 

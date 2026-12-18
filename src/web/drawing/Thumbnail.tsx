@@ -1,13 +1,8 @@
 import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
-import {
-  BoardStateResponseSchema,
-  isBox,
-  type BoardDocument,
-  type BoardSummary,
-} from '../../shared';
+import { BoardStateResponseSchema, type BoardDocument, type BoardSummary } from '../../shared';
 import { api } from '../ui/api';
 import { palette } from './palette';
-import { bounds, connection } from './previewGeometry';
+import { drawingBounds, dashPattern, bounds, connection } from './previewGeometry';
 
 export function Thumbnail(props: { board: BoardSummary }) {
   let svg: SVGSVGElement | undefined;
@@ -28,10 +23,10 @@ export function Thumbnail(props: { board: BoardSummary }) {
     Object.values(board()?.elements ?? {}).sort((a, b) => a.zIndex - b.zIndex),
   );
   const view = () => {
-    const boxes = items().filter(isBox);
+    const boxes = drawingBounds(board()?.elements ?? {});
     if (!boxes.length) return '0 0 1 1';
     const { x, y, width, height } = bounds(boxes);
-    return `${x} ${y} ${width} ${height}`;
+    return `${x} ${y} ${Math.max(1, width)} ${Math.max(1, height)}`;
   };
   return (
     <svg
@@ -51,7 +46,9 @@ export function Thumbnail(props: { board: BoardSummary }) {
               <path
                 d={connection(board()!.elements, item)?.path}
                 stroke={ink}
-                stroke-width="2"
+                stroke-width={item.strokeWidth ?? 2}
+                stroke-dasharray={dashPattern(item)}
+                stroke-linecap="round"
                 fill="none"
               />
             );

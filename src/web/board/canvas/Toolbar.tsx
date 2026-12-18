@@ -1,18 +1,70 @@
 import { createSignal, For, Show } from 'solid-js';
 import {
   COLOR_TOKENS,
+  type Point,
+  isBox,
+  type ColorToken,
   FontSizeSchema,
   ShapeKindSchema,
   type BoardElement,
   type ElementPatch,
   type ShapeKind,
 } from '../../../shared';
+import { LineTools } from './LineTools';
+import { AgentRequest } from './AgentRequest';
 import { palette } from '../../drawing/palette';
 import { Icon } from '../../ui/icons';
 import type { Layout } from './actions';
 import { SHAPE_KEYS, TOOL_KEYS, TOOLS, type Tool } from './shortcuts';
 
+function Organize(props: {
+  layout: (mode: Layout) => void;
+  scope: 'selection' | 'section' | 'board';
+  wrap?: () => void;
+}) {
+  const label = () =>
+    ({ selection: 'Organize', section: 'Arrange contents', board: 'Arrange top level' })[
+      props.scope
+    ];
+  return (
+    <>
+      <button class="layout" title={label()} aria-label={label()} popovertarget="arrangement">
+        <Icon name="grid" />
+        <span>{props.scope === 'board' ? 'Arrange' : label()}</span>
+        <Icon name="down" size={13} />
+      </button>
+      <div id="arrangement" class="panel floating-menu" popover="auto">
+        <small>{label()}</small>
+        <For each={['grid', 'LR', 'TB'] as const}>
+          {(mode) => (
+            <button
+              popovertarget="arrangement"
+              popovertargetaction="hide"
+              onClick={() => props.layout(mode)}
+            >
+              <Icon name={mode} />
+              {{ grid: 'Tidy up', LR: 'Flow left to right', TB: 'Flow top to bottom' }[mode]}
+            </button>
+          )}
+        </For>
+        <Show when={props.wrap}>
+          <button
+            popovertarget="arrangement"
+            popovertargetaction="hide"
+            onClick={() => props.wrap?.()}
+          >
+            <Icon name="section" />
+            Wrap in section
+          </button>
+        </Show>
+      </div>
+    </>
+  );
+}
+
 export function Toolbar(props: {
+  stickyColor: ColorToken;
+  showLayout: boolean;
   active: Tool;
   choose: (tool: Tool) => void;
   kind: ShapeKind;
@@ -52,7 +104,7 @@ export function Toolbar(props: {
                   size={24}
                   fill={
                     tool === 'sticky'
-                      ? palette.yellow.fill
+                      ? palette[props.stickyColor].fill
                       : tool === 'shape'
                         ? palette.blue.fill
                         : tool === 'select'
@@ -99,47 +151,76 @@ export function Toolbar(props: {
           );
         }}
       </For>
-      <span class="divider" />
-      <For each={['LR', 'TB', 'grid'] as const}>
-        {(mode) => {
-          const label = mode === 'grid' ? 'Grid' : 'Flow ' + mode;
-          return (
-            <button
-              title={label}
-              aria-label={label}
-              class="layout"
-              onClick={() => props.layout(mode)}
-            >
-              <Icon name={mode} />
-              <span>{label}</span>
-            </button>
-          );
-        }}
-      </For>
+      <Show when={props.showLayout}>
+        <span class="divider" />
+        <Organize scope="board" layout={props.layout} />
+      </Show>
     </div>
   );
 }
 
 export function Properties(props: {
   items: BoardElement[];
+  panel?: Point;
+  editLabel: () => void;
+  boardId: string;
+  layout: (mode: Layout) => void;
+  wrap: () => void;
+  locked: boolean;
+  toggleLock: () => void;
+  bottom: number;
   x: number;
   y: number;
   update: (patch: ElementPatch) => void;
   remove: () => void;
 }) {
+  const color = () =>
+    props.items.every((item) => item.color === props.items[0]?.color)
+      ? props.items[0]?.color
+      : undefined;
   const single = () => (props.items.length === 1 ? props.items[0] : undefined);
+  const line = () => {
+    const item = single();
+    return item?.type === 'connector' ? item : undefined;
+  };
+  const section = () => single()?.type === 'section';
   return (
     <div
-      class="panel properties"
+      class={[
+        'panel properties',
+        {
+          'line-panel': !!props.panel,
+          below:
+            !props.panel &&
+            props.y < (innerWidth <= 720 ? 178 : 132) &&
+            props.bottom < innerHeight - 185,
+        },
+      ]}
       role="toolbar"
       aria-label="Selection properties"
-      style={{ '--anchor-x': props.x + 'px', '--anchor-y': props.y + 'px' }}
+      style={{
+        left: props.panel ? props.panel.x + 'px' : undefined,
+        top: props.panel ? props.panel.y + 'px' : undefined,
+        '--anchor-x': props.x + 'px',
+        '--anchor-y': props.y + 'px',
+        '--selection-bottom': props.bottom + 'px',
+      }}
     >
-      <div class="swatch-grid">
+      <button title="Change color" aria-label="Change color" popovertarget="colors">
+        <span
+          class="current-color"
+          style={{ background: palette[color() ?? 'white'].fill }}
+          data-mixed={!color()}
+        />
+        <Icon name="down" size={12} />
+      </button>
+      <div id="colors" popover="auto" class="panel floating-menu swatch-grid">
         <For each={COLOR_TOKENS}>
           {(token) => (
             <button
               class="swatch"
+              popovertarget="colors"
+              popovertargetaction="hide"
               title={token}
               aria-label={token}
               aria-pressed={props.items.every((item) => item.color === token) ? 'true' : 'false'}
@@ -149,6 +230,9 @@ export function Properties(props: {
           )}
         </For>
       </div>
+      <Show when={line()}>
+        {(item) => <LineTools line={item()} update={props.update} editLabel={props.editLabel} />}
+      </Show>
       <Show when={single()}>
         {(item) => {
           const shape = () => {
@@ -195,11 +279,28 @@ export function Properties(props: {
           );
         }}
       </Show>
+      <Show when={section() || props.items.filter(isBox).length >= 2}>
+        <Organize
+          layout={props.layout}
+          scope={section() ? 'section' : 'selection'}
+          wrap={section() ? undefined : props.wrap}
+        />
+      </Show>
+      <Show when={section()}>
+        <button
+          aria-pressed={props.locked ? 'true' : 'false'}
+          onClick={props.toggleLock}
+          title="Prevent moving this frame in this tab"
+        >
+          {props.locked ? 'Unlock background' : 'Lock background'}
+        </button>
+      </Show>
       <span class="divider" />
+      <AgentRequest boardId={props.boardId} ids={props.items.map((item) => item.id)} />
       <button
         class="danger"
-        title="Delete selection"
-        aria-label="Delete selection"
+        title={section() ? 'Remove frame and keep contents' : 'Delete selection'}
+        aria-label={section() ? 'Remove frame' : 'Delete selection'}
         onClick={props.remove}
       >
         <Icon name="trash" />

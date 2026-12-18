@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { applyOperations, BoardOperationError, layoutFlow, layoutGrid } from '../../src/shared';
+import {
+  applyOperations,
+  BoardOperationError,
+  layoutFlow,
+  layoutGrid,
+  layoutTargets,
+} from '../../src/shared';
 import {
   boardWith,
   boxes,
@@ -128,6 +134,49 @@ describe('layoutGrid', () => {
       [220, 110],
       [0, 220],
     ]);
+  });
+
+  it('spaces columns and rows separately, each falling back to gap', () => {
+    const before = boardWith(
+      ...ids.map((id) => sticky(id, { ...origin, width: 100, height: 100 })),
+    );
+    const spaced = (options: object) =>
+      boxes(layoutGrid(before, { columns: 3, gap: 10, ...options }), ids).map(({ x, y }) => [x, y]);
+    expect(spaced({ columnGap: 50, rowGap: 0 })).toEqual([
+      [0, 0],
+      [150, 0],
+      [300, 0],
+      [0, 100],
+      [150, 100],
+      [300, 100],
+      [0, 200],
+    ]);
+    expect(spaced({ rowGap: 30 })).toEqual([
+      [0, 0],
+      [110, 0],
+      [220, 0],
+      [0, 130],
+      [110, 130],
+      [220, 130],
+      [0, 260],
+    ]);
+  });
+
+  it('lays out the listed boxes, leaving out connectors, unknown ids, and children of listed sections', () => {
+    const board = boardWith(
+      section('s'),
+      sticky('child', { sectionId: 's' }),
+      sticky('a'),
+      connector('link', 'a', 'child'),
+    );
+    expect(
+      layoutTargets(board.elements, ['a', 'link', 'child', 'missing', 's', 'a']).map(
+        ({ id }) => id,
+      ),
+    ).toEqual(['a', 's']);
+    expect(() => layoutGrid(board, { elementIds: ['a', 'missing'] })).toThrow(
+      'element "missing" does not exist',
+    );
   });
 
   it('moves only the listed elements and keeps their top-left corner', () => {
