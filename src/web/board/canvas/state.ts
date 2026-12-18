@@ -3,6 +3,7 @@ import { nanoid } from 'nanoid';
 import {
   getElement,
   isBox,
+  isRichTextElement,
   type BoardDocument,
   type BoardElement,
   type BoardElements,
@@ -94,7 +95,7 @@ function createConnectorPreview(viewport: Viewport, visible: () => BoardElements
 function createCanvasTools(
   props: CanvasProps,
   visible: () => BoardElements,
-  setEditing: (element: BoardElement | undefined) => void,
+  startEditing: (element: BoardElement | undefined) => void,
 ) {
   const elements = () => props.board().elements;
   const [tool, setTool] = createSignal<Tool>('select');
@@ -112,7 +113,7 @@ function createCanvasTools(
     if (props.session.commit(buildInsertedBoxOps(elements(), id, type, kind(), at))) {
       choose('select');
       props.session.select([id]);
-      setEditing(getElement(elements(), id));
+      startEditing(getElement(elements(), id));
     }
   }
 
@@ -146,27 +147,32 @@ function createCanvasTools(
   return { ...link, tool, kind, setKind, choose, insert, connect };
 }
 
-export function createCanvasState(props: CanvasProps) {
+function createCanvasEditing(props: CanvasProps) {
   const elements = () => props.board().elements;
-  const [space, setSpace] = createSignal(false);
-  const [editing, setEditing] = createSignal<BoardElement>();
-  const [gesture, setGesture] = createSignal<Gesture>();
-  const [preview, setPreview] = createSignal<BoardElements>();
-  const [marquee, setMarquee] = createSignal<Rect>();
+  const [plainEditing, setPlainEditing] = createSignal<BoardElement>();
+  const [richPreviewHeight, setRichPreviewHeight] = createSignal<number>();
 
-  const visible = createMemo(() => {
-    const draft = editing();
-    if (draft) return { ...elements(), [draft.id]: draft };
-    const activePreview = preview();
-    return activePreview ? { ...elements(), ...activePreview } : elements();
+  const activeRichEdit = createMemo(() => {
+    const current = props.session.editing();
+    return current.status === 'active' && current.surface === 'canvas' ? current : undefined;
   });
-  const keys = createMemo(() => Object.keys(visible()));
-  const labelPositions = createMemo(() => resolveEdgeLabelPositions(visible()));
+  const editingId = () => activeRichEdit()?.elementId ?? plainEditing()?.id;
+  const isEditing = () => Boolean(activeRichEdit() || plainEditing());
+
+  function startEditing(element: BoardElement | undefined) {
+    if (!element) return;
+    if (isRichTextElement(element)) {
+      setPlainEditing(undefined);
+      props.session.startEdit(element.id, 'canvas');
+      return;
+    }
+    setPlainEditing(element);
+  }
 
   function finish(value?: string) {
-    const draft = editing();
+    const draft = plainEditing();
     if (!draft) return;
-    setEditing(undefined);
+    setPlainEditing(undefined);
     if (value === undefined || content(draft) === value) return;
     if (!getElement(elements(), draft.id)) {
       props.session.setError('This item was deleted during editing.');
@@ -178,12 +184,49 @@ export function createCanvasState(props: CanvasProps) {
   }
 
   return {
+    plainEditing,
+    activeRichEdit,
+    editingId,
+    isEditing,
+    startEditing,
+    richPreviewHeight,
+    setRichPreviewHeight,
+    finish,
+  };
+}
+
+export function createCanvasState(props: CanvasProps) {
+  const elements = () => props.board().elements;
+  const [space, setSpace] = createSignal(false);
+  const [gesture, setGesture] = createSignal<Gesture>();
+  const [preview, setPreview] = createSignal<BoardElements>();
+  const [marquee, setMarquee] = createSignal<Rect>();
+  const edit = createCanvasEditing(props);
+
+  const visible = createMemo(() => {
+    const base = elements();
+    const activePreview = preview();
+    const merged = activePreview ? { ...base, ...activePreview } : base;
+    const rich = edit.activeRichEdit();
+    const previewH = edit.richPreviewHeight();
+    if (rich && previewH !== undefined) {
+      const target = getElement(merged, rich.elementId);
+      if (target && isBox(target) && previewH > target.height) {
+        return { ...merged, [target.id]: { ...target, height: previewH } };
+      }
+    }
+    const plain = edit.plainEditing();
+    return plain && !getElement(merged, plain.id) ? { ...merged, [plain.id]: plain } : merged;
+  });
+  const keys = createMemo(() => Object.keys(visible()));
+  const labelPositions = createMemo(() => resolveEdgeLabelPositions(visible()));
+
+  return {
     ...createCanvasSelection(props, visible),
-    ...createCanvasTools(props, visible, setEditing),
+    ...createCanvasTools(props, visible, edit.startEditing),
+    ...edit,
     space,
     setSpace,
-    editing,
-    setEditing,
     gesture,
     setGesture,
     preview,
@@ -193,7 +236,6 @@ export function createCanvasState(props: CanvasProps) {
     visible,
     keys,
     labelPositions,
-    finish,
   };
 }
 

@@ -27,10 +27,10 @@ import { connection, type Rect } from './geometry';
 
 export function position(rect: Rect): JSX.CSSProperties {
   return {
-    left: rect.x + 'px',
-    top: rect.y + 'px',
-    width: rect.width + 'px',
-    height: rect.height + 'px',
+    left: `${rect.x}px`,
+    top: `${rect.y}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
   };
 }
 
@@ -49,12 +49,8 @@ function InlineEditor(props: { element: BoardElement; finish: (text?: string) =>
       }}
       aria-label={props.element.type === 'section' ? 'Section title' : 'Edit ' + props.element.type}
       placeholder={props.element.type === 'connector' ? 'Label' : 'Type here…'}
-      onCompositionStart={() => {
-        composing = true;
-      }}
-      onCompositionEnd={() => {
-        composing = false;
-      }}
+      onCompositionStart={() => (composing = true)}
+      onCompositionEnd={() => (composing = false)}
       onBlur={(event) => props.finish(event.currentTarget.value)}
       onKeyDown={(event) => {
         if (event.isComposing || composing || event.keyCode === 229) return;
@@ -77,14 +73,14 @@ function InlineText(props: {
 }) {
   return (
     <Show
-      when={props.editing}
+      when={isRichTextElement(props.element)}
       fallback={
-        <Show when={isRichTextElement(props.element)} fallback={content(props.element)}>
-          <RichTextView value={isRichTextElement(props.element) ? props.element.text : ''} />
+        <Show when={props.editing} fallback={content(props.element)}>
+          <InlineEditor element={props.element} finish={props.finish} />
         </Show>
       }
     >
-      <InlineEditor element={props.element} finish={props.finish} />
+      <RichTextView value={isRichTextElement(props.element) ? props.element.text : ''} />
     </Show>
   );
 }
@@ -135,6 +131,7 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
         {
           selected: props.selected,
           editing: props.editing,
+          'editing-rich': props.editing && isRichTextElement(item()),
           'has-labels': !!cardLabels().length,
           'fill-soft': visuals().fillStyle === 'soft',
           'fill-none': visuals().fillStyle === 'none',
@@ -289,13 +286,15 @@ export function CanvasItem(props: {
 }) {
   const element = createMemo(() => getElement(props.visible(), props.id));
   const box = () => {
-    const item = element();
-    return item && isBox(item) ? item : undefined;
+    const el = element();
+    return el && isBox(el) ? el : undefined;
   };
   const edge = () => {
-    const item = element();
-    return item?.type === 'connector' ? item : undefined;
+    const el = element();
+    return el?.type === 'connector' ? el : undefined;
   };
+  const selected = () => props.selection().includes(props.id);
+  const editing = () => props.editingId() === props.id;
   return (
     <>
       <Show when={box()}>
@@ -303,8 +302,8 @@ export function CanvasItem(props: {
           <Box
             element={item()}
             labels={props.labels()}
-            selected={props.selection().includes(props.id)}
-            editing={props.editingId() === props.id}
+            selected={selected()}
+            editing={editing()}
             finish={props.finish}
           />
         )}
@@ -315,8 +314,8 @@ export function CanvasItem(props: {
             element={item()}
             elements={props.visible()}
             labelPos={props.labelPositions()[props.id]}
-            selected={props.selection().includes(props.id)}
-            editing={props.editingId() === props.id}
+            selected={selected()}
+            editing={editing()}
             finish={props.finish}
           />
         )}
@@ -365,12 +364,12 @@ export function GhostWire(props: {
   );
 }
 
-const LINK_HANDLES: ReadonlyArray<readonly [string, string]> = [
+const LINK_HANDLES = [
   ['n', 'top'],
   ['e', 'right'],
   ['s', 'bottom'],
   ['w', 'left'],
-];
+] as const;
 
 export function SelectionHandles(props: { rect: () => Rect }) {
   return (

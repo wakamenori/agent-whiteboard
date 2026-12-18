@@ -4,9 +4,13 @@ import {
   ApplyOperationsResponseSchema,
   BoardStateResponseSchema,
   UpdateBoardResponseSchema,
+  type RichText,
 } from '../../shared';
 import { api, createReconnectingSocket, errorMessage, isNotFoundError, navigate } from '../ui/api';
+import type { EditingSurface } from './state/editing';
 import * as Sync from './state/sync';
+
+export type { ActiveEditingState, EditingSessionState, EditingSurface } from './state/editing';
 
 type Driver = {
   url: string;
@@ -21,7 +25,7 @@ function sendWriteRequest(url: string, { mutationId, change }: Sync.PreparedWrit
   const headers = { 'X-WB-Mutation-Id': mutationId };
   return Array.isArray(change)
     ? api(
-        url + '/operations',
+        `${url}/operations`,
         ApplyOperationsResponseSchema,
         'POST',
         { operations: change },
@@ -44,9 +48,8 @@ async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
     if (failed.deleted && d.live) return navigate('/');
     if (!failed.stale) d.fail(err);
     if (failed.nextFetchToken === undefined) return;
-    if (failed.retryDelayMs) {
+    if (failed.retryDelayMs)
       await new Promise<void>((r) => window.setTimeout(r, failed.retryDelayMs));
-    }
     if (d.sync().refreshPhase !== 'closed') await executeRefreshLoop(d, d.sync().generation);
   }
 }
@@ -70,7 +73,7 @@ async function runWritePump(d: Driver): Promise<void> {
       d.apply(out.state, out.prunedSelection);
     } catch (err) {
       d.fail(err);
-      d.apply(Sync.applyWriteFailure(d.sync()));
+      d.apply(Sync.applyWriteFailure(d.sync(), errorMessage(err)));
       await runRefresh(d);
     }
   }
@@ -78,20 +81,26 @@ async function runWritePump(d: Driver): Promise<void> {
 }
 
 function bindMutations(d: Driver, setError: (msg: string) => void) {
-  const commit = (change: Sync.Change, record = true): boolean => {
-    const out = Sync.enqueueCommit(
-      d.sync(),
-      Sync.assignChangeIds(change, (n) => nanoid(n)),
-      record ? nanoid(8) : undefined,
-    );
-    if (!out.ok) {
-      setError(out.error);
-      return false;
-    }
+  const finish = (out: {
+    ok: boolean;
+    state: Sync.SyncState;
+    prunedSelection?: string[];
+    error?: string;
+    wrote?: boolean;
+  }) => {
+    if (out.error) setError(out.error);
     d.apply(out.state, out.prunedSelection);
-    void runWritePump(d);
-    return true;
+    if (out.wrote !== false && out.ok) void runWritePump(d);
+    return out.ok;
   };
+  const commit = (change: Sync.Change, record = true): boolean =>
+    finish(
+      Sync.enqueueCommit(
+        d.sync(),
+        Sync.assignChangeIds(change, nanoid),
+        record ? nanoid(8) : undefined,
+      ),
+    );
   return {
     commit,
     travel: (redo = false) => {
@@ -104,31 +113,18 @@ function bindMutations(d: Driver, setError: (msg: string) => void) {
       const patch = Sync.computeRenamePatch(d.sync(), title, project);
       if (patch) commit(patch);
     },
+    startEdit: (id: string, s: EditingSurface) =>
+      finish(Sync.startEditingInSync(d.sync(), id, s, nanoid(8))),
+    updateEditDraft: (draft: RichText) => d.apply(Sync.updateEditingDraftInSync(d.sync(), draft)),
+    commitEdit: () => finish(Sync.commitEditingInSync(d.sync(), nanoid(8))),
+    acceptRemoteEdit: () => d.apply(Sync.acceptRemoteEditingInSync(d.sync())),
+    cancelEdit: () => d.apply(Sync.cancelEditingInSync(d.sync())),
   };
-}
-
-function mountSession(setSettled: (active: boolean) => void, start: () => void, stop: () => void) {
-  const wrap = (fn: () => void) => {
-    setSettled(true);
-    try {
-      fn();
-    } finally {
-      setSettled(false);
-    }
-  };
-  onSettled(() => {
-    wrap(start);
-    return () => wrap(stop);
-  });
 }
 
 function createBoardSocket(id: string, d: Driver, onFocus: () => void) {
   return createReconnectingSocket(
-    () => {
-      d.apply(Sync.applyWsOpen(d.sync()));
-      onFocus();
-      void runRefresh(d);
-    },
+    () => (d.apply(Sync.applyWsOpen(d.sync())), onFocus(), void runRefresh(d)),
     (ev) => {
       const out = Sync.applyWsRawFrame(id, d.sync(), ev.data);
       if (out?.deleted) navigate('/');
@@ -138,14 +134,43 @@ function createBoardSocket(id: string, d: Driver, onFocus: () => void) {
   );
 }
 
+function mountLifecycle(
+  d: Driver,
+  ws: ReturnType<typeof createReconnectingSocket>,
+  focus: () => void,
+  setSettled: (v: boolean) => void,
+) {
+  const wrap = (fn: () => void) => {
+    setSettled(true);
+    try {
+      fn();
+    } finally {
+      setSettled(false);
+    }
+  };
+  const toggleLive = (on: boolean) => {
+    if (!d.live) return;
+    if (on) {
+      ws.open();
+      window.addEventListener('focus', focus);
+    } else {
+      ws.dispose();
+      window.removeEventListener('focus', focus);
+    }
+  };
+  onSettled(() => {
+    wrap(() => (void runRefresh(d), toggleLive(true)));
+    return () => wrap(() => (d.apply(Sync.closeSync(d.sync())), toggleLive(false)));
+  });
+}
+
 export function createSession(id: string, { live = true }: { live?: boolean } = {}) {
   let current = Sync.createSyncState();
   let inSettled = false;
   const [sync, setSync] = createSignal(current);
   const [error, setError] = createSignal('');
-
-  const sendSelection = (selectedIds: string[]) =>
-    live && ws.send({ type: 'selection', boardId: id, selectedIds });
+  const sendSelection = (ids: string[]) =>
+    live && ws.send({ type: 'selection', boardId: id, selectedIds: ids });
   const apply = (next: Sync.SyncState, pruned?: string[]) => {
     current = pruned && sendSelection(pruned) ? Sync.markSelectionSynced(next) : next;
     setSync(current);
@@ -166,25 +191,9 @@ export function createSession(id: string, { live = true }: { live?: boolean } = 
     if (current.selectionDirty) select(current.selection);
   };
   const ws = createBoardSocket(id, driver, focus);
-  mountSession(
-    (active) => {
-      inSettled = active;
-    },
-    () => {
-      void runRefresh(driver);
-      if (live) {
-        ws.open();
-        window.addEventListener('focus', focus);
-      }
-    },
-    () => {
-      apply(Sync.closeSync(current));
-      if (live) {
-        ws.dispose();
-        window.removeEventListener('focus', focus);
-      }
-    },
-  );
+  mountLifecycle(driver, ws, focus, (v) => {
+    inSettled = v;
+  });
   return {
     board: () => sync().displayed,
     selection: () => sync().selection,
@@ -192,6 +201,7 @@ export function createSession(id: string, { live = true }: { live?: boolean } = 
     online: () => sync().online,
     error,
     setError,
+    editing: () => sync().editing,
     canUndo: () => sync().past.length > 0,
     canRedo: () => sync().future.length > 0,
     ...bindMutations(driver, setError),

@@ -192,6 +192,26 @@ function pinBoxContentSize(
   }
 }
 
+function protectConflictedTextSize(
+  patch: ElementPatch,
+  old: BoardElement,
+  element: BoardElement,
+  liveWorking: BoardElement,
+): void {
+  if (!isBox(liveWorking) || patch.text !== undefined) return;
+  const actionChangedText = !deepEqual(
+    normalizeScalarField(old, 'text'),
+    normalizeScalarField(element, 'text'),
+  );
+  if (!actionChangedText) return;
+  if (typeof patch.height === 'number' && patch.height < liveWorking.height) {
+    delete patch.height;
+  }
+  if (typeof patch.width === 'number' && patch.width < liveWorking.width) {
+    delete patch.width;
+  }
+}
+
 function pinRestoredGeometry(
   patch: ElementPatch,
   element: BoardElement,
@@ -263,6 +283,7 @@ export function buildSurvivingElementPatch(
     ctx.to.elements,
     working.elements,
   );
+  protectConflictedTextSize(patch, old, element, liveWorking);
   pinRestoredGeometry(patch, element, liveBeforeBatch, liveWorking, projectedOld);
   return patch;
 }

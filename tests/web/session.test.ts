@@ -191,6 +191,73 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
     });
   });
 
+  it('does not shrink box height or width when text restoration is skipped due to concurrent remote text edit', () => {
+    const before = applyOperations(createBoardDocument({ title: 'NoClip' }), [
+      {
+        op: 'upsert',
+        element: { id: 'card', type: 'sticky', text: 'Short', x: 0, y: 0, width: 160, height: 120 },
+      },
+      {
+        op: 'upsert',
+        element: { id: 'lbl', type: 'text', text: 'Hi', x: 0, y: 200, width: 80, height: 32 },
+      },
+    ]).board;
+
+    // User expands text (auto-grows sticky height and text width/height)
+    const after = applyOperations(before, [
+      {
+        op: 'update',
+        id: 'card',
+        patch: {
+          text: 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8',
+        },
+      },
+      {
+        op: 'update',
+        id: 'lbl',
+        patch: {
+          text: 'A much wider text label that expands the standalone text width',
+        },
+      },
+    ]).board;
+    const afterCard = after.elements.card!;
+    const afterLbl = after.elements.lbl!;
+    expect('height' in afterCard && afterCard.height).toBeGreaterThan(120);
+    expect('width' in afterLbl && afterLbl.width).toBeGreaterThan(80);
+
+    // Remote actor edits text to another long string of the exact same box size
+    const live = applyOperations(after, [
+      {
+        op: 'update',
+        id: 'card',
+        patch: {
+          text: 'Agent 1\nAgent 2\nAgent 3\nAgent 4\nAgent 5\nAgent 6\nAgent 7\nAgent 8',
+          height: 'height' in afterCard ? afterCard.height : 240,
+        },
+      },
+      {
+        op: 'update',
+        id: 'lbl',
+        patch: {
+          text: 'Agent replacement label keeping the expanded standalone text width',
+          width: 'width' in afterLbl ? afterLbl.width : 300,
+          height: 'height' in afterLbl ? afterLbl.height : 32,
+        },
+      },
+    ]).board;
+
+    const ops = BoardOperationSchema.array().parse(restore(after, before, live));
+    const merged = applyOperations(live, ops).board;
+    expect(merged.elements.card).toMatchObject({
+      text: 'Agent 1\nAgent 2\nAgent 3\nAgent 4\nAgent 5\nAgent 6\nAgent 7\nAgent 8',
+      height: 'height' in afterCard ? afterCard.height : 240,
+    });
+    expect(merged.elements.lbl).toMatchObject({
+      text: 'Agent replacement label keeping the expanded standalone text width',
+      width: 'width' in afterLbl ? afterLbl.width : 300,
+    });
+  });
+
   it('does not delete a user-created node if an agent concurrently edited it or attached a connector', () => {
     const before = applyOperations(createBoardDocument({ title: 'Board' }), [
       { op: 'upsert', element: { id: 'anchor', type: 'shape', text: 'Anchor' } },
@@ -2282,5 +2349,89 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(bootSession.board()?.title).toBe('Synced Before Subscribe');
     expect(bootSession.error()).toBe('');
     disposeBoot();
+  });
+
+  it('tracks board editing session through WS remote conflict, HTTP save failure recovery, and successful commit', async () => {
+    let serverBoard: BoardDocument = applyOperations(
+      createBoardDocument({ title: 'Edit Session' }),
+      [{ op: 'upsert', element: { id: 's1', type: 'sticky', text: 'Original', color: 'yellow' } }],
+    ).board;
+    let failNextPost = false;
+
+    const { sockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'POST') {
+        if (failNextPost) {
+          failNextPost = false;
+          return new Response(JSON.stringify({ error: 'Temporary write failure' }), {
+            status: 500,
+          });
+        }
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as { operations: BoardOperation[] };
+        const applied = applyOperations(serverBoard, body.operations);
+        serverBoard = applied.board;
+        return new Response(JSON.stringify(applied), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
+    });
+
+    let dispose!: () => void;
+    const session = createRoot((d) => {
+      dispose = d;
+      return createSession(serverBoard.id);
+    });
+    onTestFinished(() => dispose());
+    flush();
+
+    for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+    sockets[0]?.onopen?.();
+
+    expect(session.startEdit('s1', 'canvas')).toBe(true);
+    session.updateEditDraft([{ runs: [{ text: 'Local rich draft', bold: true }] }]);
+
+    // Remote non-text color update does not mark conflict
+    serverBoard = applyOperations(serverBoard, [
+      { op: 'update', id: 's1', patch: { color: 'blue' } },
+    ]).board;
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: serverBoard }),
+    });
+    expect(session.editing()).toMatchObject({
+      status: 'active',
+      draftText: [{ runs: [{ text: 'Local rich draft', bold: true }] }],
+    });
+    expect(session.editing()).not.toHaveProperty('remoteConflictText');
+
+    // Remote text update flags conflict while preserving local draft
+    serverBoard = applyOperations(serverBoard, [
+      { op: 'update', id: 's1', patch: { text: 'CLI edit' } },
+    ]).board;
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: serverBoard }),
+    });
+    expect(session.editing()).toMatchObject({
+      status: 'active',
+      remoteConflictText: 'CLI edit',
+      draftText: [{ runs: [{ text: 'Local rich draft', bold: true }] }],
+    });
+
+    // Failed commit restores active draft with saveError
+    failNextPost = true;
+    expect(session.commitEdit()).toBe(true);
+    for (let i = 0; i < 50 && session.editing().status === 'committing'; i++) await sleep(10);
+    expect(session.editing()).toMatchObject({
+      status: 'active',
+      draftText: [{ runs: [{ text: 'Local rich draft', bold: true }] }],
+      remoteConflictText: 'CLI edit',
+      saveError: 'Temporary write failure',
+    });
+
+    // Retry succeeds and settles to idle
+    expect(session.commitEdit()).toBe(true);
+    for (let i = 0; i < 50 && session.editing().status !== 'idle'; i++) await sleep(10);
+    expect(session.editing()).toEqual({ status: 'idle' });
+    expect(serverBoard.elements.s1).toMatchObject({
+      text: [{ runs: [{ text: 'Local rich draft', bold: true }] }],
+    });
   });
 });

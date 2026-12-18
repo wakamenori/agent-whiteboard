@@ -4,11 +4,13 @@ import { navigate } from '../ui/api';
 import { BoardForm } from '../ui/BoardForm';
 import { matchHistoryShortcut } from '../ui/editKey';
 import { Icon } from '../ui/icons';
+import { createLazyView } from '../ui/LazyMount';
 import { Canvas } from './canvas/Canvas';
 import { CardInspector } from './canvas/CardInspector';
 import { createViewport, parseCaptureRect, type Viewport } from './canvas/viewport';
 import { createSession, type Session } from './session';
-import { TableView } from './table/TableView';
+
+const TableView = createLazyView(() => import('./table/TableView').then((m) => m.TableView));
 
 function scheduleCaptureReady(isActive: () => boolean): void {
   const ready = document.fonts ? document.fonts.ready : Promise.resolve();

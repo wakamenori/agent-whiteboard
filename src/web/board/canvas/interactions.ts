@@ -234,11 +234,11 @@ function createPointerHandlers(
   }
 
   function edit(event: MouseEvent) {
-    if (state.tool() !== 'select' || state.space() || state.editing()) return;
+    if (state.tool() !== 'select' || state.space() || state.isEditing()) return;
     const id = hitId(document.elementFromPoint(event.clientX, event.clientY));
     if (!id) return;
     select([id]);
-    state.setEditing(getElement(props.board().elements, id));
+    state.startEditing(getElement(props.board().elements, id));
   }
 
   return { down, move, up, edit };

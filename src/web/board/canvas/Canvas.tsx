@@ -1,4 +1,6 @@
 import { For, Show } from 'solid-js';
+import { getElement, isBox } from '../../../shared';
+import { createLazyView } from '../../ui/LazyMount';
 import { createLabels } from '../LabelEditor';
 import { arrange } from './actions';
 import { CanvasItem, CanvasOverlays, GhostWire } from './Elements';
@@ -8,19 +10,35 @@ import { bindCanvasInteractions } from './interactions';
 import { createCanvasState, type CanvasProps } from './state';
 import { Properties, Toolbar } from './Toolbar';
 
+const RichTextEditor = createLazyView(() =>
+  import('../RichTextEditor').then((m) => m.RichTextEditor),
+);
+
+function findBoxElement(surface: HTMLDivElement | undefined, id: string): HTMLElement | null {
+  if (!surface) return null;
+  for (const el of surface.querySelectorAll<HTMLElement>('.box[data-id]')) {
+    if (el.dataset.id === id) return el;
+  }
+  return null;
+}
+
 export function Canvas(props: CanvasProps) {
   const labels = createLabels(() => props.board());
   const state = createCanvasState(props);
   const handlers = bindCanvasInteractions(props, state);
   const view = () => props.viewport.view();
   const spacing = () => computeCanvasSpacing(view().zoom);
-  const canManage = () => !state.editing() && !state.gesture() && state.tool() === 'select';
+  const canManage = () => !state.isEditing() && !state.gesture() && state.tool() === 'select';
+  let surfaceEl: HTMLDivElement | undefined;
 
   return (
     <>
       <div
         class="surface dotted"
-        ref={handlers.setSurface}
+        ref={(el) => {
+          surfaceEl = el;
+          handlers.setSurface(el);
+        }}
         tabindex={-1}
         aria-label="Whiteboard canvas"
         onPointerDown={handlers.down}
@@ -48,7 +66,7 @@ export function Canvas(props: CanvasProps) {
                 visible={state.visible}
                 labels={labels}
                 selection={() => (props.capture ? [] : props.session.selection())}
-                editingId={() => state.editing()?.id}
+                editingId={state.editingId}
                 labelPositions={state.labelPositions}
                 finish={state.finish}
               />
@@ -58,6 +76,23 @@ export function Canvas(props: CanvasProps) {
             {(line) => <GhostWire line={line} snapped={() => Boolean(state.snappedTarget())} />}
           </Show>
         </div>
+        <Show when={!props.capture ? state.activeRichEdit() : undefined}>
+          {(active) => (
+            <RichTextEditor
+              surface="canvas"
+              editing={active}
+              session={props.session}
+              element={() => {
+                const el = getElement(props.board().elements, active().elementId);
+                return el && isBox(el) ? el : undefined;
+              }}
+              view={view}
+              getBoxEl={() => findBoxElement(surfaceEl, active().elementId)}
+              previewHeight={state.richPreviewHeight}
+              onPreviewHeight={state.setRichPreviewHeight}
+            />
+          )}
+        </Show>
         <CanvasOverlays
           snapRect={state.snapRect}
           handleRect={() =>

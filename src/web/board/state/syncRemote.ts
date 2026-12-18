@@ -1,4 +1,5 @@
 import { getBoardRevision, WsServerMessageSchema, type BoardDocument } from '../../../shared';
+import { cancelEditing } from './editing';
 import { applyChangeToDoc, projectPending, type PendingItem } from './syncChange';
 import {
   applyRemoteSelection,
@@ -112,7 +113,13 @@ export function applyWsDisconnect(state: SyncState): SyncState {
 }
 
 export function closeSync(state: SyncState): SyncState {
-  return { ...state, online: false, refreshPhase: 'closed' };
+  return {
+    ...state,
+    online: false,
+    refreshPhase: 'closed',
+    editing: cancelEditing(),
+    editingCommitEntryId: undefined,
+  };
 }
 
 export function needsPostDrainRefresh(state: SyncState, isOnline: boolean = state.online): boolean {

@@ -1,4 +1,5 @@
 import { getElement, type BoardDocument } from '../../../shared';
+import { createEditingState, reconcileEditingWithBoard, type EditingSessionState } from './editing';
 import type { Change, HistoryEntry, PendingItem } from './syncChange';
 
 export type RefreshPhase = 'idle' | 'busy' | 'queued' | 'closed';
@@ -19,6 +20,8 @@ export interface SyncState {
   readonly refreshPhase: RefreshPhase;
   readonly needsResync: boolean;
   readonly serverUpdatedSinceDisconnect: boolean;
+  readonly editing: EditingSessionState;
+  readonly editingCommitEntryId?: string;
 }
 
 export interface PreparedWrite {
@@ -51,6 +54,7 @@ export function createSyncState(): SyncState {
     refreshPhase: 'idle',
     needsResync: false,
     serverUpdatedSinceDisconnect: false,
+    editing: createEditingState(),
   };
 }
 
@@ -81,14 +85,15 @@ export function withDisplayed(
   doc: BoardDocument | undefined,
 ): { state: SyncState; prunedSelection?: string[] } {
   if (!doc) return { state: { ...state, displayed: undefined } };
+  const editing = reconcileEditingWithBoard(state.editing, doc);
   const kept = state.selection.filter((key) => getElement(doc.elements, key) !== undefined);
   if (kept.length !== state.selection.length) {
     return {
-      state: { ...state, displayed: doc, selection: kept, selectionDirty: true },
+      state: { ...state, displayed: doc, editing, selection: kept, selectionDirty: true },
       prunedSelection: kept,
     };
   }
-  return { state: { ...state, displayed: doc } };
+  return { state: { ...state, displayed: doc, editing } };
 }
 
 export function setLocalSelection(
