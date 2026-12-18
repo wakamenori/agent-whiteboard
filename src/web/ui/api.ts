@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import type { WsClientMessage } from '../../shared';
+import { BOARD_SCHEMA_VERSION, SCHEMA_VERSION_HEADER, type WsClientMessage } from '../../shared';
 
 export class ApiHttpError extends Error {
   readonly status: number;
@@ -36,6 +36,9 @@ export async function api<S extends z.ZodType>(
   const response = await fetch(url, {
     method,
     headers: {
+      ...(method !== 'GET' && method !== 'HEAD'
+        ? { [SCHEMA_VERSION_HEADER]: String(BOARD_SCHEMA_VERSION) }
+        : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
       ...extraHeaders,
     },

@@ -1,9 +1,16 @@
 import { DEFAULT_PORT } from '../server/daemon';
 import {
+  AnchorSideSchema,
+  BorderStyleSchema,
   COLOR_TOKENS,
   ConnectorHeadSchema,
+  ConnectorRoutingSchema,
+  FillStyleSchema,
   FontSizeSchema,
   ShapeKindSchema,
+  StrokeStyleSchema,
+  StrokeWidthSchema,
+  TextAlignSchema,
 } from '../shared/index';
 
 const OPERATIONS_HELP = `Operations (JSON):
@@ -19,11 +26,11 @@ const OPERATIONS_HELP = `Operations (JSON):
   {"op":"deleteLabel","id":"bug"}                  also removes it from every card
 
 Elements for "upsert":
-  {"type":"sticky","text":"..."}
-  {"type":"shape","text":"...","shape":"${ShapeKindSchema.options.join('|')}"}
-  {"type":"text","text":"...","fontSize":"${FontSizeSchema.options.join('|')}"}
+  {"type":"sticky","text":"..."|[blocks],"fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
+  {"type":"shape","text":"..."|[blocks],"shape":"${ShapeKindSchema.options.join('|')}","fillStyle":"${FillStyleSchema.options.join('|')}","borderStyle":"${BorderStyleSchema.options.join('|')}","borderColor":"...|null","fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
+  {"type":"text","text":"..."|[blocks],"fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
   {"type":"section","title":"..."}
-  {"type":"connector","fromId":"a","toId":"b","label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
+  {"type":"connector","start":{"kind":"box","id":"a","side":"${AnchorSideSchema.options.join('|')}"}|{"kind":"point","x":0,"y":0},"end":{...},"routing":"${ConnectorRoutingSchema.options.join('|')}","strokeStyle":"${StrokeStyleSchema.options.join('|')}","strokeWidth":"${StrokeWidthSchema.options.join('|')}","label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
   Optional on all:               id, color, sectionId, zIndex
   Optional on all but connector: x, y, width, height
   Optional on sticky and shape:  properties, labelIds
@@ -124,7 +131,7 @@ Example:
   [
     {"op":"upsert","element":{"type":"shape","id":"form","text":"Login form"}},
     {"op":"upsert","element":{"type":"shape","id":"ok","shape":"diamond","text":"Valid?"}},
-    {"op":"upsert","element":{"type":"connector","fromId":"form","toId":"ok","label":"submit"}},
+    {"op":"upsert","element":{"type":"connector","start":{"kind":"box","id":"form"},"end":{"kind":"box","id":"ok"},"label":"submit"}},
     {"op":"layout","mode":"flow","direction":"LR"}
   ]
   JSON`;

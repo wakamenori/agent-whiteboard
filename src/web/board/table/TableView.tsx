@@ -4,6 +4,7 @@ import {
   getElement,
   getSectionTitle,
   isCard,
+  plainText,
   type BoardDocument,
   type CardElement,
   type PropertyDefinition,
@@ -32,7 +33,7 @@ function CardText(props: { session: Session; card: CardElement }) {
   const [draft, setDraft] = createSignal<string>();
   function save() {
     const text = draft();
-    if (text !== undefined && text !== props.card.text) {
+    if (text !== undefined && text !== plainText(props.card.text)) {
       props.session.commit([{ op: 'update', id: props.card.id, patch: { text } }]);
     }
     setDraft(undefined);
@@ -45,7 +46,7 @@ function CardText(props: { session: Session; card: CardElement }) {
         rows={1}
         aria-label="Card text"
         placeholder="Untitled"
-        value={draft() ?? props.card.text}
+        value={draft() ?? plainText(props.card.text)}
         onInput={(event) => setDraft(event.currentTarget.value)}
         onBlur={save}
         onKeyDown={(event) => editKey(event, () => setDraft(undefined))}

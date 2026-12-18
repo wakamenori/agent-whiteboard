@@ -1,7 +1,9 @@
+import { plainText, type RichText } from './richText';
 import {
   getBoardLabels,
   getElement,
   isCard,
+  isRichTextElement,
   type BoardDocument,
   type BoxElement,
   type FontSize,
@@ -18,7 +20,13 @@ export interface Size {
 export const LINE_HEIGHT = 1.5;
 export const BODY_FONT_PX = 16;
 export const LABEL_FONT_PX = 14;
+export const CARD_FONT_PX: Record<FontSize, number> = { sm: 13, md: 16, lg: 20, xl: 28 };
 export const TEXT_FONT_PX: Record<FontSize, number> = { sm: 14, md: 18, lg: 24, xl: 36 };
+
+export function resolveFontPx(type: 'sticky' | 'shape' | 'text', fontSize?: FontSize): number {
+  const token = fontSize ?? 'md';
+  return type === 'text' ? TEXT_FONT_PX[token] : CARD_FONT_PX[token];
+}
 
 /** Space a section reserves around its children. The top inset leaves room for the title. */
 export const SECTION_PADDING = 24;
@@ -196,7 +204,7 @@ export function measureText(
 }
 
 export interface EstimateSizeOptions {
-  /** Only used by `text`. Defaults to `md`. */
+  /** Used by `sticky`, `shape`, and `text`. Defaults to `md`. */
   fontSize?: FontSize;
   /** Only used by `shape`. Defaults to `rectangle`. */
   shape?: ShapeKind;
@@ -227,11 +235,12 @@ export function estimateLabelBlockHeight(labelNames: string[], availableWidth: n
 /** Outer size that fits `text` (the title, for a section) inside an element of `type`. */
 export function estimateElementSize(
   type: BoxElement['type'],
-  text: string,
+  text: RichText,
   options: EstimateSizeOptions = {},
 ): Size {
+  const rawText = plainText(text);
   if (type === 'section') {
-    const titleWidth = measureText(text, BODY_FONT_PX).width + SECTION_PADDING * 2;
+    const titleWidth = measureText(rawText, BODY_FONT_PX).width + SECTION_PADDING * 2;
     return {
       width: options.width ?? Math.max(SECTION_DEFAULT_SIZE.width, titleWidth),
       height: SECTION_DEFAULT_SIZE.height,
@@ -242,7 +251,7 @@ export function estimateElementSize(
   const factor = type === 'shape' ? SHAPE_INSCRIBE_FACTOR[options.shape ?? 'rectangle'] : 1;
   const innerMaxWidth =
     (options.width === undefined ? metrics.maxWidth : options.width / factor) - metrics.padding * 2;
-  const content = measureText(text, metrics.fontPx, innerMaxWidth);
+  const content = measureText(rawText, metrics.fontPx, innerMaxWidth);
   const outer = (inner: number) => Math.ceil((inner + metrics.padding * 2) * factor);
   const width = options.width ?? Math.max(metrics.minWidth, outer(content.width));
   const labelHeight =
@@ -300,12 +309,12 @@ export function findTextOverflows(
   const warnings: TextOverflowWarning[] = [];
 
   for (const el of candidates) {
-    if (el.type === 'section' || el.type === 'connector') continue;
+    if (!isRichTextElement(el)) continue;
     const labelNames = isCard(el) ? labelNamesFromMap(labelById, el.labelIds) : undefined;
     const suggestedHeight = estimateElementSize(el.type, el.text, {
       width: el.width,
       shape: el.type === 'shape' ? el.shape : undefined,
-      fontSize: el.type === 'text' ? el.fontSize : undefined,
+      fontSize: el.fontSize,
       labelNames,
     }).height;
     if (el.height < suggestedHeight) {
@@ -323,12 +332,12 @@ export function findTextOverflows(
 function boxMetrics(type: 'sticky' | 'shape' | 'text', fontSize: FontSize): BoxMetrics {
   switch (type) {
     case 'sticky':
-      return STICKY_METRICS;
+      return { ...STICKY_METRICS, fontPx: resolveFontPx('sticky', fontSize) };
     case 'shape':
-      return SHAPE_METRICS;
+      return { ...SHAPE_METRICS, fontPx: resolveFontPx('shape', fontSize) };
     case 'text':
       return {
-        fontPx: TEXT_FONT_PX[fontSize],
+        fontPx: resolveFontPx('text', fontSize),
         padding: 4,
         minWidth: 24,
         minHeight: 0,

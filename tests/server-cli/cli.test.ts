@@ -20,7 +20,14 @@ const CLI_ENTRY = path.join(PACKAGE_ROOT, 'src/cli/index.ts');
 const flow = [
   sticky('a'),
   sticky('b'),
-  { op: 'upsert', element: { type: 'connector', fromId: 'a', toId: 'b' } },
+  {
+    op: 'upsert',
+    element: {
+      type: 'connector',
+      start: { kind: 'box', id: 'a' },
+      end: { kind: 'box', id: 'b' },
+    },
+  },
 ];
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -531,7 +538,9 @@ describe('server start', () => {
     const stub = createServer((req, res) => {
       if (req.url === '/api/health') {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, version: '0.1.0', focusedBoardId: null }));
+        res.end(
+          JSON.stringify({ ok: true, version: '0.1.0', schemaVersion: 2, focusedBoardId: null }),
+        );
         return;
       }
       res.writeHead(500, { 'content-type': 'application/json' });
@@ -542,5 +551,20 @@ describe('server start', () => {
     const stubUrl = `http://127.0.0.1:${(stub.address() as AddressInfo).port}`;
     const nullBodyErr = await wbError(['list'], { env: { WB_SERVER_URL: stubUrl } });
     expect(nullBodyErr.error).toContain('GET /api/boards failed');
+
+    const legacyStub = createServer((req, res) => {
+      if (req.url === '/api/health') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, version: '0.1.0', focusedBoardId: null }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => legacyStub.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void legacyStub.close());
+    const legacyUrl = `http://127.0.0.1:${(legacyStub.address() as AddressInfo).port}`;
+    const legacyErr = await wbError(['list'], { env: { WB_SERVER_URL: legacyUrl } });
+    expect(legacyErr.exitCode).toBe(1);
+    expect(legacyErr.error).toContain('incompatible whiteboard server');
   });
 });

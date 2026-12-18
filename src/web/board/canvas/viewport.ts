@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js';
-import { isBox, type BoardElements, type Point } from '../../../shared';
-import { bounds, center, type Rect } from './geometry';
+import { elementsWorldBounds, type BoardElements, type Point } from '../../../shared';
+import { center, type Rect } from './geometry';
 
 const limit = (zoom: number) => Math.min(5, Math.max(0.02, zoom));
 const screenCenter = () => ({ x: innerWidth / 2, y: innerHeight / 2 });
@@ -57,19 +57,18 @@ export function createViewport() {
   }
 
   function fit(elements: BoardElements, maxZoom = 1) {
-    const boxes = Object.values(elements).filter(isBox);
+    const rect = elementsWorldBounds(elements, Object.values(elements));
     const middle = screenCenter();
-    if (!boxes.length) {
+    if (!rect) {
       setView({ ...middle, zoom: 1 });
       return;
     }
-    const rect = bounds(boxes);
     const origin = center(rect);
     const zoom = limit(
       Math.min(
         maxZoom,
-        Math.max(80, innerWidth - 130) / rect.width,
-        Math.max(80, innerHeight - 230) / rect.height,
+        Math.max(80, innerWidth - 130) / Math.max(1, rect.width),
+        Math.max(80, innerHeight - 230) / Math.max(1, rect.height),
       ),
     );
     setView({ x: middle.x - origin.x * zoom, y: middle.y - origin.y * zoom, zoom });

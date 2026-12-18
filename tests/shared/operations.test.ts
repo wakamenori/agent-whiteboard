@@ -345,7 +345,14 @@ describe('input schemas', () => {
       'unknown color',
       { op: 'upsert', element: { type: 'sticky', text: 'x', color: 'chartreuse' } },
     ],
-    ['connector without endpoints', { op: 'upsert', element: { type: 'connector', fromId: 'a' } }],
+    [
+      'connector without endpoints',
+      { op: 'upsert', element: { type: 'connector', start: { kind: 'box', id: 'a' } } },
+    ],
+    [
+      'legacy v1 connector fromId/toId',
+      { op: 'upsert', element: { type: 'connector', fromId: 'a', toId: 'b' } },
+    ],
     ['misspelled field', { op: 'upsert', element: { type: 'sticky', text: 'x', sectionID: 's' } }],
     ['non-positive size', { op: 'update', id: 'a', patch: { width: 0 } }],
     ['non-finite coordinate', { op: 'update', id: 'a', patch: { x: Number.POSITIVE_INFINITY } }],

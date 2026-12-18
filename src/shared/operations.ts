@@ -17,6 +17,7 @@ import {
   type UpdateBoardMetaInput,
 } from './protocol';
 import {
+  BOARD_SCHEMA_VERSION,
   getBoardLabels,
   getBoardProperties,
   getBoardRevision,
@@ -42,7 +43,7 @@ export function createBoardDocument(
   id: string = `board_${nanoid(10)}`,
 ): BoardDocument {
   return {
-    version: 1,
+    version: BOARD_SCHEMA_VERSION,
     id,
     title: input.title,
     project: input.project,

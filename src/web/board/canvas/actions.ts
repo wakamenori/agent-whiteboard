@@ -4,22 +4,50 @@ import {
   getElement,
   inCreationOrder,
   isBox,
+  plainText,
   type BoardElement,
   type BoardElements,
   type BoardOperation,
   type BoxElement,
+  type ConnectorElement,
+  type ConnectorEndpoint,
+  type ElementPatch,
   type Point,
 } from '../../../shared';
 import { center, sectionAt, type Rect } from './geometry';
 
 export type Layout = 'LR' | 'TB' | 'grid';
 
-export function content(element: BoardElement) {
-  return element.type === 'section'
-    ? element.title
-    : element.type === 'connector'
-      ? (element.label ?? '')
-      : element.text;
+export function content(element: BoardElement): string {
+  switch (element.type) {
+    case 'section':
+      return element.title;
+    case 'connector':
+      return element.label ?? '';
+    case 'sticky':
+    case 'shape':
+    case 'text':
+      return plainText(element.text);
+  }
+}
+
+export function editableTextField(element: BoardElement): 'title' | 'label' | 'text' | null {
+  switch (element.type) {
+    case 'section':
+      return 'title';
+    case 'connector':
+      return 'label';
+    case 'sticky':
+    case 'shape':
+    case 'text':
+      return 'text';
+  }
+}
+
+export function hasPointEndpoint(element: BoardElement): element is ConnectorElement {
+  return (
+    element.type === 'connector' && (element.start.kind === 'point' || element.end.kind === 'point')
+  );
 }
 
 export function expanded(elements: BoardElements, items: BoardElement[]) {
@@ -121,13 +149,31 @@ function allocateCopyId(prefix: string, used: Set<string>, nextId?: () => string
   return id;
 }
 
+function duplicateEndpoint(
+  endpoint: ConnectorEndpoint,
+  copies: ReadonlyMap<string, string>,
+  offset: number,
+): ConnectorEndpoint {
+  if (endpoint.kind === 'point') {
+    return { kind: 'point', x: endpoint.x + offset, y: endpoint.y + offset };
+  }
+  return { ...endpoint, id: copies.get(endpoint.id) ?? endpoint.id };
+}
+
 export function duplicate(elements: BoardElements, items: BoardElement[], nextId?: () => string) {
   const adopted = adopt(elements, items);
   const originals = expanded(adopted, items);
   const used = new Set(Object.keys(adopted));
   const copies = new Map(originals.map((e) => [e.id, allocateCopyId(e.type, used, nextId)]));
   for (const e of Object.values(adopted)) {
-    if (e.type === 'connector' && copies.has(e.fromId) && copies.has(e.toId) && !copies.has(e.id)) {
+    if (
+      e.type === 'connector' &&
+      e.start.kind === 'box' &&
+      e.end.kind === 'box' &&
+      copies.has(e.start.id) &&
+      copies.has(e.end.id) &&
+      !copies.has(e.id)
+    ) {
       originals.push(e);
       copies.set(e.id, allocateCopyId('connector', used, nextId));
     }
@@ -145,8 +191,8 @@ export function duplicate(elements: BoardElements, items: BoardElement[], nextId
             ? {
                 ...e,
                 ...common,
-                fromId: copies.get(e.fromId) ?? e.fromId,
-                toId: copies.get(e.toId) ?? e.toId,
+                start: duplicateEndpoint(e.start, copies, 28),
+                end: duplicateEndpoint(e.end, copies, 28),
               }
             : { ...e, ...common, x: e.x + 28, y: e.y + 28 },
       },
@@ -202,6 +248,27 @@ export function resize(box: BoxElement, handle: string, delta: Point): BoxElemen
   };
 }
 
+function endpointsDiffer(a: ConnectorEndpoint, b: ConnectorEndpoint): boolean {
+  if (a.kind !== b.kind) return true;
+  if (a.kind === 'point' && b.kind === 'point') return a.x !== b.x || a.y !== b.y;
+  if (a.kind === 'box' && b.kind === 'box') return a.id !== b.id || a.side !== b.side;
+  return false;
+}
+
+function movedConnectorOperations(elements: BoardElements, moved: BoardElements): BoardOperation[] {
+  const operations: BoardOperation[] = [];
+  for (const e of Object.values(moved)) {
+    if (e.type !== 'connector') continue;
+    const current = getElement(elements, e.id);
+    if (!current || current.type !== 'connector') continue;
+    const patch: ElementPatch = {};
+    if (endpointsDiffer(current.start, e.start)) patch.start = e.start;
+    if (endpointsDiffer(current.end, e.end)) patch.end = e.end;
+    if (patch.start || patch.end) operations.push({ op: 'update', id: e.id, patch });
+  }
+  return operations;
+}
+
 export function moveOperations(
   elements: BoardElements,
   moved: BoardElements,
@@ -233,5 +300,6 @@ export function moveOperations(
       operations.push(...membershipOperations(others, { ...e, sectionId }));
     }
   }
+  operations.push(...movedConnectorOperations(elements, moved));
   return operations;
 }

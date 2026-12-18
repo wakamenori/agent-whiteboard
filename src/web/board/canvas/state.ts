@@ -12,7 +12,7 @@ import {
   type ShapeKind,
 } from '../../../shared';
 import type { Session } from '../session';
-import { content } from './actions';
+import { content, editableTextField } from './actions';
 import { curve, getBox, resolveEdgeLabelPositions, snapTarget, type Rect } from './geometry';
 import { buildInsertedBoxOps, computeSelectionWorldBounds, type Gesture } from './gestures';
 import type { Tool } from './shortcuts';
@@ -105,7 +105,17 @@ function createCanvasTools(
     if (fromId !== toId) {
       const id = 'connector_' + nanoid(10);
       if (
-        props.session.commit([{ op: 'upsert', element: { id, type: 'connector', fromId, toId } }])
+        props.session.commit([
+          {
+            op: 'upsert',
+            element: {
+              id,
+              type: 'connector',
+              start: { kind: 'box', id: fromId },
+              end: { kind: 'box', id: toId },
+            },
+          },
+        ])
       ) {
         props.session.select([id]);
       }
@@ -142,8 +152,8 @@ export function createCanvasState(props: CanvasProps) {
       props.session.setError('This item was deleted during editing.');
       return;
     }
-    const field =
-      draft.type === 'section' ? 'title' : draft.type === 'connector' ? 'label' : 'text';
+    const field = editableTextField(draft);
+    if (!field) return;
     props.session.commit([{ op: 'update', id: draft.id, patch: { [field]: value } }]);
   }
 

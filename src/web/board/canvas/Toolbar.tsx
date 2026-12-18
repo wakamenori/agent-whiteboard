@@ -120,6 +120,17 @@ export function Toolbar(props: {
   );
 }
 
+function supportsColor(item: BoardElement): boolean {
+  switch (item.type) {
+    case 'sticky':
+    case 'shape':
+    case 'text':
+    case 'section':
+    case 'connector':
+      return true;
+  }
+}
+
 export function Properties(props: {
   items: BoardElement[];
   x: number;
@@ -128,6 +139,7 @@ export function Properties(props: {
   remove: () => void;
 }) {
   const single = () => (props.items.length === 1 ? props.items[0] : undefined);
+  const canColor = () => props.items.length > 0 && props.items.every(supportsColor);
   return (
     <div
       class="panel properties"
@@ -135,20 +147,22 @@ export function Properties(props: {
       aria-label="Selection properties"
       style={{ '--anchor-x': props.x + 'px', '--anchor-y': props.y + 'px' }}
     >
-      <div class="swatch-grid">
-        <For each={COLOR_TOKENS}>
-          {(token) => (
-            <button
-              class="swatch"
-              title={token}
-              aria-label={token}
-              aria-pressed={props.items.every((item) => item.color === token) ? 'true' : 'false'}
-              style={{ '--color': palette[token].fill }}
-              onClick={() => props.update({ color: token })}
-            />
-          )}
-        </For>
-      </div>
+      <Show when={canColor()}>
+        <div class="swatch-grid">
+          <For each={COLOR_TOKENS}>
+            {(token) => (
+              <button
+                class="swatch"
+                title={token}
+                aria-label={token}
+                aria-pressed={props.items.every((item) => item.color === token) ? 'true' : 'false'}
+                style={{ '--color': palette[token].fill }}
+                onClick={() => props.update({ color: token })}
+              />
+            )}
+          </For>
+        </div>
+      </Show>
       <Show when={single()}>
         {(item) => {
           const shape = () => {

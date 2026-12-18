@@ -1,5 +1,6 @@
 import {
   getSectionTitle,
+  plainText,
   propertyValue,
   type BoardElements,
   type CardElement,
@@ -38,7 +39,7 @@ export function sortCards(
     }
   }
   const value = (card: CardElement) => {
-    if (key === 'text') return card.text;
+    if (key === 'text') return plainText(card.text);
     if (key === 'section') return getSectionTitle(card, elements);
     if (key === 'labels') return labelNames.get(card.id);
     return property && propertyValue(card, property.id);

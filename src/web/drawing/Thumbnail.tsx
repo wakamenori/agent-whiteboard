@@ -1,13 +1,25 @@
 import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import {
   BoardStateResponseSchema,
-  isBox,
+  plainText,
   type BoardDocument,
   type BoardSummary,
+  type BoxElement,
 } from '../../shared';
 import { api } from '../ui/api';
 import { palette } from './palette';
-import { bounds, connection } from './previewGeometry';
+import { connection, elementsWorldBounds } from './previewGeometry';
+
+function thumbnailLabel(item: BoxElement): string {
+  switch (item.type) {
+    case 'section':
+      return item.title;
+    case 'sticky':
+    case 'shape':
+    case 'text':
+      return plainText(item.text);
+  }
+}
 
 export function Thumbnail(props: { board: BoardSummary }) {
   let svg: SVGSVGElement | undefined;
@@ -28,10 +40,11 @@ export function Thumbnail(props: { board: BoardSummary }) {
     Object.values(board()?.elements ?? {}).sort((a, b) => a.zIndex - b.zIndex),
   );
   const view = () => {
-    const boxes = items().filter(isBox);
-    if (!boxes.length) return '0 0 1 1';
-    const { x, y, width, height } = bounds(boxes);
-    return `${x} ${y} ${width} ${height}`;
+    const current = board();
+    if (!current) return '0 0 1 1';
+    const rect = elementsWorldBounds(current.elements, items());
+    if (!rect) return '0 0 1 1';
+    return `${rect.x} ${rect.y} ${Math.max(1, rect.width)} ${Math.max(1, rect.height)}`;
   };
   return (
     <svg
@@ -45,8 +58,8 @@ export function Thumbnail(props: { board: BoardSummary }) {
     >
       <For each={items()}>
         {(item) => {
-          const { fill, ink } = palette[item.color];
-          if (item.type === 'connector')
+          if (item.type === 'connector') {
+            const { ink } = palette[item.color];
             return (
               <path
                 d={connection(board()!.elements, item)?.path}
@@ -55,6 +68,8 @@ export function Thumbnail(props: { board: BoardSummary }) {
                 fill="none"
               />
             );
+          }
+          const { fill, ink } = palette[item.color];
           const { x, y, width, height } = item;
           const shape = item.type === 'shape' && item.shape;
           return (
@@ -88,7 +103,7 @@ export function Thumbnail(props: { board: BoardSummary }) {
                 font-size={String(Math.min(16, width / 10))}
                 fill={item.type === 'text' ? ink : '#303140'}
               >
-                {(item.type === 'section' ? item.title : item.text).slice(0, 16)}
+                {thumbnailLabel(item).slice(0, 16)}
               </text>
             </g>
           );

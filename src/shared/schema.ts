@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { coordinate, dimension, ElementIdSchema, label, sectionId, zIndex } from './elementFields';
+import { RichTextSchema } from './richText';
 
 /**
  * Contract shared by the server, the CLI and the web client.
@@ -8,6 +9,9 @@ import { coordinate, dimension, ElementIdSchema, label, sectionId, zIndex } from
  * of a section. Input schemas are strict so that a misspelled field fails
  * instead of being dropped.
  */
+
+export const BOARD_SCHEMA_VERSION = 2 as const;
+export const SCHEMA_VERSION_HEADER = 'x-wb-schema-version' as const;
 
 // Starting with an alphanumeric keeps `__proto__` out of card `properties`.
 export const PropertyIdSchema = z
@@ -49,7 +53,31 @@ export const COLOR_TOKENS = [...LIGHT_COLOR_TOKENS, ...BOLD_COLOR_TOKENS] as con
 export const ColorTokenSchema = z.enum(COLOR_TOKENS);
 export const ShapeKindSchema = z.enum(['rectangle', 'rounded', 'ellipse', 'diamond']);
 export const FontSizeSchema = z.enum(['sm', 'md', 'lg', 'xl']);
-export const ConnectorHeadSchema = z.enum(['none', 'arrow']);
+export const AnchorSideSchema = z.enum(['top', 'right', 'bottom', 'left']);
+export const ConnectorRoutingSchema = z.enum(['curved', 'elbow', 'straight']);
+export const StrokeStyleSchema = z.enum(['solid', 'dashed']);
+export const StrokeWidthSchema = z.enum(['thin', 'thick']);
+export const ConnectorHeadSchema = z.enum(['none', 'arrow', 'dot', 'diamond']);
+export const FillStyleSchema = z.enum(['solid', 'soft', 'none']);
+export const BorderStyleSchema = z.enum(['solid', 'dashed', 'none']);
+export const TextAlignSchema = z.enum(['left', 'center', 'right']);
+
+export const BoxConnectorEndpointSchema = z.strictObject({
+  kind: z.literal('box'),
+  id: ElementIdSchema,
+  side: AnchorSideSchema.optional(),
+});
+
+export const PointConnectorEndpointSchema = z.strictObject({
+  kind: z.literal('point'),
+  x: coordinate,
+  y: coordinate,
+});
+
+export const ConnectorEndpointSchema = z.discriminatedUnion('kind', [
+  BoxConnectorEndpointSchema,
+  PointConnectorEndpointSchema,
+]);
 
 export const PropertyTypeSchema = z.enum(['text', 'number']);
 /** A column the user defines for the cards of one board. */
@@ -75,43 +103,54 @@ export const LabelDefinitionSchema = z.strictObject({
 /** Label ids in display order. A card without labels has no list at all. */
 export const CardLabelIdsSchema = z.array(LabelIdSchema);
 
-const boxFields = {
+const spatialFields = {
   id: ElementIdSchema,
   x: coordinate,
   y: coordinate,
   width: dimension,
   height: dimension,
-  color: ColorTokenSchema,
   sectionId,
   zIndex,
 };
 
 export const StickyElementSchema = z.object({
-  ...boxFields,
+  ...spatialFields,
+  color: ColorTokenSchema,
   type: z.literal('sticky'),
-  text: z.string(),
+  text: RichTextSchema,
+  textAlign: TextAlignSchema.optional(),
+  fontSize: FontSizeSchema.optional(),
   properties: CardPropertiesSchema.optional(),
   labelIds: CardLabelIdsSchema.optional(),
 });
 
 export const ShapeElementSchema = z.object({
-  ...boxFields,
+  ...spatialFields,
+  color: ColorTokenSchema,
   type: z.literal('shape'),
   shape: ShapeKindSchema,
-  text: z.string(),
+  text: RichTextSchema,
+  fillStyle: FillStyleSchema.optional(),
+  borderStyle: BorderStyleSchema.optional(),
+  borderColor: ColorTokenSchema.optional(),
+  textAlign: TextAlignSchema.optional(),
+  fontSize: FontSizeSchema.optional(),
   properties: CardPropertiesSchema.optional(),
   labelIds: CardLabelIdsSchema.optional(),
 });
 
 export const TextElementSchema = z.object({
-  ...boxFields,
+  ...spatialFields,
+  color: ColorTokenSchema,
   type: z.literal('text'),
-  text: z.string(),
+  text: RichTextSchema,
   fontSize: FontSizeSchema,
+  textAlign: TextAlignSchema.optional(),
 });
 
 export const SectionElementSchema = z.object({
-  ...boxFields,
+  ...spatialFields,
+  color: ColorTokenSchema,
   type: z.literal('section'),
   title: z.string(),
 });
@@ -119,8 +158,11 @@ export const SectionElementSchema = z.object({
 export const ConnectorElementSchema = z.object({
   id: ElementIdSchema,
   type: z.literal('connector'),
-  fromId: ElementIdSchema,
-  toId: ElementIdSchema,
+  start: ConnectorEndpointSchema,
+  end: ConnectorEndpointSchema,
+  routing: ConnectorRoutingSchema,
+  strokeStyle: StrokeStyleSchema,
+  strokeWidth: StrokeWidthSchema,
   label,
   startHead: ConnectorHeadSchema,
   endHead: ConnectorHeadSchema,
@@ -140,6 +182,17 @@ export const BoardElementSchema = z.discriminatedUnion('type', [
 export type ColorToken = z.infer<typeof ColorTokenSchema>;
 export type ShapeKind = z.infer<typeof ShapeKindSchema>;
 export type FontSize = z.infer<typeof FontSizeSchema>;
+export type AnchorSide = z.infer<typeof AnchorSideSchema>;
+export type ConnectorRouting = z.infer<typeof ConnectorRoutingSchema>;
+export type StrokeStyle = z.infer<typeof StrokeStyleSchema>;
+export type StrokeWidth = z.infer<typeof StrokeWidthSchema>;
+export type ConnectorHead = z.infer<typeof ConnectorHeadSchema>;
+export type FillStyle = z.infer<typeof FillStyleSchema>;
+export type BorderStyle = z.infer<typeof BorderStyleSchema>;
+export type TextAlign = z.infer<typeof TextAlignSchema>;
+export type BoxConnectorEndpoint = z.infer<typeof BoxConnectorEndpointSchema>;
+export type PointConnectorEndpoint = z.infer<typeof PointConnectorEndpointSchema>;
+export type ConnectorEndpoint = z.infer<typeof ConnectorEndpointSchema>;
 export type PropertyType = z.infer<typeof PropertyTypeSchema>;
 export type PropertyDefinition = z.infer<typeof PropertyDefinitionSchema>;
 export type PropertyValue = z.infer<typeof PropertyValueSchema>;
@@ -149,6 +202,7 @@ export type CardPropertiesPatch = z.infer<typeof CardPropertiesPatchSchema>;
 export type LabelDefinition = z.infer<typeof LabelDefinitionSchema>;
 export type StickyElement = z.infer<typeof StickyElementSchema>;
 export type ShapeElement = z.infer<typeof ShapeElementSchema>;
+export type TextElement = z.infer<typeof TextElementSchema>;
 export type SectionElement = z.infer<typeof SectionElementSchema>;
 export type ConnectorElement = z.infer<typeof ConnectorElementSchema>;
 export type BoardElement = z.infer<typeof BoardElementSchema>;
@@ -157,10 +211,27 @@ export type ElementType = BoardElement['type'];
 export type BoxElement = Exclude<BoardElement, ConnectorElement>;
 /** Elements that can hold custom property values and labels. */
 export type CardElement = StickyElement | ShapeElement;
+/** Elements whose body holds canonical RichText. */
+export type RichTextElement = StickyElement | ShapeElement | TextElement;
 export type BoardElements = Record<string, BoardElement>;
+
+export function isBox(element: BoardElement): element is BoxElement {
+  return element.type !== 'connector';
+}
 
 export function isCard(el: BoardElement): el is CardElement {
   return el.type === 'sticky' || el.type === 'shape';
+}
+
+export function isRichTextElement(el: BoardElement): el is RichTextElement {
+  return el.type === 'sticky' || el.type === 'shape' || el.type === 'text';
+}
+
+export function connectorBoxIds(edge: ConnectorElement): string[] {
+  const ids: string[] = [];
+  if (edge.start.kind === 'box') ids.push(edge.start.id);
+  if (edge.end.kind === 'box') ids.push(edge.end.id);
+  return ids;
 }
 
 /** Own-property lookup, so ids such as `constructor` never resolve to `Object.prototype`. */
@@ -194,12 +265,14 @@ export function findReferenceProblem(
   element: BoardElement,
 ): { code: BoardOperationErrorCode; message: string } | null {
   if (element.type === 'connector') {
-    for (const field of ['fromId', 'toId'] as const) {
-      const target = getElement(elements, element[field]);
+    for (const field of ['start', 'end'] as const) {
+      const endpoint = element[field];
+      if (endpoint.kind !== 'box') continue;
+      const target = getElement(elements, endpoint.id);
       if (!target)
-        return { code: 'NOT_FOUND', message: `${field} "${element[field]}" does not exist` };
+        return { code: 'NOT_FOUND', message: `${field} "${endpoint.id}" does not exist` };
       if (target.type === 'connector') {
-        return { code: 'INVALID', message: `${field} "${element[field]}" is a connector` };
+        return { code: 'INVALID', message: `${field} "${endpoint.id}" is a connector` };
       }
     }
   }
@@ -240,13 +313,13 @@ export function findPropertyValueProblem(
 
 export const BoardDocumentSchema = z
   .object({
-    version: z.literal(1),
+    version: z.literal(BOARD_SCHEMA_VERSION),
     id: BoardIdSchema,
     title: z.string(),
     project: z.string().optional(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
-    /** Monotonically increasing write counter. Absent on legacy v1 files (treated as 1 via `getBoardRevision`). */
+    /** Monotonically increasing write counter. */
     revision: z.number().int().positive().optional(),
     /** Absent on boards that never defined a property. Read it with `getBoardProperties`. */
     properties: z.array(PropertyDefinitionSchema).optional(),

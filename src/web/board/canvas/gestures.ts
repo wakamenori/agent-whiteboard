@@ -1,17 +1,27 @@
 import {
+  connectorBoxIds,
   estimateElementSize,
   getElement,
   isBox,
+  translateConnectorPoints,
   type BoardElement,
   type BoardElements,
   type BoardOperation,
   type BoxElement,
+  type ConnectorElement,
   type Point,
   type ShapeKind,
   type Size,
   type UpsertElementInput,
 } from '../../../shared';
-import { adopt, expanded, membershipOperations, outerParent, resize } from './actions';
+import {
+  adopt,
+  expanded,
+  hasPointEndpoint,
+  membershipOperations,
+  outerParent,
+  resize,
+} from './actions';
 import { bounds, connection, getBox, sectionAt, snapTarget, type Rect } from './geometry';
 import { resolveShortcut, type Shortcut, type ShortcutKeyEvent, type Tool } from './shortcuts';
 
@@ -20,7 +30,7 @@ type GestureStart = { pointer: number; start: Point };
 export type Gesture = GestureStart &
   (
     | { type: 'pan'; initial: Point & { zoom: number } }
-    | { type: 'move'; boxes: BoxElement[] }
+    | { type: 'move'; boxes: BoxElement[]; connectors: ConnectorElement[] }
     | { type: 'resize'; box: BoxElement; corner: string }
     | { type: 'marquee'; keep: string[] }
     | { type: 'link'; box: BoxElement }
@@ -40,8 +50,17 @@ export function computePinch(
 
 export interface NudgeSession {
   readonly boxes: BoxElement[];
+  readonly connectors: ConnectorElement[];
   readonly x: number;
   readonly y: number;
+}
+
+function collectMovableSelection(elements: BoardElements, selected: BoardElement[]) {
+  const all = expanded(adopt(elements, selected), selected);
+  return {
+    boxes: all.filter(isBox),
+    connectors: all.filter(hasPointEndpoint),
+  };
 }
 
 export function stepNudgeSession(
@@ -52,14 +71,22 @@ export function stepNudgeSession(
   dy: number,
 ): { session: NudgeSession; preview: BoardElements } {
   const base = current ?? {
-    boxes: expanded(adopt(elements, selected), selected).filter(isBox),
+    ...collectMovableSelection(elements, selected),
     x: 0,
     y: 0,
   };
-  const session: NudgeSession = { boxes: base.boxes, x: base.x + dx, y: base.y + dy };
+  const session: NudgeSession = {
+    boxes: base.boxes,
+    connectors: base.connectors,
+    x: base.x + dx,
+    y: base.y + dy,
+  };
   const preview: BoardElements = {};
   for (const e of session.boxes) {
     preview[e.id] = { ...e, x: e.x + session.x, y: e.y + session.y };
+  }
+  for (const c of session.connectors) {
+    preview[c.id] = translateConnectorPoints(c, session.x, session.y);
   }
   return { session, preview };
 }
@@ -100,8 +127,9 @@ export function collectSelectionZoomTargets(
 ): BoardElements {
   const targets: BoardElements = {};
   for (const e of selected) {
-    const ids = e.type === 'connector' ? [e.fromId, e.toId] : [e.id];
-    for (const id of ids) {
+    targets[e.id] = e;
+    const refIds = e.type === 'connector' ? connectorBoxIds(e) : [];
+    for (const id of refIds) {
       const box = getBox(elements, id);
       if (box) targets[id] = box;
     }
@@ -232,7 +260,7 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
     gesture: {
       ...base,
       type: 'move',
-      boxes: expanded(adopt(ctx.elements, activeSelected), activeSelected).filter(isBox),
+      ...collectMovableSelection(ctx.elements, activeSelected),
     },
   };
 }
@@ -289,6 +317,9 @@ export function resolveGestureMovePlan(input: {
   if (action.type === 'move') {
     const moved: BoardElements = {};
     for (const e of action.boxes) moved[e.id] = { ...e, x: e.x + delta.x, y: e.y + delta.y };
+    for (const c of action.connectors) {
+      moved[c.id] = translateConnectorPoints(c, delta.x, delta.y);
+    }
     return { kind: 'preview', preview: moved };
   }
   if (action.type === 'marquee') {
@@ -351,7 +382,7 @@ export function resolveCanvasKeyIntent(input: {
   if (hasGesture) return { kind: 'ignore', flushNudge };
   if (shortcut) {
     if (shortcut.type !== 'nudge') return { kind: 'shortcut', flushNudge, shortcut };
-    return selected.some(isBox)
+    return selected.some((e) => isBox(e) || hasPointEndpoint(e))
       ? { kind: 'shortcut', flushNudge, shortcut, trackArrowKey: key }
       : { kind: 'ignore', flushNudge };
   }

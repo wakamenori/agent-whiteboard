@@ -8,6 +8,7 @@ import {
   type BoardElements,
   type CardElement,
   type CardPropertiesPatch,
+  type ConnectorEndpoint,
   type ElementPatch,
   type LabelDefinition,
   type PropertyDefinition,
@@ -92,6 +93,40 @@ function applyCardLabelsPatch(
   if (removed.length > 0) patch.removeLabelIds = removed;
 }
 
+const SKIPPED_SCALAR_FIELDS = new Set(['id', 'type', 'properties', 'labelIds']);
+
+function assignScalarPatchField(
+  patch: ElementPatch,
+  field: string,
+  toVal: unknown,
+  elementId: string,
+  liveWorking: BoardElement,
+  toElements: BoardElements,
+  workingElements: BoardElements,
+): void {
+  if (field === 'sectionId') {
+    const desiredSectionId = resolveSurvivingSectionId(
+      (toVal as string | null) ?? null,
+      toElements,
+      workingElements,
+      elementId,
+    );
+    if (!deepEqual(normalizeScalarField(liveWorking, 'sectionId'), desiredSectionId)) {
+      patch.sectionId = desiredSectionId;
+    }
+    return;
+  }
+  if (field === 'start' || field === 'end') {
+    if (isValidConnectorEndpoint(workingElements, toVal as ConnectorEndpoint)) {
+      Object.assign(patch, { [field]: toVal });
+    }
+    return;
+  }
+  if (toVal !== undefined || field === 'borderColor') {
+    Object.assign(patch, { [field]: toVal });
+  }
+}
+
 function applyScalarFieldDiffs(
   patch: ElementPatch,
   old: BoardElement,
@@ -103,9 +138,7 @@ function applyScalarFieldDiffs(
   workingElements: BoardElements,
 ): void {
   for (const field of new Set([...Object.keys(old), ...Object.keys(element)])) {
-    if (field === 'id' || field === 'type' || field === 'properties' || field === 'labelIds') {
-      continue;
-    }
+    if (SKIPPED_SCALAR_FIELDS.has(field)) continue;
     const oldVal = normalizeScalarField(old, field);
     const toVal = normalizeScalarField(element, field);
     if (deepEqual(oldVal, toVal) || deepEqual(normalizeScalarField(liveWorking, field), toVal)) {
@@ -119,22 +152,15 @@ function applyScalarFieldDiffs(
     ) {
       continue;
     }
-    if (field === 'sectionId') {
-      const desiredSectionId = resolveSurvivingSectionId(
-        (toVal as string | null) ?? null,
-        toElements,
-        workingElements,
-        element.id,
-      );
-      if (!deepEqual(normalizeScalarField(liveWorking, 'sectionId'), desiredSectionId)) {
-        patch.sectionId = desiredSectionId;
-      }
-    } else if (
-      (field !== 'fromId' && field !== 'toId') ||
-      isValidConnectorEndpoint(workingElements, toVal as string)
-    ) {
-      Object.assign(patch, { [field]: toVal });
-    }
+    assignScalarPatchField(
+      patch,
+      field,
+      toVal,
+      element.id,
+      liveWorking,
+      toElements,
+      workingElements,
+    );
   }
 }
 

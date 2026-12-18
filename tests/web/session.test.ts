@@ -11,6 +11,7 @@ import {
   getBoardRevision,
   isCard,
   propertyValue,
+  richTextEqual,
   type BoardDocument,
   type BoardElement,
   type BoardOperation,
@@ -26,12 +27,18 @@ function normalizeElementsForComparison(
 ): Record<string, BoardElement> {
   const normalized: Record<string, BoardElement> = {};
   for (const [id, el] of Object.entries(elements)) {
-    if (el.type === 'connector' && el.label === '') {
-      const { label: _empty, ...rest } = el;
-      normalized[id] = { ...rest, sectionId: el.sectionId ?? null };
-    } else {
-      normalized[id] = { ...el, sectionId: el.sectionId ?? null };
+    const copy: Record<string, unknown> = { ...el, sectionId: el.sectionId ?? null };
+    if (el.type === 'connector' && !el.label) delete copy.label;
+    if (el.type === 'shape') {
+      if (el.fillStyle === 'solid') delete copy.fillStyle;
+      if (el.borderStyle === 'solid') delete copy.borderStyle;
     }
+    if (el.type === 'sticky' || el.type === 'shape') {
+      if (el.textAlign === 'center') delete copy.textAlign;
+      if (el.fontSize === 'md') delete copy.fontSize;
+    }
+    if (el.type === 'text' && el.textAlign === 'left') delete copy.textAlign;
+    normalized[id] = copy as BoardElement;
   }
   return normalized;
 }
@@ -192,7 +199,15 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
       { op: 'upsert', element: { id: 'n1', type: 'sticky', text: 'Draft' } },
     ]).board;
     const liveWithConnector = applyOperations(after, [
-      { op: 'upsert', element: { id: 'c_agent', type: 'connector', fromId: 'anchor', toId: 'n1' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'c_agent',
+          type: 'connector',
+          start: { kind: 'box', id: 'anchor' },
+          end: { kind: 'box', id: 'n1' },
+        },
+      },
     ]).board;
 
     const merged = applyOperations(
@@ -268,16 +283,27 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
     const before = applyOperations(createBoardDocument({ title: 'Repoint' }), [
       { op: 'upsert', element: { id: 'a', type: 'shape', text: 'A' } },
       { op: 'upsert', element: { id: 'b', type: 'shape', text: 'B' } },
-      { op: 'upsert', element: { id: 'c', type: 'connector', fromId: 'a', toId: 'b' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'c',
+          type: 'connector',
+          start: { kind: 'box', id: 'a' },
+          end: { kind: 'box', id: 'b' },
+        },
+      },
     ]).board;
     const after = applyOperations(before, [
       { op: 'upsert', element: { id: 'n1', type: 'sticky', text: 'New target' } },
-      { op: 'update', id: 'c', patch: { toId: 'n1' } },
+      { op: 'update', id: 'c', patch: { end: { kind: 'box', id: 'n1' } } },
     ]).board;
 
     const undone = applyOperations(after, restore(after, before, after)).board;
     expect(undone.elements.n1).toBeUndefined();
-    expect(undone.elements.c).toMatchObject({ fromId: 'a', toId: 'b' });
+    expect(undone.elements.c).toMatchObject({
+      start: { kind: 'box', id: 'a' },
+      end: { kind: 'box', id: 'b' },
+    });
   });
 
   it('restores same-ID type replacements and property type redefinitions in a single batch', () => {
@@ -288,7 +314,15 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
         element: { id: 'e1', type: 'shape', text: 'Box', properties: { p1: 42 } },
       },
       { op: 'upsert', element: { id: 'e2', type: 'sticky', text: 'Peer' } },
-      { op: 'upsert', element: { id: 'c1', type: 'connector', fromId: 'e1', toId: 'e2' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'c1',
+          type: 'connector',
+          start: { kind: 'box', id: 'e1' },
+          end: { kind: 'box', id: 'e2' },
+        },
+      },
     ]).board;
 
     const after = applyOperations(before, [
@@ -323,7 +357,15 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
       { op: 'delete', id: 'x' },
       { op: 'delete', id: 'y' },
       { op: 'upsert', element: { id: 'y', type: 'shape', text: 'Replaced Y' } },
-      { op: 'upsert', element: { id: 'x', type: 'connector', fromId: 'y', toId: 'z' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'x',
+          type: 'connector',
+          start: { kind: 'box', id: 'y' },
+          end: { kind: 'box', id: 'z' },
+        },
+      },
     ]).board;
     const swapUndone = applyOperations(
       swapAfter,
@@ -537,8 +579,8 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
             'text' in currentEl &&
             'text' in afterEl &&
             'text' in mergedEl &&
-            currentEl.text !== afterEl.text &&
-            mergedEl.text !== currentEl.text
+            !richTextEqual(currentEl.text, afterEl.text) &&
+            !richTextEqual(mergedEl.text, currentEl.text)
           ) {
             violations.push(`text overwritten on ${id}`);
           }
