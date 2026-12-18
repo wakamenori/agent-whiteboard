@@ -100,6 +100,7 @@ describe('SKILL.md and package version contract', () => {
       'apply',
       'layout',
       'open',
+      'screenshot',
       'delete',
       'serve',
     ];

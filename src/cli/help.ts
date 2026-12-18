@@ -79,6 +79,22 @@ wb get --focused
   open: `wb open <boardId>
   Show a board in the browser.
   Prints {"url"}`,
+  screenshot: `wb screenshot <boardId> [options]
+wb screenshot --focused [options]
+  Render a board (or a region of it) in headless Chrome/Chromium and save a PNG.
+  Region flags (pick at most one; defaults to the whole board):
+    --section <id>       a section and its children
+    --ids <a,b,...>      specific element ids (connectors include their endpoints)
+    --rect <x,y,w,h>     an explicit world-coordinate rectangle
+    --selected           the user's current browser selection
+  Output flags:
+    --padding <n>        world-pixel margin around the region (default 40; 0 for --rect)
+    --width <n>          viewport width in CSS pixels (64-4096)
+    --height <n>         viewport height in CSS pixels (64-4096)
+    --scale <n>          device scale factor (0.5-3, default 2)
+    -o, --out <path>     output PNG path (defaults to a temp file)
+    --chrome-path <path> path to Chrome/Chromium (or set WB_CHROME_PATH)
+  Prints {"path","boardId","width","height","scale","region":{"x","y","width","height"}}`,
 };
 
 const GLOBAL_HELP = `Every command but "serve" starts a background server if none is running. It logs to
@@ -87,6 +103,7 @@ const GLOBAL_HELP = `Every command but "serve" starts a background server if non
   WB_PORT         server port (default ${DEFAULT_PORT}; falls back to a free port when unset)
   WB_DATA_DIR     where boards are stored (default ~/.agent-whiteboard)
   WB_SERVER_URL   use the server at this URL and never start one
+  WB_CHROME_PATH  Chrome/Chromium executable used by "wb screenshot"
 
 Results are JSON on stdout. Errors are {"error":"..."} on stderr with exit code 1, or 2 for wrong usage.`;
 
