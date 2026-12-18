@@ -33,7 +33,7 @@ import {
   type ColorToken,
   type ElementType,
 } from './schema';
-import { estimateElementSize, type Size } from './sizing';
+import { estimateElementSize, resolveLabelNames, type Size } from './sizing';
 
 type BoxInput = Exclude<UpsertElementInput, { type: 'connector' }>;
 type ConnectorInput = Extract<UpsertElementInput, { type: 'connector' }>;
@@ -125,7 +125,7 @@ function createBox(
   input: BoxInput,
   definitions: BoardDefinitions,
 ): BoxElement {
-  const size = inputSize(input);
+  const size = inputSize(input, definitions);
   const placed =
     input.x === undefined || input.y === undefined
       ? findNonOverlappingPosition({ elements }, size.width, size.height, input.sectionId)
@@ -168,7 +168,11 @@ function createBox(
   }
 }
 
-function inputSize(input: BoxInput): Size {
+function inputSize(input: BoxInput, definitions: BoardDefinitions): Size {
+  const labelNames =
+    input.type === 'sticky' || input.type === 'shape'
+      ? resolveLabelNames(getBoardLabels(definitions), input.labelIds)
+      : undefined;
   const estimated = estimateElementSize(
     input.type,
     input.type === 'section' ? input.title : (input.text ?? ''),
@@ -176,6 +180,7 @@ function inputSize(input: BoxInput): Size {
       width: input.width,
       shape: input.type === 'shape' ? input.shape : undefined,
       fontSize: input.type === 'text' ? input.fontSize : undefined,
+      labelNames,
     },
   );
   return { width: estimated.width, height: input.height ?? estimated.height };
@@ -234,7 +239,7 @@ export function updateElement(
   // Parsing drops `addLabelIds` and `removeLabelIds`, which are not element fields.
   const updated = BoardElementSchema.parse(next);
   assertReferences(elements, updated);
-  const fitted = fitToText(current, updated, patch);
+  const fitted = fitToText(current, updated, patch, definitions);
   let result: BoardElements = { ...elements, [current.id]: fitted };
 
   if (fitted !== updated) result = growAncestorSections(result, current.id);
@@ -256,6 +261,7 @@ function fitToText(
   current: BoardElement,
   updated: BoardElement,
   patch: ElementPatch,
+  definitions: BoardDefinitions,
 ): BoardElement {
   if (!isBox(updated) || updated.type === 'section' || !hasTextMetricsChanged(current, updated)) {
     return updated;
@@ -264,6 +270,9 @@ function fitToText(
   const options = {
     shape: updated.type === 'shape' ? updated.shape : undefined,
     fontSize: updated.type === 'text' ? updated.fontSize : undefined,
+    labelNames: isCard(updated)
+      ? resolveLabelNames(getBoardLabels(definitions), updated.labelIds)
+      : undefined,
   };
   // Plain text has no visible box, so it widens before wrapping. Other boxes keep the width the user sees.
   const width =

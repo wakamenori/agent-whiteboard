@@ -8,6 +8,7 @@ import {
   createBoardDocument,
   CreateBoardInputSchema,
   estimateElementSize,
+  findTextOverflows,
   LINE_HEIGHT,
   toBoardSummary,
   WsClientMessageSchema,
@@ -260,6 +261,70 @@ describe('estimateElementSize', () => {
       estimateElementSize('shape', '承認されましたか？', { shape });
     expect(size('diamond').width).toBeGreaterThan(size('rectangle').width);
     expect(size('diamond').height).toBeGreaterThan(size('rectangle').height);
+  });
+
+  it('measures uppercase Latin wider than lowercase and respects Japanese kinsoku wrapping', () => {
+    expect(estimateElementSize('text', 'ABCDEF').width).toBeGreaterThan(
+      estimateElementSize('text', 'abcdef').width,
+    );
+    // Keeping closing punctuation attached to the preceding character forces an earlier wrap
+    // instead of letting `）` start a line on its own.
+    const single = estimateElementSize('text', '高（不確実）', { fontSize: 'sm' });
+    const wrapped = estimateElementSize('text', '高（不確実）', {
+      fontSize: 'sm',
+      width: single.width - 10,
+    });
+    expect(wrapped.height).toBeGreaterThan(single.height);
+  });
+});
+
+describe('findTextOverflows', () => {
+  it('flags undersized text, shape, and sticky boxes including labeled cards and respects ids', () => {
+    const plainHeight = estimateElementSize('shape', '本文', { width: 160 }).height;
+    const board = boardWith(
+      { op: 'defineLabel', label: { id: 'p1', name: '最優先タスク', color: 'pink' } },
+      { op: 'defineLabel', label: { id: 'p2', name: '要レビュー', color: 'orange' } },
+      section('sec'),
+      {
+        op: 'upsert',
+        element: {
+          id: 'txt',
+          type: 'text',
+          text: '▲ 不確実性 U：高（不確実）',
+          fontSize: 'sm',
+          width: 220,
+          height: 24,
+        },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'shp',
+          type: 'shape',
+          text: '本文',
+          width: 160,
+          height: plainHeight,
+          labelIds: ['p1', 'p2'],
+        },
+      },
+      sticky('stk', { text: '長い説明文です。'.repeat(12), width: 180, height: 60 }),
+      sticky('ok', { text: 'ちょうど収まるテキスト', labelIds: ['p1'] }),
+    );
+
+    const allWarnings = findTextOverflows(board);
+    expect(allWarnings.map((w) => w.id)).toEqual(['txt', 'shp', 'stk']);
+    for (const warning of allWarnings) {
+      expect(warning.code).toBe('TEXT_OVERFLOW');
+      expect(warning.suggestedHeight).toBeGreaterThan(warning.currentHeight);
+    }
+
+    expect(findTextOverflows(board, ['ok', 'sec', 'missing'])).toEqual([]);
+    expect(findTextOverflows(board, ['shp', 'shp'])).toHaveLength(1);
+    expect(findTextOverflows(board, ['shp'])[0]).toMatchObject({
+      id: 'shp',
+      code: 'TEXT_OVERFLOW',
+      currentHeight: plainHeight,
+    });
   });
 });
 

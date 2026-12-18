@@ -9,6 +9,7 @@ import {
   BoardStateResponseSchema,
   CreateBoardResponseSchema,
   DeleteBoardResponseSchema,
+  findTextOverflows,
   ListBoardsResponseSchema,
   type BoardSummary,
 } from '../shared/index';
@@ -114,7 +115,8 @@ const commands: Record<string, Command> = {
         ApplyOperationsResponseSchema,
         input,
       );
-      print({ board, createdIds, deletedIds });
+      const warnings = findTextOverflows(board, collectTouchedIds(input, createdIds, deletedIds));
+      print({ board, createdIds, deletedIds, ...(warnings.length > 0 ? { warnings } : {}) });
     },
   },
   layout: {
@@ -290,6 +292,32 @@ function parseJson(source: string): unknown {
   } catch (error) {
     throw new CliError(`operations are not valid JSON: ${(error as Error).message}`);
   }
+}
+
+function collectTouchedIds(
+  input: unknown,
+  createdIds: readonly string[],
+  deletedIds: readonly string[],
+): Set<string> {
+  const deleted = new Set(deletedIds);
+  const touched = new Set<string>();
+  const add = (id: unknown) => {
+    if (typeof id === 'string' && !deleted.has(id)) touched.add(id);
+  };
+  for (const id of createdIds) add(id);
+  const operations =
+    typeof input === 'object' && input !== null && 'operations' in input
+      ? (input as { operations?: unknown }).operations
+      : undefined;
+  if (Array.isArray(operations)) {
+    for (const op of operations) {
+      if (typeof op !== 'object' || op === null || !('op' in op)) continue;
+      const record = op as { op?: unknown; id?: unknown; element?: { id?: unknown } };
+      if (record.op === 'upsert') add(record.element?.id);
+      else if (record.op === 'update') add(record.id);
+    }
+  }
+  return touched;
 }
 
 function boardPath(boardId: string): string {

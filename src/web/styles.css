@@ -665,7 +665,7 @@ dialog input {
   padding: 6px 16px 12px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: safe center;
 }
 .sticky.has-labels .content {
   justify-content: flex-start;

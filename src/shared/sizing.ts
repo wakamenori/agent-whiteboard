@@ -1,4 +1,13 @@
-import type { BoxElement, FontSize, ShapeKind } from './schema';
+import {
+  getBoardLabels,
+  getElement,
+  isCard,
+  type BoardDocument,
+  type BoxElement,
+  type FontSize,
+  type LabelDefinition,
+  type ShapeKind,
+} from './schema';
 
 export interface Size {
   width: number;
@@ -53,9 +62,23 @@ const COMBINING_MARK = /^\p{M}$/u;
 const FULL_WIDTH =
   /[\u1100-\u115F\u2190-\u27BF\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF01-\uFF60\uFFE0-\uFFE6\u{1F000}-\u{1FAFF}\u{20000}-\u{3FFFD}]/u;
 
-/** Full-width characters take one em, narrow ones about half of that. */
+const UPPER_ASCII = /^[A-Z]$/;
+const KINSOKU_NO_START = /^[」』）】〉》〕］｝、。，．・：；！？ー]$/;
+const KINSOKU_NO_END = /^[「『（【〈《〔［｛]$/;
+
+/** Full-width characters take one em, uppercase Latin slightly wider than narrow lowercase. */
 const FULL_WIDTH_EM = 1.1;
+const UPPER_ASCII_EM = 0.65;
 const NARROW_EM = FULL_WIDTH_EM / 2;
+
+/** Metrics mirroring `.card-labels` and `.label-pill` in `styles.css`. */
+const LABEL_BLOCK_PADDING_TOP = 8;
+const LABEL_BLOCK_PADDING_X = 24;
+const LABEL_BLOCK_GAP = 4;
+const LABEL_MIN_LINE_WIDTH = 40;
+const LABEL_PILL_FONT_PX = 11;
+const LABEL_PILL_ROW_HEIGHT = 22;
+const LABEL_PILL_CHROME_X = 28;
 
 function isZeroWidthCodePoint(char: string): boolean {
   const code = char.codePointAt(0);
@@ -70,19 +93,21 @@ function measureEm(text: string): number {
   let em = 0;
   for (const char of text) {
     if (isZeroWidthCodePoint(char)) continue;
-    em += FULL_WIDTH.test(char) ? FULL_WIDTH_EM : NARROW_EM;
+    if (FULL_WIDTH.test(char)) em += FULL_WIDTH_EM;
+    else if (UPPER_ASCII.test(char)) em += UPPER_ASCII_EM;
+    else em += NARROW_EM;
   }
   return em;
 }
 
-/** Splits into units that must not be broken: whitespace runs, single full-width characters, and words. */
+/** Splits into units that must not be broken: whitespace runs, kinsoku-bound full-width characters, and words. */
 function tokenize(line: string): string[] {
-  const tokens: string[] = [];
+  const raw: string[] = [];
   let word = '';
   let space = '';
   const flush = () => {
-    if (word) tokens.push(word);
-    if (space) tokens.push(space);
+    if (word) raw.push(word);
+    if (space) raw.push(space);
     word = '';
     space = '';
   };
@@ -92,13 +117,45 @@ function tokenize(line: string): string[] {
       space += char;
     } else if (FULL_WIDTH.test(char)) {
       flush();
-      tokens.push(char);
+      raw.push(char);
     } else {
       if (space) flush();
       word += char;
     }
   }
   flush();
+
+  const tokens: string[] = [];
+  let pendingPrefix = '';
+  for (const token of raw) {
+    if (KINSOKU_NO_END.test(token)) {
+      pendingPrefix += token;
+      continue;
+    }
+    if (KINSOKU_NO_START.test(token)) {
+      const prev = tokens.at(-1);
+      if (pendingPrefix) {
+        tokens.push(pendingPrefix + token);
+        pendingPrefix = '';
+      } else if (prev !== undefined && prev.trim() !== '') {
+        tokens[tokens.length - 1] = prev + token;
+      } else {
+        tokens.push(token);
+      }
+      continue;
+    }
+    if (pendingPrefix) {
+      if (token.trim() === '') {
+        pendingPrefix += token;
+      } else {
+        tokens.push(pendingPrefix + token);
+        pendingPrefix = '';
+      }
+    } else {
+      tokens.push(token);
+    }
+  }
+  if (pendingPrefix) tokens.push(pendingPrefix);
   return tokens;
 }
 
@@ -145,6 +202,26 @@ export interface EstimateSizeOptions {
   shape?: ShapeKind;
   /** Keep this outer width and only derive the height. */
   width?: number;
+  /** Label names rendered above the card text (`sticky` and `shape` only). */
+  labelNames?: string[];
+}
+
+/** Estimated height of the wrapped `.card-labels` block for `labelNames` inside `availableWidth`. */
+export function estimateLabelBlockHeight(labelNames: string[], availableWidth: number): number {
+  if (labelNames.length === 0) return 0;
+  const maxRowWidth = Math.max(LABEL_MIN_LINE_WIDTH, availableWidth - LABEL_BLOCK_PADDING_X);
+  let rows = 1;
+  let rowWidth = 0;
+  for (const name of labelNames) {
+    const pillWidth = measureText(name, LABEL_PILL_FONT_PX).width + LABEL_PILL_CHROME_X;
+    if (rowWidth > 0 && rowWidth + LABEL_BLOCK_GAP + pillWidth > maxRowWidth) {
+      rows += 1;
+      rowWidth = pillWidth;
+    } else {
+      rowWidth = rowWidth === 0 ? pillWidth : rowWidth + LABEL_BLOCK_GAP + pillWidth;
+    }
+  }
+  return LABEL_BLOCK_PADDING_TOP + rows * LABEL_PILL_ROW_HEIGHT + (rows - 1) * LABEL_BLOCK_GAP;
 }
 
 /** Outer size that fits `text` (the title, for a section) inside an element of `type`. */
@@ -167,10 +244,80 @@ export function estimateElementSize(
     (options.width === undefined ? metrics.maxWidth : options.width / factor) - metrics.padding * 2;
   const content = measureText(text, metrics.fontPx, innerMaxWidth);
   const outer = (inner: number) => Math.ceil((inner + metrics.padding * 2) * factor);
+  const width = options.width ?? Math.max(metrics.minWidth, outer(content.width));
+  const labelHeight =
+    type !== 'text' && options.labelNames?.length
+      ? estimateLabelBlockHeight(options.labelNames, width / factor)
+      : 0;
   return {
-    width: options.width ?? Math.max(metrics.minWidth, outer(content.width)),
-    height: Math.max(metrics.minHeight, outer(content.height)),
+    width,
+    height: Math.max(metrics.minHeight, outer(content.height + labelHeight)),
   };
+}
+
+export interface TextOverflowWarning {
+  id: string;
+  code: 'TEXT_OVERFLOW';
+  currentHeight: number;
+  suggestedHeight: number;
+}
+
+export function resolveLabelNames(
+  definitions: readonly LabelDefinition[],
+  labelIds: readonly string[] | undefined,
+): string[] | undefined {
+  if (!labelIds?.length) return undefined;
+  const byId = new Map(definitions.map((label) => [label.id, label.name]));
+  return labelNamesFromMap(byId, labelIds);
+}
+
+function labelNamesFromMap(
+  byId: ReadonlyMap<string, string>,
+  labelIds: readonly string[] | undefined,
+): string[] | undefined {
+  if (!labelIds?.length) return undefined;
+  const names: string[] = [];
+  for (const id of new Set(labelIds)) {
+    const name = byId.get(id);
+    if (name !== undefined) names.push(name);
+  }
+  return names.length > 0 ? names : undefined;
+}
+
+/** Finds `sticky`, `shape`, and `text` elements whose `height` is smaller than their estimated fit. */
+export function findTextOverflows(
+  board: BoardDocument,
+  ids?: Iterable<string>,
+): TextOverflowWarning[] {
+  const candidates = ids
+    ? [...new Set(ids)].flatMap((id) => {
+        const el = getElement(board.elements, id);
+        return el ? [el] : [];
+      })
+    : Object.values(board.elements);
+
+  const labelById = new Map(getBoardLabels(board).map((label) => [label.id, label.name]));
+  const warnings: TextOverflowWarning[] = [];
+
+  for (const el of candidates) {
+    if (el.type === 'section' || el.type === 'connector') continue;
+    const labelNames = isCard(el) ? labelNamesFromMap(labelById, el.labelIds) : undefined;
+    const suggestedHeight = estimateElementSize(el.type, el.text, {
+      width: el.width,
+      shape: el.type === 'shape' ? el.shape : undefined,
+      fontSize: el.type === 'text' ? el.fontSize : undefined,
+      labelNames,
+    }).height;
+    if (el.height < suggestedHeight) {
+      warnings.push({
+        id: el.id,
+        code: 'TEXT_OVERFLOW',
+        currentHeight: el.height,
+        suggestedHeight,
+      });
+    }
+  }
+  return warnings;
 }
 
 function boxMetrics(type: 'sticky' | 'shape' | 'text', fontSize: FontSize): BoxMetrics {

@@ -231,6 +231,68 @@ describe('resolveEdgeLabelPositions', () => {
       }
     `);
   });
+
+  it('moves a connector label clear of a section header pill', () => {
+    const c1: ConnectorElement = {
+      id: 'c1',
+      type: 'connector',
+      fromId: 'a',
+      toId: 'b',
+      label: '遷移',
+      startHead: 'none',
+      endHead: 'arrow',
+      color: 'gray',
+      sectionId: null,
+      zIndex: 3,
+    };
+    const elements: BoardElements = {
+      sec: {
+        id: 'sec',
+        type: 'section',
+        title: '承認フロー',
+        x: 160,
+        y: 0,
+        width: 320,
+        height: 240,
+        color: 'blue',
+        sectionId: null,
+        zIndex: -999,
+      },
+      a: {
+        id: 'a',
+        type: 'shape',
+        shape: 'rounded',
+        x: 0,
+        y: 0,
+        width: 120,
+        height: 56,
+        text: 'A',
+        color: 'white',
+        sectionId: null,
+        zIndex: 1,
+      },
+      b: {
+        id: 'b',
+        type: 'shape',
+        shape: 'rounded',
+        x: 400,
+        y: 0,
+        width: 120,
+        height: 56,
+        text: 'B',
+        color: 'white',
+        sectionId: null,
+        zIndex: 2,
+      },
+      c1,
+    };
+    const route = connection(elements, c1)!;
+    const pos = resolveEdgeLabelPositions(elements).c1!;
+    expect(pos).not.toEqual(route.mid);
+    // Section header pill occupies y: 11..45 starting at x: 172; label should move out of it.
+    const overlapsPillBand = pos.x >= 172 && pos.x <= 290 && pos.y >= 11 && pos.y <= 45;
+    expect(overlapsPillBand).toBe(false);
+  });
 });
 
 describe('snapTarget', () => {

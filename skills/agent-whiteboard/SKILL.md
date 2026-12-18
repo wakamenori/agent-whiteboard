@@ -21,7 +21,7 @@ Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (de
    - Pass a JSON array of operations (or `{ "operations": [...] }`) via stdin.
    - Always create nodes before connectors that reference them (`fromId`, `toId`).
    - Prefer `layout` (`flow` or `grid`) over computing manual `x`/`y` coordinates so elements never overlap.
-   - Omit `width`/`height` unless fixed dimensions are needed; the engine auto-sizes boxes for both Latin and Japanese text.
+   - Omit `width`/`height` unless fixed dimensions are needed; the engine auto-sizes boxes for both Latin and Japanese text (passing `width` while omitting `height` auto-computes the height for that width). When an explicit `height` is too small for the text or labels, `wb apply` includes `warnings` (`TEXT_OVERFLOW` with `suggestedHeight`).
    - When updating a board the user already arranged by hand, use `upsert`/`update` on specific elements instead of re-running top-level `layout`.
 4. **Visually inspect any region (`wb screenshot`).**
    - Capture the whole board, a section (`--section <id>`), specific elements (`--ids a,b`), the user's selection (`--selected`), or a world-coordinate rectangle (`--rect x,y,w,h`) as a PNG via headless Chrome/Chromium.

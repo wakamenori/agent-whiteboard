@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DEFAULT_PORT } from '../../src/server/app';
 import { readServerInfo, writeServerInfo } from '../../src/server/runtime';
-import type { BoardDocument, BoardSummary } from '../../src/shared';
+import type { BoardDocument, BoardSummary, TextOverflowWarning } from '../../src/shared';
 import { boxes, sticky } from '../shared/helpers';
 import { makeTempDir, startTestServer } from './helpers';
 
@@ -54,6 +54,7 @@ interface CliOutput {
   selectedIds: string[];
   createdIds: string[];
   deletedIds: string[];
+  warnings?: TextOverflowWarning[];
   deleted: boolean;
   url: string;
   opened: boolean;
@@ -130,6 +131,66 @@ describe('wb', () => {
     });
     expect(await wb(['delete', id], { env })).toEqual({ deleted: true, id });
     expect(await wbError(['get', id], { env })).toMatchObject({ exitCode: 1, status: 404 });
+  });
+
+  it('reports TEXT_OVERFLOW warnings on wb apply only for undersized touched elements', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    const { board } = await wb(['create', '--title', 'Overflow'], { env });
+
+    const undersized = await wb(['apply', board.id], {
+      env,
+      stdin: JSON.stringify([
+        {
+          op: 'upsert',
+          element: {
+            id: 'axis',
+            type: 'text',
+            text: '▲ 不確実性 U：高（不確実）',
+            fontSize: 'sm',
+            width: 220,
+            height: 24,
+          },
+        },
+      ]),
+    });
+    expect(undersized.warnings).toEqual([
+      {
+        id: 'axis',
+        code: 'TEXT_OVERFLOW',
+        currentHeight: 24,
+        suggestedHeight: expect.any(Number),
+      },
+    ]);
+    const suggestedHeight = undersized.warnings![0]!.suggestedHeight;
+    expect(suggestedHeight).toBeGreaterThan(24);
+
+    // An unrelated well-sized batch omits warnings even while `axis` remains undersized.
+    const clean = await wb(['apply', board.id], {
+      env,
+      stdin: JSON.stringify([sticky('ok', { text: 'fits cleanly' })]),
+    });
+    expect(clean).not.toHaveProperty('warnings');
+
+    // A batch that fixes an earlier undersized op in a later op omits warnings.
+    const fixedInBatch = await wb(['apply', board.id], {
+      env,
+      stdin: JSON.stringify([
+        {
+          op: 'upsert',
+          element: {
+            id: 'fixed',
+            type: 'text',
+            text: '▲ 不確実性 U：高（不確実）',
+            fontSize: 'sm',
+            width: 220,
+            height: 24,
+          },
+        },
+        { op: 'update', id: 'fixed', patch: { height: suggestedHeight } },
+      ]),
+    });
+    expect(fixedInBatch).not.toHaveProperty('warnings');
   });
 
   it('reads the focused board', async () => {

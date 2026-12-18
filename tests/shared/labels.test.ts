@@ -4,6 +4,7 @@ import {
   ApplyOperationsInputSchema,
   BoardDocumentSchema,
   BoardOperationError,
+  findTextOverflows,
   getBoardLabels,
   isCard,
   type BoardDocument,
@@ -137,6 +138,35 @@ describe('card labels', () => {
       ['d', ['urgent']],
     ]);
   });
+
+  it.each(['sticky', 'shape'] as const)(
+    'reserve vertical space for labels when creating a %s without an explicit height',
+    (type) => {
+      const text = '認証トークンを検証して後段へ転送する処理';
+      const board = apply(
+        boardWith(...labels),
+        { op: 'upsert', element: { id: 'plain', type, text, width: 180 } },
+        {
+          op: 'upsert',
+          element: {
+            id: 'labeled',
+            type,
+            text,
+            width: 180,
+            labelIds: ['bug', 'urgent', 'later'],
+          },
+        },
+      );
+      const plain = element(board, 'plain', type);
+      const labeled = element(board, 'labeled', type);
+      expect(labeled.height).toBeGreaterThan(plain.height);
+      expect(findTextOverflows(board)).toEqual([]);
+
+      const grown = apply(board, update('labeled', { text: `${text}\n${text}` }));
+      expect(element(grown, 'labeled', type).height).toBeGreaterThan(labeled.height);
+      expect(findTextOverflows(grown)).toEqual([]);
+    },
+  );
 
   it.each(['sticky', 'shape'] as const)('change on a %s without changing anything else', (type) => {
     // The text does not fit this size, so any refit would show up as a changed height.

@@ -1,11 +1,15 @@
 import {
+  BODY_FONT_PX,
   isBox,
   LABEL_FONT_PX,
   measureText,
+  SECTION_HEADER_HEIGHT,
+  SECTION_PADDING,
   type BoardElements,
   type BoxElement,
   type ConnectorElement,
   type Point,
+  type SectionElement,
   type Size,
 } from '../../../shared';
 import {
@@ -25,8 +29,22 @@ export { bezierPoint, bounds, center, connection, curve, getBox, type EdgeRoute,
 const LABEL_PAD_X = 20;
 const LABEL_PAD_Y = 10;
 const LABEL_MARGIN = 8;
+const SECTION_HEADER_PILL_HEIGHT = 34;
 const T_CANDIDATES = [0.5, 0.36, 0.64, 0.28, 0.72, 0.42, 0.58, 0.2, 0.8];
 const NORMAL_OFFSETS = [0, 26, -26, 48, -48];
+
+function sectionHeaderRect(section: SectionElement): Rect {
+  const title = section.title || 'Section';
+  return {
+    x: section.x + SECTION_PADDING / 2,
+    y: section.y + (SECTION_HEADER_HEIGHT - SECTION_HEADER_PILL_HEIGHT) / 2,
+    width: Math.min(
+      Math.max(0, section.width - SECTION_PADDING),
+      measureText(title, BODY_FONT_PX).width + 24,
+    ),
+    height: SECTION_HEADER_PILL_HEIGHT,
+  };
+}
 
 function overlapArea(a: Rect, b: Rect, margin = 0): number {
   const ox =
@@ -118,7 +136,11 @@ function labelCost(
  */
 export function resolveEdgeLabelPositions(elements: BoardElements): Record<string, Point> {
   const all = Object.values(elements);
-  const obstacles = all.filter((e): e is BoxElement => isBox(e) && e.type !== 'section');
+  const obstacles: Rect[] = [];
+  for (const el of all) {
+    if (!isBox(el)) continue;
+    obstacles.push(el.type === 'section' ? sectionHeaderRect(el) : el);
+  }
 
   const edges = all
     .filter((e): e is ConnectorElement => e.type === 'connector')
