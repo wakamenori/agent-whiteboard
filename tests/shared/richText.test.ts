@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   applyOperations,
   BoardDocumentSchema,
+  BODY_FONT_PX,
   createBoardDocument,
+  estimateElementSize,
+  LINE_HEIGHT,
+  measureRichText,
+  measureText,
   normalizeRichText,
   plainText,
   resolveFontPx,
@@ -239,5 +244,130 @@ describe('v2 operations, styles, and free-point connectors', () => {
     expect(afterDelete.deletedIds.sort()).toEqual(['a', 'hybrid']);
     expect(afterDelete.board.elements.axis).toBeDefined();
     expect(createBoardDocument({ title: 'V2' }).version).toBe(2);
+  });
+});
+
+describe('measureRichText and formatted element sizing', () => {
+  it('matches measureText strictly for plain string inputs and plain unlisted blocks', () => {
+    const samples = [
+      '',
+      'Hello world',
+      'a\n\nb',
+      'これは「重要」です',
+      '認証サーバーはトークンを検証してからリクエストを後段へ転送します。'.repeat(3),
+    ];
+    for (const sample of samples) {
+      expect(measureRichText(sample, BODY_FONT_PX)).toEqual(measureText(sample, BODY_FONT_PX));
+      expect(measureRichText(sample, BODY_FONT_PX, 200)).toEqual(
+        measureText(sample, BODY_FONT_PX, 200),
+      );
+    }
+    expect(
+      measureRichText([{ runs: ['line 1'] }, { runs: ['line 2'] }], BODY_FONT_PX, 200),
+    ).toEqual(measureText('line 1\nline 2', BODY_FONT_PX, 200));
+    expect(measureRichText([], BODY_FONT_PX)).toEqual(measureText('', BODY_FONT_PX));
+  });
+
+  it('measures bold CJK and inline code runs wider than plain text without splitting across mark boundaries', () => {
+    const plainJa = 'これは「重要」です';
+    const boldJa: RichText = [{ runs: ['これは', { text: '「重要」', bold: true }, 'です'] }];
+    expect(measureRichText(boldJa, BODY_FONT_PX).width).toBeGreaterThan(
+      measureText(plainJa, BODY_FONT_PX).width,
+    );
+
+    // Kinsoku brackets stay bound across a mark boundary (`「` plain + `重` bold, `要` bold + `」` plain).
+    const crossMarkKinsoku: RichText = [
+      { runs: ['これは「', { text: '重要', bold: true }, '」です'] },
+    ];
+    const singleLineWidth = measureRichText(crossMarkKinsoku, BODY_FONT_PX).width;
+    // Wrapping just before the opening bracket should move `「重` together instead of stranding `「`.
+    const wrapped = measureRichText(crossMarkKinsoku, BODY_FONT_PX, singleLineWidth - 10);
+    expect(wrapped.height).toBe(Math.ceil(2 * BODY_FONT_PX * LINE_HEIGHT));
+
+    // A Latin word split across mark boundaries stays one unbroken word token.
+    const splitWord: RichText = [{ runs: ['un', { text: 'break', bold: true }, 'able'] }];
+    const splitWordSize = measureRichText(splitWord, BODY_FONT_PX);
+    // Give enough room for the full word; if it had split at mark boundaries, width would still fit,
+    // so test wrapping with a preceding word: `a unbreakable` at a tight width wraps the whole word to line 2.
+    const withLeadPlain: RichText = [{ runs: ['a ', 'un', { text: 'break', bold: true }, 'able'] }];
+    const wrappedWord = measureRichText(withLeadPlain, BODY_FONT_PX, splitWordSize.width + 2);
+    expect(wrappedWord.height).toBe(Math.ceil(2 * BODY_FONT_PX * LINE_HEIGHT));
+    expect(wrappedWord.width).toBe(splitWordSize.width);
+
+    // Inline code adds horizontal padding compared to plain text.
+    const plainCode = 'Run pnpm check';
+    const richCode: RichText = [{ runs: ['Run ', { text: 'pnpm check', code: true }] }];
+    expect(measureRichText(richCode, BODY_FONT_PX).width).toBeGreaterThan(
+      measureText(plainCode, BODY_FONT_PX).width,
+    );
+    expect(estimateElementSize('text', richCode).width).toBeGreaterThan(
+      estimateElementSize('text', plainCode).width,
+    );
+  });
+
+  it('accounts for bullet/ordered list indents, two-digit ordered markers, soft breaks, and empty blocks', () => {
+    const singleLine = estimateElementSize('shape', 'Release checklist item', { width: 220 });
+    const bulletWithBreak = estimateElementSize(
+      'shape',
+      [
+        {
+          list: 'bullet',
+          runs: ['Release checklist item', { br: true }, 'Second line in same item'],
+        },
+        { list: 'bullet', runs: ['Follow-up item'] },
+      ],
+      { width: 220 },
+    );
+    expect(bulletWithBreak.height).toBeGreaterThan(singleLine.height);
+
+    // List indent contributes to auto-width and reduces available wrap width for fixed-width boxes.
+    const itemText = 'テスト項目の説明テキストです';
+    const plainAuto = estimateElementSize('text', itemText);
+    const bulletAuto = estimateElementSize('text', [{ list: 'bullet', runs: [itemText] }]);
+    expect(bulletAuto.width).toBeGreaterThan(plainAuto.width);
+
+    // At the exact plain-text single-line width, the bullet indent forces wrapping to 2 lines.
+    const bulletWrapped = estimateElementSize('text', [{ list: 'bullet', runs: [itemText] }], {
+      width: plainAuto.width,
+    });
+    expect(bulletWrapped.height).toBeGreaterThan(plainAuto.height);
+
+    // Ordered lists with >= 10 items reserve extra width for the two-digit marker.
+    const nineItems: RichText = Array.from({ length: 9 }, () => ({
+      list: 'ordered' as const,
+      runs: ['item'],
+    }));
+    const tenItems: RichText = Array.from({ length: 10 }, () => ({
+      list: 'ordered' as const,
+      runs: ['item'],
+    }));
+    expect(measureRichText(tenItems, BODY_FONT_PX).width).toBeGreaterThan(
+      measureRichText(nineItems, BODY_FONT_PX).width,
+    );
+
+    // Empty blocks reserve one line height each.
+    const twoBlocks: RichText = [{ runs: [{ text: 'Header', bold: true }] }, { runs: ['Body'] }];
+    const withEmptyBlock: RichText = [
+      { runs: [{ text: 'Header', bold: true }] },
+      { runs: [] },
+      { runs: ['Body'] },
+    ];
+    expect(measureRichText(withEmptyBlock, BODY_FONT_PX).height).toBe(
+      measureRichText(twoBlocks, BODY_FONT_PX).height + Math.ceil(BODY_FONT_PX * LINE_HEIGHT),
+    );
+    expect(estimateElementSize('text', withEmptyBlock).height).toBeGreaterThan(
+      estimateElementSize('text', twoBlocks).height,
+    );
+
+    // Diamond and ellipse shapes inscribe formatted list content with larger outer dimensions.
+    const listCard: RichText = [
+      { runs: [{ text: '判断基準', bold: true }] },
+      { list: 'ordered', runs: ['影響範囲を確認', { br: true }, 'ロールバック手順を用意'] },
+    ];
+    const rectSize = estimateElementSize('shape', listCard, { shape: 'rectangle' });
+    const ellipseSize = estimateElementSize('shape', listCard, { shape: 'ellipse' });
+    const diamondSize = estimateElementSize('shape', listCard, { shape: 'diamond' });
+    expect(ellipseSize.height).toBeGreaterThan(rectSize.height);
+    expect(diamondSize.height).toBeGreaterThan(ellipseSize.height);
   });
 });

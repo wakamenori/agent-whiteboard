@@ -11,6 +11,7 @@ import {
   getElement,
   isBox,
   isCard,
+  isRichTextElement,
   type BoardElement,
   type BoardElements,
   type BoxElement,
@@ -19,6 +20,7 @@ import {
   type Point,
 } from '../../../shared';
 import { palette, resolveBoxVisuals, resolveConnectorStroke } from '../../drawing/palette';
+import { RichTextView } from '../../drawing/RichText';
 import { LabelPill, type Labels } from '../LabelEditor';
 import { content } from './actions';
 import { connection, type Rect } from './geometry';
@@ -74,7 +76,14 @@ function InlineText(props: {
   finish: (text?: string) => void;
 }) {
   return (
-    <Show when={props.editing} fallback={content(props.element)}>
+    <Show
+      when={props.editing}
+      fallback={
+        <Show when={isRichTextElement(props.element)} fallback={content(props.element)}>
+          <RichTextView value={isRichTextElement(props.element) ? props.element.text : ''} />
+        </Show>
+      }
+    >
       <InlineEditor element={props.element} finish={props.finish} />
     </Show>
   );
@@ -86,16 +95,15 @@ interface ItemProps {
   finish: (text?: string) => void;
 }
 
+const DIAMOND_FILL_OPACITY = { solid: 1, soft: 0.32, none: 0 } as const;
+
 export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) {
   const item = () => props.element;
   const cardLabels = createMemo(() => {
     const e = item();
     return isCard(e) && e.labelIds ? e.labelIds.flatMap((id) => props.labels.get(id) ?? []) : [];
   });
-  const shape = () => {
-    const e = item();
-    return e.type === 'shape' ? e.shape : '';
-  };
+  const shape = () => (props.element.type === 'shape' ? props.element.shape : '');
   const visuals = createMemo(() => resolveBoxVisuals(item()));
   const style = createMemo((): JSX.CSSProperties => {
     const e = item();
@@ -140,9 +148,7 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
           <polygon
             points="50,0 100,50 50,100 0,50"
             fill="var(--fill)"
-            fill-opacity={
-              visuals().fillStyle === 'soft' ? 0.32 : visuals().fillStyle === 'none' ? 0 : 1
-            }
+            fill-opacity={DIAMOND_FILL_OPACITY[visuals().fillStyle]}
             stroke={visuals().borderStyle === 'none' ? 'none' : 'var(--border)'}
             stroke-dasharray={visuals().borderStyle === 'dashed' ? '6 4' : undefined}
             vector-effect="non-scaling-stroke"
@@ -155,7 +161,7 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
           <For each={cardLabels()}>{(label) => <LabelPill label={label} />}</For>
         </div>
       </Show>
-      <div class="content">
+      <div class={['content', { 'rich-text': isRichTextElement(item()) }]}>
         <InlineText element={item()} editing={props.editing} finish={props.finish} />
         <Show when={item().type === 'section' && !content(item()) && !props.editing}>Section</Show>
       </div>
@@ -359,12 +365,12 @@ export function GhostWire(props: {
   );
 }
 
-const LINK_HANDLES = [
-  { key: 'n', side: 'top' },
-  { key: 'e', side: 'right' },
-  { key: 's', side: 'bottom' },
-  { key: 'w', side: 'left' },
-] as const;
+const LINK_HANDLES: ReadonlyArray<readonly [string, string]> = [
+  ['n', 'top'],
+  ['e', 'right'],
+  ['s', 'bottom'],
+  ['w', 'left'],
+];
 
 export function SelectionHandles(props: { rect: () => Rect }) {
   return (
@@ -376,13 +382,8 @@ export function SelectionHandles(props: { rect: () => Rect }) {
         {(corner) => <span class={corner} data-handle={corner} />}
       </For>
       <For each={LINK_HANDLES}>
-        {(item) => (
-          <span
-            class={`link-${item.key}`}
-            data-handle="link"
-            data-side={item.side}
-            title="Drag to connect"
-          />
+        {([key, side]) => (
+          <span class={`link-${key}`} data-handle="link" data-side={side} title="Drag to connect" />
         )}
       </For>
     </div>

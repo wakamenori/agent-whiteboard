@@ -1,4 +1,4 @@
-import { plainText, type RichText } from './richText';
+import { plainText, type RichText, type RichTextBlock, type RichTextRun } from './richText';
 import {
   getBoardLabels,
   getElement,
@@ -79,6 +79,12 @@ const FULL_WIDTH_EM = 1.1;
 const UPPER_ASCII_EM = 0.65;
 const NARROW_EM = FULL_WIDTH_EM / 2;
 
+/** Formatted run and list metrics mirroring `.rich-text` in `styles.css`. */
+const BOLD_WIDTH_FACTOR = 1.06;
+const CODE_PADDING_EDGE_EM = 0.3;
+const LIST_INDENT_EM = 1.4;
+const ORDERED_EXTRA_DIGIT_EM = 0.6;
+
 /** Metrics mirroring `.card-labels` and `.label-pill` in `styles.css`. */
 const LABEL_BLOCK_PADDING_TOP = 8;
 const LABEL_BLOCK_PADDING_X = 24;
@@ -87,6 +93,19 @@ const LABEL_MIN_LINE_WIDTH = 40;
 const LABEL_PILL_FONT_PX = 11;
 const LABEL_PILL_ROW_HEIGHT = 22;
 const LABEL_PILL_CHROME_X = 28;
+
+interface MeasuredChar {
+  char: string;
+  em: number;
+}
+interface MeasuredToken {
+  em: number;
+  isSpace: boolean;
+}
+interface RawToken extends MeasuredToken {
+  noEnd: boolean;
+  noStart: boolean;
+}
 
 function isZeroWidthCodePoint(char: string): boolean {
   const code = char.codePointAt(0);
@@ -97,87 +116,127 @@ function isZeroWidthCodePoint(char: string): boolean {
   return COMBINING_MARK.test(char);
 }
 
-function measureEm(text: string): number {
-  let em = 0;
-  for (const char of text) {
-    if (isZeroWidthCodePoint(char)) continue;
-    if (FULL_WIDTH.test(char)) em += FULL_WIDTH_EM;
-    else if (UPPER_ASCII.test(char)) em += UPPER_ASCII_EM;
-    else em += NARROW_EM;
-  }
-  return em;
+function charEm(char: string): number {
+  if (isZeroWidthCodePoint(char)) return 0;
+  if (FULL_WIDTH.test(char)) return FULL_WIDTH_EM;
+  return UPPER_ASCII.test(char) ? UPPER_ASCII_EM : NARROW_EM;
 }
 
-/** Splits into units that must not be broken: whitespace runs, kinsoku-bound full-width characters, and words. */
-function tokenize(line: string): string[] {
-  const raw: string[] = [];
-  let word = '';
-  let space = '';
+function appendRunChars(target: MeasuredChar[], text: string, bold: boolean, code: boolean): void {
+  const start = target.length;
+  const factor = bold ? BOLD_WIDTH_FACTOR : 1;
+  for (const char of text) target.push({ char, em: charEm(char) * factor });
+  if (code && target.length > start) {
+    const first = target[start];
+    const last = target.at(-1);
+    if (first) first.em += CODE_PADDING_EDGE_EM;
+    if (last) last.em += CODE_PADDING_EDGE_EM;
+  }
+}
+
+function blockToSubLines(runs: readonly RichTextRun[]): MeasuredChar[][] {
+  let current: MeasuredChar[] = [];
+  const lines: MeasuredChar[][] = [current];
+  for (const run of runs) {
+    if (typeof run === 'object' && 'br' in run) {
+      current = [];
+      lines.push(current);
+      continue;
+    }
+    const text = typeof run === 'string' ? run : run.text;
+    const bold = typeof run !== 'string' && run.bold === true;
+    const code = typeof run !== 'string' && run.code === true;
+    for (const [i, part] of text.split(/\r\n|\r|\n/).entries()) {
+      if (i > 0) {
+        current = [];
+        lines.push(current);
+      }
+      appendRunChars(current, part, bold, code);
+    }
+  }
+  return lines;
+}
+
+function groupRawTokens(chars: readonly MeasuredChar[]): RawToken[] {
+  const raw: RawToken[] = [];
+  let wordEm = 0;
+  let hasWord = false;
+  let spaceEm = 0;
+  let hasSpace = false;
   const flush = () => {
-    if (word) raw.push(word);
-    if (space) raw.push(space);
-    word = '';
-    space = '';
+    if (hasWord) raw.push({ em: wordEm, isSpace: false, noEnd: false, noStart: false });
+    if (hasSpace) raw.push({ em: spaceEm, isSpace: true, noEnd: false, noStart: false });
+    wordEm = 0;
+    hasWord = false;
+    spaceEm = 0;
+    hasSpace = false;
   };
-  for (const char of line) {
+  for (const { char, em } of chars) {
     if (/\s/u.test(char)) {
-      if (word) flush();
-      space += char;
+      if (hasWord) flush();
+      spaceEm += em;
+      hasSpace = true;
     } else if (FULL_WIDTH.test(char)) {
       flush();
-      raw.push(char);
+      raw.push({
+        em,
+        isSpace: false,
+        noEnd: KINSOKU_NO_END.test(char),
+        noStart: KINSOKU_NO_START.test(char),
+      });
     } else {
-      if (space) flush();
-      word += char;
+      if (hasSpace) flush();
+      wordEm += em;
+      hasWord = true;
     }
   }
   flush();
+  return raw;
+}
 
-  const tokens: string[] = [];
-  let pendingPrefix = '';
-  for (const token of raw) {
-    if (KINSOKU_NO_END.test(token)) {
-      pendingPrefix += token;
+/** Splits into units that must not be broken: whitespace runs, kinsoku-bound full-width characters, and words. */
+function tokenizeChars(chars: readonly MeasuredChar[]): MeasuredToken[] {
+  const tokens: MeasuredToken[] = [];
+  let prefixEm = 0;
+  let hasPrefix = false;
+  for (const token of groupRawTokens(chars)) {
+    if (token.noEnd) {
+      prefixEm += token.em;
+      hasPrefix = true;
       continue;
     }
-    if (KINSOKU_NO_START.test(token)) {
+    if (token.noStart) {
       const prev = tokens.at(-1);
-      if (pendingPrefix) {
-        tokens.push(pendingPrefix + token);
-        pendingPrefix = '';
-      } else if (prev !== undefined && prev.trim() !== '') {
-        tokens[tokens.length - 1] = prev + token;
-      } else {
-        tokens.push(token);
-      }
+      if (hasPrefix) {
+        tokens.push({ em: prefixEm + token.em, isSpace: false });
+        prefixEm = 0;
+        hasPrefix = false;
+      } else if (prev !== undefined && !prev.isSpace) prev.em += token.em;
+      else tokens.push({ em: token.em, isSpace: false });
       continue;
     }
-    if (pendingPrefix) {
-      if (token.trim() === '') {
-        pendingPrefix += token;
-      } else {
-        tokens.push(pendingPrefix + token);
-        pendingPrefix = '';
-      }
-    } else {
-      tokens.push(token);
-    }
+    if (hasPrefix && token.isSpace) prefixEm += token.em;
+    else if (hasPrefix) {
+      tokens.push({ em: prefixEm + token.em, isSpace: false });
+      prefixEm = 0;
+      hasPrefix = false;
+    } else tokens.push({ em: token.em, isSpace: token.isSpace });
   }
-  if (pendingPrefix) tokens.push(pendingPrefix);
+  if (hasPrefix) tokens.push({ em: prefixEm, isSpace: false });
   return tokens;
 }
 
-function wrapLine(line: string, maxEm: number): number[] {
+function wrapChars(chars: readonly MeasuredChar[], maxEm: number): number[] {
   const lines: number[] = [];
   let current = 0;
-  for (const token of tokenize(line)) {
-    let width = measureEm(token);
+  for (const token of tokenizeChars(chars)) {
+    let width = token.em;
     if (current + width <= maxEm) {
       current += width;
       continue;
     }
     // Whitespace that does not fit hangs past the edge instead of starting a line.
-    if (token.trim() === '') continue;
+    if (token.isSpace) continue;
     if (current > 0) lines.push(current);
     while (width > maxEm) {
       lines.push(maxEm);
@@ -189,18 +248,57 @@ function wrapLine(line: string, maxEm: number): number[] {
   return lines;
 }
 
+function blockIndentEm(list: RichTextBlock['list'], orderedIndex: number): number {
+  if (list === 'bullet') return LIST_INDENT_EM;
+  if (list === 'ordered') {
+    return LIST_INDENT_EM + Math.max(0, String(orderedIndex).length - 1) * ORDERED_EXTRA_DIGIT_EM;
+  }
+  return 0;
+}
+
+/**
+ * Estimated size of canonical `RichText` without padding, honouring bold widths,
+ * inline code padding, `{ br: true }` soft breaks, empty paragraphs, and list indents.
+ */
+export function measureRichText(
+  value: RichText,
+  fontPx: number,
+  maxWidth = Number.POSITIVE_INFINITY,
+): Size {
+  const blocks: readonly RichTextBlock[] =
+    typeof value === 'string'
+      ? value.split(/\r\n|\r|\n/).map((line) => ({ runs: line ? [line] : [] }))
+      : value.length > 0
+        ? value
+        : [{ runs: [] }];
+  const totalMaxEm = maxWidth / fontPx;
+  let maxLineEm = 0;
+  let lineCount = 0;
+  let orderedIndex = 0;
+  for (const block of blocks) {
+    orderedIndex = block.list === 'ordered' ? orderedIndex + 1 : 0;
+    const indentEm = blockIndentEm(block.list, orderedIndex);
+    const contentMaxEm = Math.max(totalMaxEm - indentEm, FULL_WIDTH_EM);
+    for (const subLine of blockToSubLines(block.runs)) {
+      for (const contentWidth of wrapChars(subLine, contentMaxEm)) {
+        maxLineEm = Math.max(maxLineEm, indentEm + contentWidth);
+        lineCount += 1;
+      }
+    }
+  }
+  return {
+    width: Math.ceil(maxLineEm * fontPx),
+    height: Math.ceil(lineCount * fontPx * LINE_HEIGHT),
+  };
+}
+
 /** Estimated size of `text` without padding, honouring `\n` and wrapping at `maxWidth`. */
 export function measureText(
   text: string,
   fontPx: number,
   maxWidth = Number.POSITIVE_INFINITY,
 ): Size {
-  const maxEm = Math.max(maxWidth / fontPx, FULL_WIDTH_EM);
-  const lines = text.split(/\r\n|\r|\n/).flatMap((line) => wrapLine(line, maxEm));
-  return {
-    width: Math.ceil(Math.max(...lines) * fontPx),
-    height: Math.ceil(lines.length * fontPx * LINE_HEIGHT),
-  };
+  return measureRichText(text, fontPx, maxWidth);
 }
 
 export interface EstimateSizeOptions {
@@ -238,9 +336,8 @@ export function estimateElementSize(
   text: RichText,
   options: EstimateSizeOptions = {},
 ): Size {
-  const rawText = plainText(text);
   if (type === 'section') {
-    const titleWidth = measureText(rawText, BODY_FONT_PX).width + SECTION_PADDING * 2;
+    const titleWidth = measureText(plainText(text), BODY_FONT_PX).width + SECTION_PADDING * 2;
     return {
       width: options.width ?? Math.max(SECTION_DEFAULT_SIZE.width, titleWidth),
       height: SECTION_DEFAULT_SIZE.height,
@@ -251,7 +348,7 @@ export function estimateElementSize(
   const factor = type === 'shape' ? SHAPE_INSCRIBE_FACTOR[options.shape ?? 'rectangle'] : 1;
   const innerMaxWidth =
     (options.width === undefined ? metrics.maxWidth : options.width / factor) - metrics.padding * 2;
-  const content = measureText(rawText, metrics.fontPx, innerMaxWidth);
+  const content = measureRichText(text, metrics.fontPx, innerMaxWidth);
   const outer = (inner: number) => Math.ceil((inner + metrics.padding * 2) * factor);
   const width = options.width ?? Math.max(metrics.minWidth, outer(content.width));
   const labelHeight =

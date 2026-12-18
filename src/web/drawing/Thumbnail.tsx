@@ -118,7 +118,7 @@ export function Thumbnail(props: { board: BoardSummary }) {
                 font-size={String(Math.min(16, width / 10))}
                 fill={item.type === 'text' ? visuals.ink : visuals.text}
               >
-                {thumbnailLabel(item).slice(0, 16)}
+                {Array.from(thumbnailLabel(item)).slice(0, 16).join('')}
               </text>
             </g>
           );
