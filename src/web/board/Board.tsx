@@ -6,9 +6,20 @@ import { matchHistoryShortcut } from '../ui/editKey';
 import { Icon } from '../ui/icons';
 import { Canvas } from './canvas/Canvas';
 import { CardInspector } from './canvas/CardInspector';
-import { createViewport, type Viewport } from './canvas/viewport';
+import { createViewport, parseCaptureRect, type Viewport } from './canvas/viewport';
 import { createSession, type Session } from './session';
 import { TableView } from './table/TableView';
+
+function scheduleCaptureReady(isActive: () => boolean): void {
+  const ready = document.fonts ? document.fonts.ready : Promise.resolve();
+  void ready.then(() => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (isActive()) document.documentElement.dataset.wbCapture = 'ready';
+      });
+    });
+  });
+}
 
 function BoardTopbar(props: {
   doc: () => BoardDocument;
@@ -120,23 +131,41 @@ function BoardTopbar(props: {
 }
 
 export function Board(props: { id: string }) {
-  const session = createSession(props.id);
+  const captureRect = parseCaptureRect(location.search);
+  const session = createSession(props.id, { live: !captureRect });
   const viewport = createViewport();
   const [table, setTable] = createSignal(false);
   const [renaming, setRenaming] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   let timer: number;
   let initial = true;
+  let alive = true;
   createEffect(
     () => session.board(),
     (doc) => {
       if (!doc) return;
       document.title =
         (doc.project ? '[' + doc.project + '] ' : '') + doc.title + ' - agent-whiteboard';
+      if (captureRect) {
+        viewport.fitRect(captureRect);
+        if (initial) {
+          initial = false;
+          scheduleCaptureReady(() => alive);
+        }
+        return;
+      }
       if (initial) {
         viewport.fit(doc.elements);
         initial = false;
       }
+    },
+  );
+  createEffect(
+    () => session.error(),
+    (err) => {
+      if (!captureRect || !err) return;
+      document.documentElement.dataset.wbCapture = 'error';
+      document.documentElement.dataset.wbCaptureError = err;
     },
   );
   async function copy() {
@@ -151,16 +180,26 @@ export function Board(props: { id: string }) {
   }
   onSettled(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (!session.board()) return;
+      if (captureRect || !session.board()) return;
       const matched = matchHistoryShortcut(event);
       if (!matched) return;
       event.preventDefault();
       session.travel(matched.redo);
     }
+    function onResize() {
+      if (captureRect) viewport.fitRect(captureRect);
+    }
     window.addEventListener('keydown', onKeyDown);
+    if (captureRect) window.addEventListener('resize', onResize);
     return () => {
+      alive = false;
       window.clearTimeout(timer);
       window.removeEventListener('keydown', onKeyDown);
+      if (captureRect) {
+        window.removeEventListener('resize', onResize);
+        delete document.documentElement.dataset.wbCapture;
+        delete document.documentElement.dataset.wbCaptureError;
+      }
     };
   });
 
@@ -169,43 +208,54 @@ export function Board(props: { id: string }) {
       <Show
         when={session.board()}
         fallback={
-          <div class="empty">
-            <button onClick={() => navigate('/')}>
-              <Icon name="back" />
-              Boards
-            </button>
-            {!session.error() && 'Loading board…'}
-          </div>
+          <Show when={!captureRect}>
+            <div class="empty">
+              <button onClick={() => navigate('/')}>
+                <Icon name="back" />
+                Boards
+              </button>
+              {!session.error() && 'Loading board…'}
+            </div>
+          </Show>
         }
       >
         {(doc) => (
           <>
             <Show when={!table()} fallback={<TableView board={doc} session={session} />}>
-              <Canvas board={doc} session={session} viewport={viewport} />
-              <CardInspector board={doc} session={session} />
-            </Show>
-            <BoardTopbar
-              doc={doc}
-              session={session}
-              viewport={viewport}
-              table={table}
-              setTable={setTable}
-              copied={copied}
-              onRename={() => setRenaming(true)}
-              onCopy={copy}
-            />
-            <Show when={renaming()}>
-              <BoardForm
-                title={doc().title}
-                project={doc().project}
-                onClose={() => setRenaming(false)}
-                onSave={async (title, project) => session.rename(title, project)}
+              <Canvas
+                board={doc}
+                session={session}
+                viewport={viewport}
+                capture={Boolean(captureRect)}
               />
+              <Show when={!captureRect}>
+                <CardInspector board={doc} session={session} />
+              </Show>
+            </Show>
+            <Show when={!captureRect}>
+              <BoardTopbar
+                doc={doc}
+                session={session}
+                viewport={viewport}
+                table={table}
+                setTable={setTable}
+                copied={copied}
+                onRename={() => setRenaming(true)}
+                onCopy={copy}
+              />
+              <Show when={renaming()}>
+                <BoardForm
+                  title={doc().title}
+                  project={doc().project}
+                  onClose={() => setRenaming(false)}
+                  onSave={async (title, project) => session.rename(title, project)}
+                />
+              </Show>
             </Show>
           </>
         )}
       </Show>
-      <Show when={session.error()}>
+      <Show when={!captureRect && session.error()}>
         <div role="alert" class="panel toast">
           {session.error()}
           <button aria-label="Dismiss" onClick={() => session.setError('')}>

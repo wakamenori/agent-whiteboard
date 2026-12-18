@@ -23,6 +23,9 @@ Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (de
    - Prefer `layout` (`flow` or `grid`) over computing manual `x`/`y` coordinates so elements never overlap.
    - Omit `width`/`height` unless fixed dimensions are needed; the engine auto-sizes boxes for both Latin and Japanese text.
    - When updating a board the user already arranged by hand, use `upsert`/`update` on specific elements instead of re-running top-level `layout`.
+4. **Visually inspect any region (`wb screenshot`).**
+   - Capture the whole board, a section (`--section <id>`), specific elements (`--ids a,b`), the user's selection (`--selected`), or a world-coordinate rectangle (`--rect x,y,w,h`) as a PNG via headless Chrome/Chromium.
+   - Read the returned `path` image to verify layout, overlaps, text wrapping, and connector routing; use `region` in the JSON response to zoom into a sub-rectangle if needed.
 
 ## Commands
 
@@ -35,6 +38,8 @@ wb get --focused
 wb apply <boardId> [--file <path> | --ops '<json>']   # reads stdin if omitted
 wb layout <boardId> --mode <flow|grid> [--direction <LR|TB>] [--section <id>] [--gap <n>]
 wb open <boardId>
+wb screenshot <boardId> [--section <id> | --ids <a,b> | --rect <x,y,w,h> | --selected] [--padding <n>] [--width <n>] [--height <n>] [--scale <n>] [-o <path>]
+wb screenshot --focused [same options]
 wb delete <boardId>
 wb serve [--port 43817] [--data-dir <dir>]
 ```

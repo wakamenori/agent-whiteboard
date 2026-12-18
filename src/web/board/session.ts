@@ -10,6 +10,7 @@ import * as Sync from './state/sync';
 
 type Driver = {
   url: string;
+  live: boolean;
   sync: () => Sync.SyncState;
   apply: (next: Sync.SyncState, pruned?: string[]) => void;
   fail: (err: unknown) => void;
@@ -40,7 +41,7 @@ async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
   } catch (err) {
     const failed = Sync.failRefresh(d.sync(), token, isNotFoundError(err));
     d.apply(failed.state);
-    if (failed.deleted) return navigate('/');
+    if (failed.deleted && d.live) return navigate('/');
     if (!failed.stale) d.fail(err);
     if (failed.nextFetchToken === undefined) return;
     if (failed.retryDelayMs) {
@@ -137,14 +138,14 @@ function createBoardSocket(id: string, d: Driver, onFocus: () => void) {
   );
 }
 
-export function createSession(id: string) {
+export function createSession(id: string, { live = true }: { live?: boolean } = {}) {
   let current = Sync.createSyncState();
   let inSettled = false;
   const [sync, setSync] = createSignal(current);
   const [error, setError] = createSignal('');
 
   const sendSelection = (selectedIds: string[]) =>
-    ws.send({ type: 'selection', boardId: id, selectedIds });
+    live && ws.send({ type: 'selection', boardId: id, selectedIds });
   const apply = (next: Sync.SyncState, pruned?: string[]) => {
     current = pruned && sendSelection(pruned) ? Sync.markSelectionSynced(next) : next;
     setSync(current);
@@ -152,6 +153,7 @@ export function createSession(id: string) {
   };
   const driver: Driver = {
     url: '/api/boards/' + id,
+    live,
     sync: () => current,
     apply,
     fail: (e) => setError(errorMessage(e)),
@@ -170,13 +172,17 @@ export function createSession(id: string) {
     },
     () => {
       void runRefresh(driver);
-      ws.open();
-      window.addEventListener('focus', focus);
+      if (live) {
+        ws.open();
+        window.addEventListener('focus', focus);
+      }
     },
     () => {
       apply(Sync.closeSync(current));
-      ws.dispose();
-      window.removeEventListener('focus', focus);
+      if (live) {
+        ws.dispose();
+        window.removeEventListener('focus', focus);
+      }
     },
   );
   return {

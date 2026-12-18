@@ -22,6 +22,7 @@ export interface CanvasProps {
   board: () => BoardDocument;
   session: Session;
   viewport: Viewport;
+  capture?: boolean;
 }
 
 function toScreenRect(viewport: Viewport, box: Rect | undefined) {

@@ -47,7 +47,7 @@ export function Canvas(props: CanvasProps) {
                 id={id}
                 visible={state.visible}
                 labels={labels}
-                selection={() => props.session.selection()}
+                selection={() => (props.capture ? [] : props.session.selection())}
                 editingId={() => state.editing()?.id}
                 labelPositions={state.labelPositions}
                 finish={state.finish}
@@ -60,12 +60,14 @@ export function Canvas(props: CanvasProps) {
         </div>
         <CanvasOverlays
           snapRect={state.snapRect}
-          handleRect={() => (canManage() && state.single() ? state.selectionRect() : undefined)}
+          handleRect={() =>
+            !props.capture && canManage() && state.single() ? state.selectionRect() : undefined
+          }
           marquee={state.marquee}
-          showEmptyHint={() => !state.keys().length && state.tool() === 'select'}
+          showEmptyHint={() => !props.capture && !state.keys().length && state.tool() === 'select'}
         />
       </div>
-      <Show when={canManage() && state.selectionRect()}>
+      <Show when={!props.capture && canManage() && state.selectionRect()}>
         {(rect) => (
           <Properties
             items={state.selected()}
@@ -76,21 +78,23 @@ export function Canvas(props: CanvasProps) {
           />
         )}
       </Show>
-      <Show when={state.tool() === 'connector'}>
+      <Show when={!props.capture && state.tool() === 'connector'}>
         <div class="panel linking">
           {state.source() ? 'Choose the target' : 'Choose the source'}
         </div>
       </Show>
-      <Toolbar
-        active={state.tool()}
-        choose={state.choose}
-        kind={state.kind()}
-        setKind={state.setKind}
-        layout={(mode) => {
-          const ops = arrange(props.board().elements, state.selected(), mode);
-          if (ops.length && props.session.commit(ops)) props.viewport.fit(props.board().elements);
-        }}
-      />
+      <Show when={!props.capture}>
+        <Toolbar
+          active={state.tool()}
+          choose={state.choose}
+          kind={state.kind()}
+          setKind={state.setKind}
+          layout={(mode) => {
+            const ops = arrange(props.board().elements, state.selected(), mode);
+            if (ops.length && props.session.commit(ops)) props.viewport.fit(props.board().elements);
+          }}
+        />
+      </Show>
     </>
   );
 }
