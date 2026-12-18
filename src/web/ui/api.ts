@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import type { WsClientMessage } from '../../shared';
 
 export class ApiHttpError extends Error {
   readonly status: number;
@@ -57,4 +58,40 @@ export function errorMessage(error: unknown) {
 export function navigate(path: string) {
   history.pushState(null, '', path);
   window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+export function createReconnectingSocket(
+  onOpen: () => void,
+  onMessage: (ev: MessageEvent) => void,
+  onDisconnect: () => void,
+) {
+  let socket: WebSocket | undefined;
+  let timer = 0;
+  let retry = 500;
+  const open = () => {
+    socket = new WebSocket(
+      `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`,
+    );
+    socket.onopen = () => {
+      retry = 500;
+      onOpen();
+    };
+    socket.onmessage = onMessage;
+    socket.onclose = () => {
+      onDisconnect();
+      if (retry < 0) return;
+      timer = window.setTimeout(open, retry);
+      retry = Math.min(retry * 2, 15000);
+    };
+  };
+  return {
+    open,
+    send: (msg: WsClientMessage) =>
+      socket?.readyState === WebSocket.OPEN ? (socket.send(JSON.stringify(msg)), true) : false,
+    dispose: () => {
+      retry = -1;
+      window.clearTimeout(timer);
+      socket?.close();
+    },
+  };
 }

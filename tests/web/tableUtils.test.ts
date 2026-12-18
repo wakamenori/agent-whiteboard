@@ -1,7 +1,7 @@
 import { createRoot, createSignal, flush } from 'solid-js';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { applyOperations, createBoardDocument, getBoardProperties, isCard } from '../../src/shared';
-import { parsePropertyInput } from '../../src/web/board/card';
+import { parsePropertyInput } from '../../src/web/board/state/card';
 import { createLabelFilter } from '../../src/web/board/table/TableView';
 import { filterCardsByLabels, sortCards, type SortKey } from '../../src/web/board/table/tableUtils';
 

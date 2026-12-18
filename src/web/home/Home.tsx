@@ -12,6 +12,80 @@ import { Icon, Logo } from '../ui/icons';
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
+function BoardCard(props: { board: BoardSummary; onDelete: (board: BoardSummary) => void }) {
+  return (
+    <article class="card">
+      <a
+        href={'/b/' + props.board.id}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          navigate('/b/' + props.board.id);
+        }}
+      >
+        <div class="cover dotted">
+          <Thumbnail board={props.board} />
+        </div>
+        <div class="details">
+          <Show when={props.board.project}>
+            <span class="project">
+              <Icon name="folder" size={14} />
+              {props.board.project}
+            </span>
+          </Show>
+          <h2 title={props.board.title}>{props.board.title}</h2>
+          <div class="muted">
+            {props.board.elementCount} {props.board.elementCount === 1 ? 'item' : 'items'} ·{' '}
+            {date.format(new Date(props.board.updatedAt))}
+          </div>
+        </div>
+      </a>
+      <button
+        class="danger card-delete"
+        aria-label={'Delete ' + props.board.title}
+        title="Delete board"
+        onClick={() => props.onDelete(props.board)}
+      >
+        <Icon name="trash" />
+      </button>
+    </article>
+  );
+}
+
+function EmptyBoards(props: { isEmpty: boolean; onCreate: () => void; onClear: () => void }) {
+  return (
+    <div class="empty dotted">
+      <Show
+        when={props.isEmpty}
+        fallback={
+          <>
+            <h2>No matching boards</h2>
+            <button onClick={props.onClear}>Clear filters</button>
+          </>
+        }
+      >
+        <svg aria-hidden="true" width="200" height="112" viewBox="0 0 200 112">
+          <g stroke="#312d49" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+            <path fill="#beafff" d="M96 19 168 31 156 95 85 84Z" />
+            <path fill="#ffe084" d="M39 24 111 14 121 75 107 93 49 102Z" />
+            <path fill="#fff3c6" d="M121 75 104 78 107 93Z" />
+            <path
+              fill="none"
+              d="M60 49q16-18 15 0t17-9m-27 31 36-6M27 31l-10-5m15-5-5-10m144 49q25-13 17 4t-23 3Q147 54 140 75m-5-9 5 10 10-5"
+            />
+          </g>
+        </svg>
+        <h2>Create your first board</h2>
+        <p>Sketch a flow, collect ideas, or work alongside your agent.</p>
+        <button class="primary" onClick={props.onCreate}>
+          <Icon name="plus" />
+          New Board
+        </button>
+      </Show>
+    </div>
+  );
+}
+
 export function Home() {
   document.title = 'Boards - agent-whiteboard';
   const [boards, setBoards] = createSignal<BoardSummary[]>([]);
@@ -132,88 +206,17 @@ export function Home() {
         </Show>
         <Show when={!loading()} fallback={<div class="empty">Loading boards…</div>}>
           <div class="cards">
-            <For each={filtered()}>
-              {(board) => (
-                <article class="card">
-                  <a
-                    href={'/b/' + board.id}
-                    onClick={(event) => {
-                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                      event.preventDefault();
-                      navigate('/b/' + board.id);
-                    }}
-                  >
-                    <div class="cover dotted">
-                      <Thumbnail board={board} />
-                    </div>
-                    <div class="details">
-                      <Show when={board.project}>
-                        <span class="project">
-                          <Icon name="folder" size={14} />
-                          {board.project}
-                        </span>
-                      </Show>
-                      <h2 title={board.title}>{board.title}</h2>
-                      <div class="muted">
-                        {board.elementCount} {board.elementCount === 1 ? 'item' : 'items'} ·{' '}
-                        {date.format(new Date(board.updatedAt))}
-                      </div>
-                    </div>
-                  </a>
-                  <button
-                    class="danger card-delete"
-                    aria-label={'Delete ' + board.title}
-                    title="Delete board"
-                    onClick={() => remove(board)}
-                  >
-                    <Icon name="trash" />
-                  </button>
-                </article>
-              )}
-            </For>
+            <For each={filtered()}>{(board) => <BoardCard board={board} onDelete={remove} />}</For>
           </div>
           <Show when={!filtered().length && !error()}>
-            <div class="empty dotted">
-              <Show
-                when={boards().length === 0}
-                fallback={
-                  <>
-                    <h2>No matching boards</h2>
-                    <button
-                      onClick={() => {
-                        setQuery('');
-                        setProject('');
-                      }}
-                    >
-                      Clear filters
-                    </button>
-                  </>
-                }
-              >
-                <svg aria-hidden="true" width="200" height="112" viewBox="0 0 200 112">
-                  <g
-                    stroke="#312d49"
-                    stroke-width="2"
-                    stroke-linejoin="round"
-                    stroke-linecap="round"
-                  >
-                    <path fill="#beafff" d="M96 19 168 31 156 95 85 84Z" />
-                    <path fill="#ffe084" d="M39 24 111 14 121 75 107 93 49 102Z" />
-                    <path fill="#fff3c6" d="M121 75 104 78 107 93Z" />
-                    <path
-                      fill="none"
-                      d="M60 49q16-18 15 0t17-9m-27 31 36-6M27 31l-10-5m15-5-5-10m144 49q25-13 17 4t-23 3Q147 54 140 75m-5-9 5 10 10-5"
-                    />
-                  </g>
-                </svg>
-                <h2>Create your first board</h2>
-                <p>Sketch a flow, collect ideas, or work alongside your agent.</p>
-                <button class="primary" onClick={() => setCreating(true)}>
-                  <Icon name="plus" />
-                  New Board
-                </button>
-              </Show>
-            </div>
+            <EmptyBoards
+              isEmpty={boards().length === 0}
+              onCreate={() => setCreating(true)}
+              onClear={() => {
+                setQuery('');
+                setProject('');
+              }}
+            />
           </Show>
         </Show>
       </main>

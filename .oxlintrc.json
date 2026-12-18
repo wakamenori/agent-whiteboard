@@ -55,6 +55,7 @@
         "src/server/**/*.ts",
         "src/cli/**/*.ts",
         "src/web/board/*.ts",
+        "src/web/board/state/*.ts",
         "src/web/board/canvas/*.ts",
         "src/web/drawing/*.ts",
         "src/web/board/table/tableUtils.ts"
@@ -72,9 +73,9 @@
     {
       "files": ["src/**/*.{ts,tsx}"],
       "rules": {
-        "eslint/complexity": ["error", { "max": 20 }],
-        "eslint/max-depth": ["error", { "max": 4 }],
-        "eslint/max-lines": ["error", { "max": 560, "skipBlankLines": true, "skipComments": true }]
+        "eslint/complexity": ["error", { "max": 15 }],
+        "eslint/max-depth": ["error", { "max": 3 }],
+        "eslint/max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -82,7 +83,7 @@
       "rules": {
         "eslint/max-lines-per-function": [
           "error",
-          { "max": 90, "skipBlankLines": true, "skipComments": true }
+          { "max": 60, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -91,7 +92,7 @@
       "rules": {
         "eslint/max-lines-per-function": [
           "error",
-          { "max": 240, "skipBlankLines": true, "skipComments": true }
+          { "max": 150, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -108,10 +109,10 @@
       "rules": {
         "eslint/complexity": ["error", { "max": 12 }],
         "eslint/max-depth": ["error", { "max": 3 }],
-        "eslint/max-lines": ["error", { "max": 220, "skipBlankLines": true, "skipComments": true }],
+        "eslint/max-lines": ["error", { "max": 200, "skipBlankLines": true, "skipComments": true }],
         "eslint/max-lines-per-function": [
           "error",
-          { "max": 75, "skipBlankLines": true, "skipComments": true }
+          { "max": 60, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },

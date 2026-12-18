@@ -4,10 +4,9 @@ import {
   ApplyOperationsResponseSchema,
   BoardStateResponseSchema,
   UpdateBoardResponseSchema,
-  type WsClientMessage,
 } from '../../shared';
-import { api, errorMessage, isNotFoundError, navigate } from '../ui/api';
-import * as Sync from './sync';
+import { api, createReconnectingSocket, errorMessage, isNotFoundError, navigate } from '../ui/api';
+import * as Sync from './state/sync';
 
 type Driver = {
   url: string;
@@ -28,42 +27,6 @@ function sendWriteRequest(url: string, { mutationId, change }: Sync.PreparedWrit
         headers,
       )
     : api(url, UpdateBoardResponseSchema, 'PATCH', change, headers);
-}
-
-function createReconnectingSocket(
-  onOpen: () => void,
-  onMessage: (ev: MessageEvent) => void,
-  onDisconnect: () => void,
-) {
-  let socket: WebSocket | undefined;
-  let timer = 0;
-  let retry = 500;
-  const open = () => {
-    socket = new WebSocket(
-      `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`,
-    );
-    socket.onopen = () => {
-      retry = 500;
-      onOpen();
-    };
-    socket.onmessage = onMessage;
-    socket.onclose = () => {
-      onDisconnect();
-      if (retry < 0) return;
-      timer = window.setTimeout(open, retry);
-      retry = Math.min(retry * 2, 15000);
-    };
-  };
-  return {
-    open,
-    send: (msg: WsClientMessage) =>
-      socket?.readyState === WebSocket.OPEN ? (socket.send(JSON.stringify(msg)), true) : false,
-    dispose: () => {
-      retry = -1;
-      window.clearTimeout(timer);
-      socket?.close();
-    },
-  };
 }
 
 async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
@@ -158,6 +121,22 @@ function mountSession(setSettled: (active: boolean) => void, start: () => void, 
   });
 }
 
+function createBoardSocket(id: string, d: Driver, onFocus: () => void) {
+  return createReconnectingSocket(
+    () => {
+      d.apply(Sync.applyWsOpen(d.sync()));
+      onFocus();
+      void runRefresh(d);
+    },
+    (ev) => {
+      const out = Sync.applyWsRawFrame(id, d.sync(), ev.data);
+      if (out?.deleted) navigate('/');
+      else if (out) d.apply(out.state, out.prunedSelection);
+    },
+    () => d.apply(Sync.applyWsDisconnect(d.sync())),
+  );
+}
+
 export function createSession(id: string) {
   let current = Sync.createSyncState();
   let inSettled = false;
@@ -184,20 +163,7 @@ export function createSession(id: string) {
     ws.send({ type: 'focus', boardId: id });
     if (current.selectionDirty) select(current.selection);
   };
-  const ws = createReconnectingSocket(
-    () => {
-      apply(Sync.applyWsOpen(current));
-      focus();
-      void runRefresh(driver);
-    },
-    (ev) => {
-      const out = Sync.applyWsRawFrame(id, current, ev.data);
-      if (out?.deleted) navigate('/');
-      else if (out) apply(out.state, out.prunedSelection);
-    },
-    () => apply(Sync.applyWsDisconnect(current)),
-  );
-
+  const ws = createBoardSocket(id, driver, focus);
   mountSession(
     (active) => {
       inSettled = active;
@@ -213,7 +179,6 @@ export function createSession(id: string) {
       window.removeEventListener('focus', focus);
     },
   );
-
   return {
     board: () => sync().displayed,
     selection: () => sync().selection,

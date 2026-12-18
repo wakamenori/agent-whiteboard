@@ -41,24 +41,22 @@ function packageRootName(specifier: string): string {
 const SERVER_FS_OWNERS = new Set([
   'src/server/store.ts',
   'src/server/runtime.ts',
+  'src/server/lock.ts',
   'src/server/watcher.ts',
   'src/server/static.ts',
 ]);
 
+const BOARD_CARD_MODULE = 'src/web/board/state/card.ts';
 const BOARD_SLICE_SHARED_TARGETS = new Set([
   'src/web/board/session.ts',
-  'src/web/board/card.ts',
+  BOARD_CARD_MODULE,
   'src/web/board/PropertyEditor.tsx',
   'src/web/board/LabelEditor.tsx',
 ]);
 
-const PURE_BOARD_LOGIC_FILES = new Set([
-  'src/web/board/sync.ts',
-  'src/web/board/syncChange.ts',
-  'src/web/board/undo.ts',
-  'src/web/board/undoProjection.ts',
-  'src/web/board/card.ts',
-]);
+function isPureBoardStateFile(filePosix: string): boolean {
+  return /^src\/web\/board\/state\/[^/]+\.ts$/.test(filePosix);
+}
 
 const PURE_CANVAS_LOGIC_FILES = new Set([
   'src/web/board/canvas/actions.ts',
@@ -67,13 +65,16 @@ const PURE_CANVAS_LOGIC_FILES = new Set([
   'src/web/board/canvas/shortcuts.ts',
 ]);
 
-const WEB_PURE_CORE_FILES = new Set([
-  ...PURE_BOARD_LOGIC_FILES,
+const OTHER_WEB_PURE_CORE_FILES = new Set([
   ...PURE_CANVAS_LOGIC_FILES,
   'src/web/board/table/tableUtils.ts',
   'src/web/drawing/palette.ts',
   'src/web/drawing/previewGeometry.ts',
 ]);
+
+function isWebPureCoreFile(filePosix: string): boolean {
+  return isPureBoardStateFile(filePosix) || OTHER_WEB_PURE_CORE_FILES.has(filePosix);
+}
 
 const THIN_IO_SHELL_FILES = new Set([
   'src/web/board/session.ts',
@@ -129,11 +130,6 @@ const FORBIDDEN_PURE_IO_GLOBALS = new Set([
 const DIRECT_BOARD_ROOT_FILES = new Set([
   'src/web/board/Board.tsx',
   'src/web/board/session.ts',
-  'src/web/board/sync.ts',
-  'src/web/board/syncChange.ts',
-  'src/web/board/undo.ts',
-  'src/web/board/undoProjection.ts',
-  'src/web/board/card.ts',
   'src/web/board/PropertyEditor.tsx',
   'src/web/board/LabelEditor.tsx',
 ]);
@@ -607,9 +603,10 @@ function classifySourceFile(filePosix: string): string | null {
   if (/^src\/web\/drawing\/[^/]+\.tsx?$/.test(filePosix)) return null;
   if (/^src\/web\/home\/[^/]+\.tsx?$/.test(filePosix)) return null;
   if (DIRECT_BOARD_ROOT_FILES.has(filePosix)) return null;
+  if (isPureBoardStateFile(filePosix)) return null;
   if (/^src\/web\/board\/canvas\/[^/]+\.tsx?$/.test(filePosix)) return null;
   if (/^src\/web\/board\/table\/[^/]+\.tsx?$/.test(filePosix)) return null;
-  return `Unclassified source module "${filePosix}"; place every src/ file inside an explicitly governed layer (src/shared/*, src/server/*, src/cli/*, or src/web/{ui,drawing,home,board/{.,canvas,table}}).`;
+  return `Unclassified source module "${filePosix}"; place every src/ file inside an explicitly governed layer (src/shared/*, src/server/*, src/cli/*, or src/web/{ui,drawing,home,board/{.,state,canvas,table}}).`;
 }
 
 function checkEdgeAllowed(
@@ -653,7 +650,7 @@ function checkEdgeAllowed(
 
   if (fromPosix.startsWith('src/server/')) {
     if (isNode && isFsBuiltinSpecifier(specifier) && !SERVER_FS_OWNERS.has(fromPosix)) {
-      return `Filesystem module "${specifier}" is forbidden in "${fromPosix}"; confine disk IO to store.ts, runtime.ts, watcher.ts, or static.ts.`;
+      return `Filesystem module "${specifier}" is forbidden in "${fromPosix}"; confine disk IO to store.ts, runtime.ts, lock.ts, watcher.ts, or static.ts.`;
     }
     if (pkg && !['zod', 'nanoid', 'ws'].includes(pkg)) {
       return `External package "${specifier}" is not allowed in src/server/** (allowed: zod, nanoid, ws).`;
@@ -689,13 +686,13 @@ function checkEdgeAllowed(
     if (isNode) {
       return `Node builtin "${specifier}" is forbidden in browser layer src/web/**; keep Node APIs in src/server/** or src/cli/**.`;
     }
-    if (PURE_BOARD_LOGIC_FILES.has(fromPosix)) {
+    if (isPureBoardStateFile(fromPosix)) {
       if (pkg) {
         return `Pure board logic "${fromPosix}" cannot import external/UI package "${specifier}" (including solid-js); depend only on src/shared and pure board modules.`;
       }
       if (
         resolvedInternal !== 'src/shared/index.ts' &&
-        (resolvedInternal === null || !PURE_BOARD_LOGIC_FILES.has(resolvedInternal))
+        (resolvedInternal === null || !isPureBoardStateFile(resolvedInternal))
       ) {
         return `Pure board logic "${fromPosix}" cannot import "${resolvedInternal}"; depend only on src/shared or pure board logic modules so it stays independently testable without SolidJS or DOM.`;
       }
@@ -704,7 +701,7 @@ function checkEdgeAllowed(
     if (pkg && !['solid-js', '@solidjs/web', 'nanoid', 'zod'].includes(pkg)) {
       return `External package "${specifier}" is not allowed in src/web/** (allowed: solid-js, @solidjs/web, nanoid, zod).`;
     }
-    if (WEB_PURE_CORE_FILES.has(fromPosix) && pkg === 'nanoid') {
+    if (isWebPureCoreFile(fromPosix) && pkg === 'nanoid') {
       return `Pure deterministic web module "${fromPosix}" cannot import "${specifier}"; keep pure logic deterministic and inject generated IDs from the I/O shell.`;
     }
 
@@ -776,7 +773,7 @@ function checkEdgeAllowed(
         (resolvedInternal !== null && BOARD_SLICE_SHARED_TARGETS.has(resolvedInternal)) ||
         resolvedInternal?.startsWith('src/web/board/canvas/');
       if (resolvedInternal && !allowed) {
-        return `Canvas slice "${fromPosix}" cannot import "${resolvedInternal}"; canvas/ and table/ are isolated sibling slices. Put shared card logic in src/web/board/card.ts or src/shared.`;
+        return `Canvas slice "${fromPosix}" cannot import "${resolvedInternal}"; canvas/ and table/ are isolated sibling slices. Put shared card logic in ${BOARD_CARD_MODULE} or src/shared.`;
       }
       return null;
     }
@@ -792,7 +789,7 @@ function checkEdgeAllowed(
         (resolvedInternal !== null && BOARD_SLICE_SHARED_TARGETS.has(resolvedInternal)) ||
         resolvedInternal?.startsWith('src/web/board/table/');
       if (resolvedInternal && !allowed) {
-        return `Table slice "${fromPosix}" cannot import "${resolvedInternal}"; table/ and canvas/ are isolated sibling slices. Put shared visuals in src/web/drawing/ or card logic in src/web/board/card.ts.`;
+        return `Table slice "${fromPosix}" cannot import "${resolvedInternal}"; table/ and canvas/ are isolated sibling slices. Put shared visuals in src/web/drawing/ or card logic in ${BOARD_CARD_MODULE}.`;
       }
       return null;
     }
@@ -810,22 +807,11 @@ function checkEdgeAllowed(
     }
 
     if (DIRECT_BOARD_ROOT_FILES.has(fromPosix)) {
-      if (PURE_BOARD_LOGIC_FILES.has(fromPosix)) {
-        if (pkg === 'solid-js' || pkg === '@solidjs/web' || pkg === 'nanoid') {
-          return `Pure board logic module "${fromPosix}" cannot import "${specifier}"; keep reducers framework-free and inject IDs from the I/O shell.`;
-        }
-        const pureAllowed =
-          resolvedInternal === 'src/shared/index.ts' ||
-          (resolvedInternal !== null && PURE_BOARD_LOGIC_FILES.has(resolvedInternal));
-        if (resolvedInternal && !pureAllowed) {
-          return `Pure board logic module "${fromPosix}" cannot import I/O or UI module "${resolvedInternal}".`;
-        }
-        return null;
-      }
       const allowed =
         resolvedInternal === 'src/shared/index.ts' ||
         resolvedInternal?.startsWith('src/web/ui/') ||
         resolvedInternal?.startsWith('src/web/drawing/') ||
+        (resolvedInternal !== null && isPureBoardStateFile(resolvedInternal)) ||
         (resolvedInternal !== null &&
           DIRECT_BOARD_ROOT_FILES.has(resolvedInternal) &&
           resolvedInternal !== 'src/web/board/Board.tsx');
@@ -914,7 +900,7 @@ function analyzeSingleFile(filePosix: string, source: string): SingleFileAnalysi
   const isSrc = filePosix.startsWith('src/');
   const isTest = filePosix.startsWith('tests/');
   const isSharedPure = filePosix.startsWith('src/shared/');
-  const isWebPure = WEB_PURE_CORE_FILES.has(filePosix);
+  const isWebPure = isWebPureCoreFile(filePosix);
   const isPureCore = isSharedPure || isWebPure;
   const isDeterministicPure =
     isWebPure || filePosix === 'src/shared/layout.ts' || filePosix === 'src/shared/sizing.ts';
@@ -1394,7 +1380,8 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         name: 'direct node:fs usage in src/server/app.ts outside persistence owners',
         file: 'src/server/app.ts',
         code: `import { readFile } from 'node:fs/promises';\nexport const x = readFile;\n`,
-        expectedPattern: /confine disk IO to store\.ts, runtime\.ts, watcher\.ts, or static\.ts/,
+        expectedPattern:
+          /confine disk IO to store\.ts, runtime\.ts, lock\.ts, watcher\.ts, or static\.ts/,
       },
       {
         name: 'createRequire(node:module) bypass in src/server/app.ts',
@@ -1464,10 +1451,10 @@ describe('architecture boundary & anti-loophole enforcement', () => {
       },
       {
         name: 'pure undo.ts importing solid-js',
-        file: 'src/web/board/undo.ts',
+        file: 'src/web/board/state/undo.ts',
         code: `import { createSignal } from 'solid-js';\nexport const x = createSignal;\n`,
         expectedPattern:
-          /Pure board logic "src\/web\/board\/undo\.ts" cannot import external\/UI package "solid-js"/,
+          /Pure board logic "src\/web\/board\/state\/undo\.ts" cannot import external\/UI package "solid-js"/,
       },
       {
         name: 'pure canvas logic shortcuts.ts importing solid-js',
@@ -1478,10 +1465,10 @@ describe('architecture boundary & anti-loophole enforcement', () => {
       },
       {
         name: 'pure card.ts importing JSX component',
-        file: 'src/web/board/card.ts',
-        code: `import { PropertyInput } from './PropertyEditor';\nexport const x = PropertyInput;\n`,
+        file: 'src/web/board/state/card.ts',
+        code: `import { PropertyInput } from '../PropertyEditor';\nexport const x = PropertyInput;\n`,
         expectedPattern:
-          /Pure board logic "src\/web\/board\/card\.ts" cannot import "src\/web\/board\/PropertyEditor\.tsx"/,
+          /Pure board logic "src\/web\/board\/state\/card\.ts" cannot import "src\/web\/board\/PropertyEditor\.tsx"/,
       },
       {
         name: 'extensionless .ts -> .tsx import inside canvas slice (actions.ts -> Toolbar.tsx)',
@@ -1493,13 +1480,15 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         name: 'cross-slice import from canvas/ into table/',
         file: 'src/web/board/canvas/CardInspector.tsx',
         code: `import { sortCards } from '../table/tableUtils';\nexport const x = sortCards;\n`,
-        expectedPattern: /canvas\/ and table\/ are isolated sibling slices/,
+        expectedPattern:
+          /canvas\/ and table\/ are isolated sibling slices.*src\/web\/board\/state\/card\.ts/,
       },
       {
         name: 'cross-slice import from table/ into canvas/',
         file: 'src/web/board/table/TableView.tsx',
         code: `import { snapTarget } from '../canvas/geometry';\nexport const x = snapTarget;\n`,
-        expectedPattern: /table\/ and canvas\/ are isolated sibling slices/,
+        expectedPattern:
+          /table\/ and canvas\/ are isolated sibling slices.*src\/web\/board\/state\/card\.ts/,
       },
       {
         name: 'session.ts importing canvas slice directly (only Board.tsx composes slices)',
@@ -1570,80 +1559,80 @@ describe('architecture boundary & anti-loophole enforcement', () => {
       },
       {
         name: 'async function inside pure sync.ts',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `export async function badSync() { return 1; }\n`,
         expectedPattern:
-          /async functions are forbidden in pure core module "src\/web\/board\/sync\.ts"/,
+          /async functions are forbidden in pure core module "src\/web\/board\/state\/sync\.ts"/,
       },
       {
         name: 'ambient fetch/WebSocket global inside pure sync.ts',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `export function badSync() { return fetch('/api/boards'); }\n`,
         expectedPattern: /ambient I\/O or timer global "fetch" is forbidden in pure core module/,
       },
       {
         name: 'nondeterministic Date/Math.random inside pure sync.ts',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `export function badSync() { return Math.random() + Date.now(); }\n`,
         expectedPattern:
           /Math\.random\(\) or dynamic\/destructured Math access is forbidden in deterministic pure module/,
       },
       {
         name: 'destructured globalThis Promise/setTimeout/document/Date bypass in pure sync.ts',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `export function badSync() { const { Promise: P, setTimeout: st, document: doc, Date: D } = globalThis; return [P, st, doc, D]; }\n`,
         expectedPattern:
           /ambient I\/O or timer global "globalThis" is forbidden in pure core module/,
       },
       {
         name: 'destructuring default-value expression referencing Promise/timers/DOM/Date in pure sync.ts',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `export function badSync(o: { a?: unknown } = {}) { const { a = [Promise, setTimeout, document, Date] } = o; return a; }\n`,
         expectedPattern: /Promise construction\/chaining is forbidden in pure core module/,
       },
       {
         name: 'destructured Math.random ({ random } = Math) bypass in pure sync.ts',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `export function badSync() { const { random } = Math; return random(); }\n`,
         expectedPattern:
           /Math\.random\(\) or dynamic\/destructured Math access is forbidden in deterministic pure module/,
       },
       {
         name: 'inner-block local shadowing attempting to mask outer setTimeout in pure sync.ts',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `export function badSync() { { const setTimeout = 1; void setTimeout; } return setTimeout(() => {}, 0); }\n`,
         expectedPattern:
           /ambient I\/O or timer global "setTimeout" is forbidden in pure core module/,
       },
       {
         name: 'implicit wall-clock Date via 2-arg applyBoardMetaPatch in pure sync.ts',
-        file: 'src/web/board/sync.ts',
-        code: `import { applyBoardMetaPatch, type BoardDocument } from '../../shared';\nexport function badPatch(d: BoardDocument) { return applyBoardMetaPatch(d, { title: 'x' }); }\n`,
+        file: 'src/web/board/state/sync.ts',
+        code: `import { applyBoardMetaPatch, type BoardDocument } from '../../../shared';\nexport function badPatch(d: BoardDocument) { return applyBoardMetaPatch(d, { title: 'x' }); }\n`,
         expectedPattern: /"applyBoardMetaPatch\(\.\.\.\)" in pure web module .* must pass explicit/,
       },
       {
         name: 'aliased 2-arg applyOperations import bypass in pure sync.ts',
-        file: 'src/web/board/sync.ts',
-        code: `import { applyOperations as ao, type BoardDocument } from '../../shared';\nexport function badOps(d: BoardDocument) { return ao(d, []); }\n`,
+        file: 'src/web/board/state/sync.ts',
+        code: `import { applyOperations as ao, type BoardDocument } from '../../../shared';\nexport function badOps(d: BoardDocument) { return ao(d, []); }\n`,
         expectedPattern: /"applyOperations\(\.\.\.\)" in pure web module .* must pass explicit/,
       },
       {
         name: 'first-class value alias of applyOperations in pure sync.ts',
-        file: 'src/web/board/sync.ts',
-        code: `import { applyOperations } from '../../shared';\nexport const fn = applyOperations;\n`,
+        file: 'src/web/board/state/sync.ts',
+        code: `import { applyOperations } from '../../../shared';\nexport const fn = applyOperations;\n`,
         expectedPattern:
           /"applyOperations" cannot be aliased, cast, or passed as a value in pure web module/,
       },
       {
         name: 'TS-wrapped (Math satisfies Math).random() bypass in pure sync.ts',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `export function badMath() { return (Math satisfies Math).random(); }\n`,
         expectedPattern:
           /Math\.random\(\) or dynamic\/destructured Math access is forbidden in deterministic pure module/,
       },
       {
         name: 'TS-wrapped (Date as typeof Date).now() bypass in pure sync.ts',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `export function badDate() { return (Date as typeof Date).now(); }\n`,
         expectedPattern: /wall-clock "Date" is forbidden in deterministic pure module/,
       },
@@ -1655,7 +1644,7 @@ describe('architecture boundary & anti-loophole enforcement', () => {
       },
       {
         name: 'top-level mutable let inside pure core module',
-        file: 'src/web/board/sync.ts',
+        file: 'src/web/board/state/sync.ts',
         code: `let hiddenCounter = 0;\nexport function bump() { hiddenCounter += 1; return hiddenCounter; }\n`,
         expectedPattern: /top-level "let" is forbidden in pure core modules/,
       },

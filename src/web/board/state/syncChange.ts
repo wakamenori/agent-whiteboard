@@ -5,7 +5,7 @@ import {
   type BoardDocument,
   type BoardOperation,
   type UpdateBoardMetaInput,
-} from '../../shared';
+} from '../../../shared';
 import { metadataDiff, restore } from './undo';
 
 export type Change = BoardOperation[] | UpdateBoardMetaInput;
@@ -133,6 +133,17 @@ export function resolveItemChange(
     : restore(origin, destination, base);
 }
 
+function updateSimulatedEntry(
+  simulated: Map<string, HistoryEntry>,
+  item: PendingItem,
+  before: BoardDocument,
+  after: BoardDocument,
+): void {
+  if (item.kind !== 'commit' || !item.entryId) return;
+  const existing = simulated.get(item.entryId);
+  if (existing) simulated.set(item.entryId, { ...existing, before, after });
+}
+
 export function projectPending(
   state: {
     readonly pending: readonly PendingItem[];
@@ -147,10 +158,7 @@ export function projectPending(
     try {
       const change = resolveItemChange(item, acc, simulated);
       const next = applyChangeToDoc(acc, change);
-      if (item.kind === 'commit' && item.entryId) {
-        const existing = simulated.get(item.entryId);
-        if (existing) simulated.set(item.entryId, { ...existing, before: acc, after: next });
-      }
+      updateSimulatedEntry(simulated, item, acc, next);
       acc = next;
     } catch {
       // Keep `acc` intact if a concurrent server update invalidated a queued optimistic op.

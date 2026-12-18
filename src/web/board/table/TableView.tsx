@@ -118,6 +118,110 @@ export function createLabelFilter(labels: () => ReadonlyMap<string, unknown>) {
   return { filter, setFilter, toggle };
 }
 
+function SortableHeader(props: {
+  field: SortKey;
+  label: string;
+  property?: PropertyDefinition;
+  sort: () => CardSort | null;
+  setSort: (next: CardSort | null) => void;
+  session: Session;
+}) {
+  const direction = () => (props.sort()?.key === props.field ? props.sort()?.direction : undefined);
+  function cycle() {
+    props.setSort(
+      direction() === 'desc' ? null : { key: props.field, direction: direction() ? 'desc' : 'asc' },
+    );
+  }
+  return (
+    <th
+      scope="col"
+      aria-sort={
+        direction() === 'asc' ? 'ascending' : direction() === 'desc' ? 'descending' : 'none'
+      }
+    >
+      <div class="column-label">
+        <button onClick={cycle} aria-label={'Sort by ' + props.label} title={props.label}>
+          <Show when={props.property}>
+            {(property) => (
+              <span class="type-hint">{property().type === 'number' ? '#' : 'Aa'}</span>
+            )}
+          </Show>
+          <span>{props.label}</span>
+          <Show when={direction()}>
+            <b>{direction() === 'asc' ? '↑' : '↓'}</b>
+          </Show>
+        </button>
+        <Show when={props.property}>
+          {(property) => (
+            <button
+              class="danger"
+              title="Delete property and its values"
+              aria-label={'Delete ' + props.label}
+              onClick={() => {
+                if (direction()) props.setSort(null);
+                props.session.commit([{ op: 'deleteProperty', id: property().id }]);
+              }}
+            >
+              <Icon name="close" size={15} />
+            </button>
+          )}
+        </Show>
+      </div>
+    </th>
+  );
+}
+
+function LabelFilterBar(props: {
+  cardsCount: () => number;
+  labels: () => Labels;
+  counts: () => { byId: Map<string, number>; unlabeled: number };
+  filter: () => LabelFilter;
+  setFilter: (next: LabelFilter) => void;
+  toggle: (id: string) => void;
+  session: Session;
+}) {
+  return (
+    <>
+      <div class="label-filters" role="group" aria-label="Filter by label">
+        <button
+          aria-pressed={!props.filter().length ? 'true' : 'false'}
+          onClick={() => props.setFilter([])}
+        >
+          All <span>{props.cardsCount()}</span>
+        </button>
+        <For each={[...props.labels().keys()]}>
+          {(id) => (
+            <LabelPill
+              label={props.labels().get(id)!}
+              count={props.counts().byId.get(id) ?? 0}
+              active={props.filter() !== 'unlabeled' && props.filter().includes(id)}
+              onToggle={() => props.toggle(id)}
+            />
+          )}
+        </For>
+        <button
+          aria-pressed={props.filter() === 'unlabeled' ? 'true' : 'false'}
+          onClick={() => props.setFilter(props.filter() === 'unlabeled' ? [] : 'unlabeled')}
+        >
+          No label <span>{props.counts().unlabeled}</span>
+        </button>
+        <button class="manage-labels" popovertarget="board-labels" title="Manage labels">
+          Labels <Icon name="down" size={14} />
+        </button>
+      </div>
+      <div id="board-labels" popover="auto" class="label-popover">
+        <div class="row">
+          <strong>Manage labels</strong>
+          <button popovertarget="board-labels" popovertargetaction="hide" aria-label="Close">
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+        <LabelManager session={props.session} labels={props.labels()} />
+      </div>
+    </>
+  );
+}
+
 export function TableView(props: { board: () => BoardDocument; session: Session }) {
   const elements = () => props.board().elements;
   const definitions = createDefinitions(() => props.board());
@@ -144,98 +248,51 @@ export function TableView(props: { board: () => BoardDocument; session: Session 
     ).map((card) => card.id),
   );
 
-  function Header(column: { field: SortKey; label: string; property?: PropertyDefinition }) {
-    const direction = () => (sort()?.key === column.field ? sort()?.direction : undefined);
-    function cycle() {
-      setSort(
-        direction() === 'desc'
-          ? null
-          : { key: column.field, direction: direction() ? 'desc' : 'asc' },
-      );
-    }
-    return (
-      <th
-        scope="col"
-        aria-sort={
-          direction() === 'asc' ? 'ascending' : direction() === 'desc' ? 'descending' : 'none'
-        }
-      >
-        <div class="column-label">
-          <button onClick={cycle} aria-label={'Sort by ' + column.label} title={column.label}>
-            <Show when={column.property}>
-              {(property) => (
-                <span class="type-hint">{property().type === 'number' ? '#' : 'Aa'}</span>
-              )}
-            </Show>
-            <span>{column.label}</span>
-            <Show when={direction()}>
-              <b>{direction() === 'asc' ? '↑' : '↓'}</b>
-            </Show>
-          </button>
-          <Show when={column.property}>
-            {(property) => (
-              <button
-                class="danger"
-                title="Delete property and its values"
-                aria-label={'Delete ' + column.label}
-                onClick={() => {
-                  if (direction()) setSort(null);
-                  props.session.commit([{ op: 'deleteProperty', id: property().id }]);
-                }}
-              >
-                <Icon name="close" size={15} />
-              </button>
-            )}
-          </Show>
-        </div>
-      </th>
-    );
-  }
-
   return (
     <div class="table-view">
-      <div class="label-filters" role="group" aria-label="Filter by label">
-        <button aria-pressed={!filter().length ? 'true' : 'false'} onClick={() => setFilter([])}>
-          All <span>{cards().length}</span>
-        </button>
-        <For each={[...labels().keys()]}>
-          {(id) => (
-            <LabelPill
-              label={labels().get(id)!}
-              count={counts().byId.get(id) ?? 0}
-              active={filter() !== 'unlabeled' && filter().includes(id)}
-              onToggle={() => toggle(id)}
-            />
-          )}
-        </For>
-        <button
-          aria-pressed={filter() === 'unlabeled' ? 'true' : 'false'}
-          onClick={() => setFilter(filter() === 'unlabeled' ? [] : 'unlabeled')}
-        >
-          No label <span>{counts().unlabeled}</span>
-        </button>
-        <button class="manage-labels" popovertarget="board-labels" title="Manage labels">
-          Labels <Icon name="down" size={14} />
-        </button>
-      </div>
-      <div id="board-labels" popover="auto" class="label-popover">
-        <div class="row">
-          <strong>Manage labels</strong>
-          <button popovertarget="board-labels" popovertargetaction="hide" aria-label="Close">
-            <Icon name="close" size={16} />
-          </button>
-        </div>
-        <LabelManager session={props.session} labels={labels()} />
-      </div>
+      <LabelFilterBar
+        cardsCount={() => cards().length}
+        labels={labels}
+        counts={counts}
+        filter={filter}
+        setFilter={setFilter}
+        toggle={toggle}
+        session={props.session}
+      />
       <table aria-label="Board cards">
         <thead>
           <tr>
-            <Header field="text" label="Card" />
-            <Header field="section" label="Section" />
-            <Header field="labels" label="Labels" />
+            <SortableHeader
+              field="text"
+              label="Card"
+              sort={sort}
+              setSort={setSort}
+              session={props.session}
+            />
+            <SortableHeader
+              field="section"
+              label="Section"
+              sort={sort}
+              setSort={setSort}
+              session={props.session}
+            />
+            <SortableHeader
+              field="labels"
+              label="Labels"
+              sort={sort}
+              setSort={setSort}
+              session={props.session}
+            />
             <For each={definitions()}>
               {(property) => (
-                <Header field={`prop:${property.id}`} label={property.name} property={property} />
+                <SortableHeader
+                  field={`prop:${property.id}`}
+                  label={property.name}
+                  property={property}
+                  sort={sort}
+                  setSort={setSort}
+                  session={props.session}
+                />
               )}
             </For>
             <th>

@@ -8,7 +8,7 @@ import {
   type BoardDocument,
   type BoardOperation,
 } from '../../src/shared';
-import * as Sync from '../../src/web/board/sync';
+import * as Sync from '../../src/web/board/state/sync';
 
 type SimEvent =
   | { kind: 'localRename'; title: string; project: string }

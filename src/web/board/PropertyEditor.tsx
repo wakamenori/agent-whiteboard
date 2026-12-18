@@ -9,7 +9,7 @@ import {
 } from '../../shared';
 import { editKey } from '../ui/editKey';
 import { Icon } from '../ui/icons';
-import { parsePropertyInput } from './card';
+import { parsePropertyInput } from './state/card';
 import type { Session } from './session';
 
 // Keep editors mounted when a server echo replaces the board with equivalent definitions.

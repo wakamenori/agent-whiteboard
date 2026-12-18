@@ -15,13 +15,10 @@ import {
   type LabelDefinition,
   type PropertyDefinition,
   type UpdateBoardMetaInput,
-} from '../../shared';
+} from '../../../shared';
 
 export function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b)) {
-    return true;
-  }
+  if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
   if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
   if (Array.isArray(a) || Array.isArray(b)) {
     return (
