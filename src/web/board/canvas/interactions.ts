@@ -7,6 +7,7 @@ import {
   computePinch,
   resolveGestureMovePlan,
   resolvePointerDownPlan,
+  resolveWheelPlan,
   type Gesture,
   type PointerDownPlan,
 } from './gestures';
@@ -63,15 +64,18 @@ function handleTouchPinch(
 function handleWheelEvent(event: WheelEvent, viewport: Viewport) {
   if (isEditableEventTarget(event.target) && !event.ctrlKey && !event.metaKey) return;
   event.preventDefault();
-  const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
-  if (event.ctrlKey || event.metaKey) {
-    viewport.zoomBy(Math.exp(-event.deltaY * factor * 0.008), point(event));
+  const plan = resolveWheelPlan({
+    deltaX: event.deltaX,
+    deltaY: event.deltaY,
+    deltaMode: event.deltaMode,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    pageHeight: innerHeight,
+  });
+  if (plan.kind === 'zoom') {
+    viewport.zoomBy(plan.factor, point(event));
   } else {
-    viewport.setView((v) => ({
-      ...v,
-      x: v.x - event.deltaX * factor,
-      y: v.y - event.deltaY * factor,
-    }));
+    viewport.setView((v) => ({ ...v, x: v.x - plan.dx, y: v.y - plan.dy }));
   }
 }
 
