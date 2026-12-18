@@ -358,3 +358,35 @@ export function resolveCanvasKeyIntent(input: {
   if (event.metaKey || event.ctrlKey) return { kind: 'ignore', flushNudge };
   return resolvePlainKeyIntent(key, selected, flushNudge);
 }
+
+const WHEEL_ZOOM_SENSITIVITY = 0.008;
+const WHEEL_ZOOM_KNEE = 24;
+const WHEEL_ZOOM_EXCESS_RATIO = 0.25;
+const WHEEL_ZOOM_MAX_DELTA = 60;
+
+export interface WheelInput {
+  deltaX: number;
+  deltaY: number;
+  deltaMode: number;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  pageHeight: number;
+}
+
+export type WheelPlan = { kind: 'zoom'; factor: number } | { kind: 'pan'; dx: number; dy: number };
+
+export function resolveWheelPlan(input: WheelInput): WheelPlan {
+  const unit = input.deltaMode === 1 ? 16 : input.deltaMode === 2 ? input.pageHeight : 1;
+  if (!input.ctrlKey && !input.metaKey) {
+    return { kind: 'pan', dx: input.deltaX * unit, dy: input.deltaY * unit };
+  }
+  const delta = input.deltaY * unit;
+  const magnitude = Math.abs(delta);
+  const compressed =
+    magnitude <= WHEEL_ZOOM_KNEE
+      ? magnitude
+      : WHEEL_ZOOM_KNEE + (magnitude - WHEEL_ZOOM_KNEE) * WHEEL_ZOOM_EXCESS_RATIO;
+  const effective = Math.min(compressed, WHEEL_ZOOM_MAX_DELTA);
+  const factor = Math.exp(-Math.sign(delta) * effective * WHEEL_ZOOM_SENSITIVITY);
+  return { kind: 'zoom', factor };
+}
