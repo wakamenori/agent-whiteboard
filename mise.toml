@@ -1,3 +1,4 @@
 [tools]
 node = "26.13.1"
 pnpm = "12.23.0"
+"github:mizchi/similarity" = "0.5.0"

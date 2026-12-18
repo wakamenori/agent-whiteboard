@@ -1,34 +1,27 @@
 import {
   applyOperations,
-  findPropertyValueProblem,
   getBoardLabels,
   getBoardProperties,
   getElement,
   inCreationOrder,
-  isBox,
   isCard,
   propertyValue,
   type BoardDocument,
   type BoardElement,
   type BoardElements,
   type BoardOperation,
-  type CardElement,
-  type CardPropertiesPatch,
   type ConnectorElement,
-  type ElementPatch,
   type LabelDefinition,
   type PropertyDefinition,
-} from '../../shared';
+} from '../../../shared';
+import { buildSurvivingElementPatch, type ElementUpdateContext } from './undoPatch';
 import {
   deepEqual,
   elementsMatch,
   isPropertyUncontestedOnCards,
-  isValidConnectorEndpoint,
   mergeCascadeDeletedConnector,
   metadataDiff,
-  normalizeScalarField,
   projectElementToBoard,
-  resolveSurvivingSectionId,
   sanitizeRestoredElement,
   type BoardMetadataSnapshot,
 } from './undoProjection';
@@ -171,213 +164,36 @@ function deleteSameIdTypeReplacements(
   }
 }
 
-function computeCardPropertiesPatch(
-  old: CardElement,
-  element: CardElement,
-  liveBeforeBatch: CardElement,
-  liveWorking: CardElement,
-  projectedOld: CardElement,
+function restoreCascadeDeletedConnector(
+  state: RestoreState,
+  ctx: ElementUpdateContext,
+  old: BoardElement,
+  element: BoardElement,
+  liveBeforeBatch: BoardElement,
   liveProps: PropertyDefinition[],
-): CardPropertiesPatch | undefined {
-  if (
-    old.properties === element.properties &&
-    liveWorking.properties === liveBeforeBatch.properties
-  ) {
-    return undefined;
-  }
-  const values: CardPropertiesPatch = {};
-  const keys = new Set([
-    ...Object.keys(old.properties ?? {}),
-    ...Object.keys(element.properties ?? {}),
-  ]);
-  for (const key of keys) {
-    const toVal = propertyValue(element, key);
-    if (deepEqual(propertyValue(liveWorking, key), toVal)) continue;
-    if (!deepEqual(propertyValue(liveBeforeBatch, key), propertyValue(projectedOld, key))) continue;
-    const patchVal = toVal ?? null;
-    if (!findPropertyValueProblem(liveProps, key, patchVal)) {
-      values[key] = patchVal;
-    }
-  }
-  return Object.keys(values).length > 0 ? values : undefined;
-}
-
-function applyCardLabelsPatch(
-  patch: ElementPatch,
-  old: CardElement,
-  element: CardElement,
-  liveBeforeBatch: CardElement,
-  liveWorking: CardElement,
-  projectedOld: CardElement,
   liveLabels: Map<string, LabelDefinition>,
-  toLabels: Map<string, LabelDefinition>,
 ): void {
-  const fromIds = old.labelIds ?? [];
-  const toIds = element.labelIds ?? [];
-  if (deepEqual(fromIds, toIds)) return;
-
-  const liveIds = liveWorking.labelIds ?? [];
-  if (deepEqual(liveBeforeBatch.labelIds ?? [], projectedOld.labelIds ?? [])) {
-    const desired = toIds.filter((key) => liveLabels.has(key));
-    if (!deepEqual(liveIds, desired)) patch.labelIds = desired;
+  if (
+    element.type !== 'connector' ||
+    old.type !== 'connector' ||
+    liveBeforeBatch.type !== 'connector'
+  ) {
     return;
   }
-
-  const fromSet = new Set(fromIds);
-  const toSet = new Set(toIds);
-  const liveSet = new Set(liveIds);
-  const added = toIds.filter(
-    (key) => !fromSet.has(key) && !liveSet.has(key) && liveLabels.has(key) && toLabels.has(key),
-  );
-  const removed = fromIds.filter(
-    (key) => !toSet.has(key) && liveSet.has(key) && liveLabels.has(key),
-  );
-  if (added.length > 0) patch.addLabelIds = added;
-  if (removed.length > 0) patch.removeLabelIds = removed;
-}
-
-function applyScalarFieldDiffs(
-  patch: ElementPatch,
-  old: BoardElement,
-  element: BoardElement,
-  liveBeforeBatch: BoardElement,
-  liveWorking: BoardElement,
-  projectedOld: BoardElement,
-  toElements: BoardElements,
-  workingElements: BoardElements,
-): void {
-  for (const field of new Set([...Object.keys(old), ...Object.keys(element)])) {
-    if (field === 'id' || field === 'type' || field === 'properties' || field === 'labelIds') {
-      continue;
-    }
-    const oldVal = normalizeScalarField(old, field);
-    const toVal = normalizeScalarField(element, field);
-    if (deepEqual(oldVal, toVal) || deepEqual(normalizeScalarField(liveWorking, field), toVal)) {
-      continue;
-    }
-    if (
-      !deepEqual(
-        normalizeScalarField(liveBeforeBatch, field),
-        normalizeScalarField(projectedOld, field),
-      )
-    ) {
-      continue;
-    }
-    if (field === 'sectionId') {
-      const desiredSectionId = resolveSurvivingSectionId(
-        (toVal as string | null) ?? null,
-        toElements,
-        workingElements,
-        element.id,
-      );
-      if (!deepEqual(normalizeScalarField(liveWorking, 'sectionId'), desiredSectionId)) {
-        patch.sectionId = desiredSectionId;
-      }
-    } else if (
-      (field !== 'fromId' && field !== 'toId') ||
-      isValidConnectorEndpoint(workingElements, toVal as string)
-    ) {
-      Object.assign(patch, { [field]: toVal });
-    }
-  }
-}
-
-function pinRestoredGeometry(
-  patch: ElementPatch,
-  element: BoardElement,
-  liveBeforeBatch: BoardElement,
-  liveWorking: BoardElement,
-  projectedOld: BoardElement,
-): void {
-  const hasContentResizeTrigger =
-    patch.text !== undefined || patch.shape !== undefined || patch.fontSize !== undefined;
-  if (
-    hasContentResizeTrigger &&
-    element.type !== 'section' &&
-    isBox(element) &&
-    isBox(liveBeforeBatch) &&
-    isBox(liveWorking) &&
-    isBox(projectedOld)
-  ) {
-    if (patch.height === undefined) {
-      patch.height = deepEqual(liveBeforeBatch.height, projectedOld.height)
-        ? element.height
-        : liveWorking.height;
-    }
-    if (element.type === 'text' && patch.width === undefined) {
-      patch.width = deepEqual(liveBeforeBatch.width, projectedOld.width)
-        ? element.width
-        : liveWorking.width;
-    }
-  }
-  if (
-    element.type === 'section' &&
-    Object.keys(patch).length > 0 &&
-    patch.zIndex === undefined &&
-    deepEqual(liveBeforeBatch.zIndex, projectedOld.zIndex)
-  ) {
-    patch.zIndex = element.zIndex;
-  }
-}
-
-interface ElementUpdateContext {
-  from: BoardDocument;
-  to: BoardDocument;
-  current: BoardDocument;
-  toLabels: Map<string, LabelDefinition>;
-}
-
-function buildSurvivingElementPatch(
-  ctx: ElementUpdateContext,
-  working: BoardDocument,
-  old: BoardElement,
-  element: BoardElement,
-  liveBeforeBatch: BoardElement,
-  liveWorking: BoardElement,
-  liveProps: PropertyDefinition[],
-  liveLabels: Map<string, LabelDefinition>,
-): ElementPatch {
-  const projectedOld = projectElementToBoard(old, ctx.from.elements, ctx.current);
-  const patch: ElementPatch = {};
-  if (
-    isCard(old) &&
-    isCard(element) &&
-    isCard(liveBeforeBatch) &&
-    isCard(liveWorking) &&
-    isCard(projectedOld)
-  ) {
-    const propPatch = computeCardPropertiesPatch(
-      old,
-      element,
-      liveBeforeBatch,
-      liveWorking,
-      projectedOld,
-      liveProps,
-    );
-    if (propPatch) patch.properties = propPatch;
-    applyCardLabelsPatch(
-      patch,
-      old,
-      element,
-      liveBeforeBatch,
-      liveWorking,
-      projectedOld,
-      liveLabels,
-      ctx.toLabels,
-    );
-  }
-  applyScalarFieldDiffs(
-    patch,
+  const projectedOld = projectElementToBoard(
     old,
-    element,
-    liveBeforeBatch,
-    liveWorking,
-    projectedOld,
+    ctx.from.elements,
+    ctx.current,
+  ) as ConnectorElement;
+  const merged = mergeCascadeDeletedConnector(old, element, liveBeforeBatch, projectedOld);
+  const restored = sanitizeRestoredElement(
+    merged,
     ctx.to.elements,
-    working.elements,
+    state.working.elements,
+    liveProps,
+    liveLabels,
   );
-  pinRestoredGeometry(patch, element, liveBeforeBatch, liveWorking, projectedOld);
-  return patch;
+  if (restored) pushRestoreOp(state, { op: 'upsert', element: restored });
 }
 
 function restoreSingleTargetElement(
@@ -404,36 +220,22 @@ function restoreSingleTargetElement(
     if (restored) pushRestoreOp(state, { op: 'upsert', element: restored });
     return;
   }
-
   if (!liveBeforeBatch || liveBeforeBatch.type !== element.type) return;
-
   if (!liveWorking) {
-    if (
-      element.type === 'connector' &&
-      old.type === 'connector' &&
-      liveBeforeBatch.type === 'connector'
-    ) {
-      const projectedOld = projectElementToBoard(
-        old,
-        ctx.from.elements,
-        ctx.current,
-      ) as ConnectorElement;
-      const merged = mergeCascadeDeletedConnector(old, element, liveBeforeBatch, projectedOld);
-      const restored = sanitizeRestoredElement(
-        merged,
-        ctx.to.elements,
-        state.working.elements,
-        liveProps,
-        liveLabels,
-      );
-      if (restored) pushRestoreOp(state, { op: 'upsert', element: restored });
-    }
+    restoreCascadeDeletedConnector(
+      state,
+      ctx,
+      old,
+      element,
+      liveBeforeBatch,
+      liveProps,
+      liveLabels,
+    );
     return;
   }
-
-  if (liveWorking.type !== element.type) return;
-  if (old === element && liveWorking === liveBeforeBatch) return;
-
+  if (liveWorking.type !== element.type || (old === element && liveWorking === liveBeforeBatch)) {
+    return;
+  }
   const patch = buildSurvivingElementPatch(
     ctx,
     state.working,
@@ -444,9 +246,7 @@ function restoreSingleTargetElement(
     liveProps,
     liveLabels,
   );
-  if (Object.keys(patch).length > 0) {
-    pushRestoreOp(state, { op: 'update', id, patch });
-  }
+  if (Object.keys(patch).length > 0) pushRestoreOp(state, { op: 'update', id, patch });
 }
 
 function pruneRetainedDeleteDependencies(

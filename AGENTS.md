@@ -2,6 +2,7 @@
 
 ## 1. Core Objectives
 
+- **Verification**: Run `pnpm check` from the repository root before reporting a change complete. It formats files locally and checks formatting in CI. Name new checks `check:*` to run them automatically in declaration order. Review similarity findings and consolidate only code that owns the same decision.
 - **Locality of Change**: Every decision has a single owning module; changing a specification maps uniquely to its owner.
 - **Locality of Verification**: Structural, authority, and invariant boundaries isolate unmodified modules; review requires checking only new decisions, new couplings, and weakened guarantees.
 - **Mechanical Enforcement**: Shortcuts, boundary leaks, type escapes, rule suppressions, and skipped checks fail deterministically in `pnpm check`.

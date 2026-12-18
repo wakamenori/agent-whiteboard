@@ -19,7 +19,7 @@ import {
 } from '../shared/index';
 import { DEFAULT_PORT } from './daemon';
 import { SessionHub } from './hub';
-import { acquireDataDirLock } from './runtime';
+import { acquireDataDirLock } from './lock';
 import { serveStatic } from './static';
 import { BoardStore, resolveDataDir } from './store';
 import { startBoardWatcher, type BoardWatcher } from './watcher';
@@ -191,31 +191,12 @@ async function routeApiRequest(
   throw new HttpError(404, `no such route: ${route}`);
 }
 
-/** Resolves once the server accepts connections and rejects if it cannot listen. */
-export async function createWhiteboardServer(
-  options: WhiteboardServerOptions = {},
-): Promise<WhiteboardServer> {
-  const {
-    port = DEFAULT_PORT,
-    allowPortFallback = false,
-    host = '127.0.0.1',
-    dataDir,
-    webDistDir = DEFAULT_WEB_DIST_DIR,
-  } = options;
-  const resolvedDataDir = resolveDataDir(dataDir);
-  const releaseDataDirLock = await acquireDataDirLock(resolvedDataDir);
-  const store = new BoardStore(resolvedDataDir);
-  const hub = new SessionHub();
-  let watcher: BoardWatcher | undefined;
-  const webSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
-  let url = '';
-  const routerCtx: RouterContext = {
-    store,
-    hub,
-    getWatcher: () => watcher,
-    getBaseUrl: () => url,
-  };
-
+function createHttpServer(
+  routerCtx: RouterContext,
+  host: string,
+  webDistDir: string,
+  webSockets: WebSocketServer,
+): Server {
   const server = createServer((req, res) => {
     const sendJson = (status: number, body: ApiSuccessBody | ErrorBody): void => {
       res
@@ -250,8 +231,49 @@ export async function createWhiteboardServer(
       );
       return;
     }
-    webSockets.handleUpgrade(req, socket, head, (client) => hub.addClient(client));
+    webSockets.handleUpgrade(req, socket, head, (client) => routerCtx.hub.addClient(client));
   });
+
+  return server;
+}
+
+function closeHttpServer(
+  server: Server,
+  webSockets: WebSocketServer,
+  watcher?: BoardWatcher,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    watcher?.close();
+    server.close((error) => (error ? reject(error) : resolve()));
+    for (const client of webSockets.clients) client.terminate();
+  });
+}
+
+/** Resolves once the server accepts connections and rejects if it cannot listen. */
+export async function createWhiteboardServer(
+  options: WhiteboardServerOptions = {},
+): Promise<WhiteboardServer> {
+  const {
+    port = DEFAULT_PORT,
+    allowPortFallback = false,
+    host = '127.0.0.1',
+    dataDir,
+    webDistDir = DEFAULT_WEB_DIST_DIR,
+  } = options;
+  const resolvedDataDir = resolveDataDir(dataDir);
+  const releaseDataDirLock = await acquireDataDirLock(resolvedDataDir);
+  const store = new BoardStore(resolvedDataDir);
+  const hub = new SessionHub();
+  let watcher: BoardWatcher | undefined;
+  const webSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
+  let url = '';
+  const routerCtx: RouterContext = {
+    store,
+    hub,
+    getWatcher: () => watcher,
+    getBaseUrl: () => url,
+  };
+  const server = createHttpServer(routerCtx, host, webDistDir, webSockets);
 
   try {
     await listenWithFallback(server, host, port, allowPortFallback);
@@ -265,11 +287,7 @@ export async function createWhiteboardServer(
       /** Lets running requests finish, but does not wait for open WebSockets. */
       close: async () => {
         try {
-          await new Promise<void>((resolve, reject) => {
-            watcher?.close();
-            server.close((error) => (error ? reject(error) : resolve()));
-            for (const client of webSockets.clients) client.terminate();
-          });
+          await closeHttpServer(server, webSockets, watcher);
         } finally {
           await releaseDataDirLock();
         }
@@ -278,10 +296,7 @@ export async function createWhiteboardServer(
   } catch (error) {
     watcher?.close();
     if (server.listening) {
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        for (const client of webSockets.clients) client.terminate();
-      });
+      await closeHttpServer(server, webSockets).catch(() => undefined);
     }
     await releaseDataDirLock();
     throw error;

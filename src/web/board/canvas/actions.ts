@@ -14,6 +14,14 @@ import { center, sectionAt, type Rect } from './geometry';
 
 export type Layout = 'LR' | 'TB' | 'grid';
 
+export function content(element: BoardElement) {
+  return element.type === 'section'
+    ? element.title
+    : element.type === 'connector'
+      ? (element.label ?? '')
+      : element.text;
+}
+
 export function expanded(elements: BoardElements, items: BoardElement[]) {
   const ids = new Set(
     items.flatMap((e) =>

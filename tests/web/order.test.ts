@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyOperations, createBoardDocument, type BoardOperation } from '../../src/shared';
 import { duplicate } from '../../src/web/board/canvas/actions';
-import { restore } from '../../src/web/board/undo';
+import { restore } from '../../src/web/board/state/undo';
 
 // Children and inner sections are inserted before the sections that contain them,
 // so insertion order alone would recreate elements before their parents.

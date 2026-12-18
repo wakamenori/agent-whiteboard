@@ -8,19 +8,23 @@ import {
   type BoxElement,
   type Point,
   type ShapeKind,
+  type Size,
   type UpsertElementInput,
 } from '../../../shared';
 import { adopt, expanded, membershipOperations, outerParent, resize } from './actions';
 import { bounds, connection, getBox, sectionAt, snapTarget, type Rect } from './geometry';
 import { resolveShortcut, type Shortcut, type ShortcutKeyEvent, type Tool } from './shortcuts';
 
-export type Gesture = { pointer: number; start: Point } & (
-  | { type: 'pan'; initial: Point & { zoom: number } }
-  | { type: 'move'; boxes: BoxElement[] }
-  | { type: 'resize'; box: BoxElement; corner: string }
-  | { type: 'marquee'; keep: string[] }
-  | { type: 'link'; box: BoxElement }
-);
+type GestureStart = { pointer: number; start: Point };
+
+export type Gesture = GestureStart &
+  (
+    | { type: 'pan'; initial: Point & { zoom: number } }
+    | { type: 'move'; boxes: BoxElement[] }
+    | { type: 'resize'; box: BoxElement; corner: string }
+    | { type: 'marquee'; keep: string[] }
+    | { type: 'link'; box: BoxElement }
+  );
 
 export function computePinch(
   points: Iterable<Point>,
@@ -105,10 +109,7 @@ export function collectSelectionZoomTargets(
   return targets;
 }
 
-function defaultInsertedBoxSize(
-  type: BoxElement['type'],
-  kind: ShapeKind,
-): { width: number; height: number } {
+function defaultInsertedBoxSize(type: BoxElement['type'], kind: ShapeKind): Size {
   if (type === 'section') return estimateElementSize('section', '');
   if (type === 'sticky') return { width: 192, height: 176 };
   if (type === 'shape') return { width: 180, height: kind === 'diamond' ? 140 : 104 };
@@ -170,10 +171,7 @@ export type PointerDownPlan =
   | { kind: 'selectionOnly'; nextSelection: string[] }
   | { kind: 'selectAndMove'; nextSelection?: string[]; gesture?: Gesture };
 
-function resolveConnectorPointerDown(
-  ctx: PointerDownContext,
-  base: { start: Point; pointer: number },
-): PointerDownPlan {
+function resolveConnectorPointerDown(ctx: PointerDownContext, base: GestureStart): PointerDownPlan {
   if (ctx.sourceId) {
     const target = ctx.snappedTarget ?? getBox(ctx.elements, ctx.hitElementId);
     return target
@@ -193,10 +191,7 @@ function resolveConnectorPointerDown(
   };
 }
 
-function resolveSelectPointerDown(
-  ctx: PointerDownContext,
-  base: { start: Point; pointer: number },
-): PointerDownPlan {
+function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): PointerDownPlan {
   if (ctx.handle && ctx.singleBox) {
     if (ctx.handle === 'link') {
       return {
@@ -323,6 +318,20 @@ export type CanvasKeyIntent =
   | { kind: 'deleteSelection'; flushNudge: boolean }
   | { kind: 'holdSpace'; flushNudge: boolean };
 
+function resolvePlainKeyIntent(
+  key: string,
+  selected: BoardElement[],
+  flushNudge: boolean,
+): CanvasKeyIntent {
+  const onlySelected = selected.length === 1 ? selected[0] : undefined;
+  if (key === 'enter' && onlySelected) {
+    return { kind: 'editSingle', flushNudge, element: onlySelected };
+  }
+  if (key === 'delete' || key === 'backspace') return { kind: 'deleteSelection', flushNudge };
+  if (key === ' ') return { kind: 'holdSpace', flushNudge };
+  return { kind: 'ignore', flushNudge };
+}
+
 export function resolveCanvasKeyIntent(input: {
   event: ShortcutKeyEvent;
   hasGesture: boolean;
@@ -341,19 +350,11 @@ export function resolveCanvasKeyIntent(input: {
   if (key === 'escape') return { kind: 'escape', flushNudge };
   if (hasGesture) return { kind: 'ignore', flushNudge };
   if (shortcut) {
-    if (shortcut.type === 'nudge') {
-      return selected.some(isBox)
-        ? { kind: 'shortcut', flushNudge, shortcut, trackArrowKey: key }
-        : { kind: 'ignore', flushNudge };
-    }
-    return { kind: 'shortcut', flushNudge, shortcut };
+    if (shortcut.type !== 'nudge') return { kind: 'shortcut', flushNudge, shortcut };
+    return selected.some(isBox)
+      ? { kind: 'shortcut', flushNudge, shortcut, trackArrowKey: key }
+      : { kind: 'ignore', flushNudge };
   }
   if (event.metaKey || event.ctrlKey) return { kind: 'ignore', flushNudge };
-  const onlySelected = selected.length === 1 ? selected[0] : undefined;
-  if (key === 'enter' && onlySelected) {
-    return { kind: 'editSingle', flushNudge, element: onlySelected };
-  }
-  if (key === 'delete' || key === 'backspace') return { kind: 'deleteSelection', flushNudge };
-  if (key === ' ') return { kind: 'holdSpace', flushNudge };
-  return { kind: 'ignore', flushNudge };
+  return resolvePlainKeyIntent(key, selected, flushNudge);
 }

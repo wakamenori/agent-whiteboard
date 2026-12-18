@@ -11,13 +11,14 @@
     "dev:web": "vite",
     "dev:server": "tsx watch src/server/cli-entry.ts",
     "build": "node scripts/build.mjs",
-    "build:check": "node scripts/build.mjs --check",
-    "format": "oxfmt",
-    "format:check": "oxfmt --check",
-    "lint": "oxlint --type-aware --deny-warnings",
-    "typecheck": "tsc -p tsconfig.shared.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc --noEmit",
     "test": "vitest run --allowOnly=false",
-    "check": "pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build:check"
+    "check": "pnpm run --sequential \"/^check:/\"",
+    "check:format": "if [ -n \"$CI\" ]; then oxfmt --check; else oxfmt --write; fi",
+    "check:types": "tsc -p tsconfig.shared.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc --noEmit",
+    "check:lint": "oxlint --type-aware --deny-warnings",
+    "check:test": "pnpm test",
+    "check:build": "pnpm run build --check",
+    "check:similarity": "mise exec github:mizchi/similarity -- similarity-ts src --threshold 0.90"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.5",

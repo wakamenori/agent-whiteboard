@@ -153,22 +153,28 @@ const commands: Record<string, Command> = {
   },
 };
 
+const HELP_ARGS = new Set(['--help', '-h', 'help']);
+
+async function runServeCommand(args: string[]): Promise<void> {
+  const { values, positionals } = parseCommandLine(args, {
+    port: { type: 'string' },
+    'data-dir': { type: 'string' },
+  });
+  if (values.help) {
+    console.log(commandHelp('serve'));
+    return;
+  }
+  rejectExtraArguments(positionals);
+  await runServer(values as RunServerFlags);
+}
+
 async function main([name, ...args]: string[]): Promise<void> {
-  if (name === undefined || name === '--help' || name === '-h' || name === 'help') {
+  if (name === undefined || HELP_ARGS.has(name)) {
     console.log(mainHelp());
     return;
   }
   if (name === 'serve') {
-    const { values, positionals } = parseCommandLine(args, {
-      port: { type: 'string' },
-      'data-dir': { type: 'string' },
-    });
-    if (values.help) {
-      console.log(commandHelp(name));
-      return;
-    }
-    rejectExtraArguments(positionals);
-    await runServer(values as RunServerFlags);
+    await runServeCommand(args);
     return;
   }
 

@@ -19,6 +19,7 @@ import {
 } from '../../../shared';
 import { palette } from '../../drawing/palette';
 import { LabelPill, type Labels } from '../LabelEditor';
+import { content } from './actions';
 import { connection, type Rect } from './geometry';
 
 export function position(rect: Rect): JSX.CSSProperties {
@@ -28,14 +29,6 @@ export function position(rect: Rect): JSX.CSSProperties {
     width: rect.width + 'px',
     height: rect.height + 'px',
   };
-}
-
-export function content(element: BoardElement) {
-  return element.type === 'section'
-    ? element.title
-    : element.type === 'connector'
-      ? (element.label ?? '')
-      : element.text;
 }
 
 function InlineEditor(props: { element: BoardElement; finish: (text?: string) => void }) {

@@ -28,7 +28,11 @@ jobs:
         with:
           node-version-file: mise.toml
           cache: pnpm
+      - name: Setup similarity-ts
+        uses: jdx/mise-action@v5
+        with:
+          install_args: github:mizchi/similarity
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Run quality gate
-        run: pnpm run check
+        run: pnpm check

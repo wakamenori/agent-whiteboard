@@ -15,6 +15,39 @@ export interface BoardWatcher {
   close(): void;
 }
 
+function extractWatchedBoardId(filename: string | Buffer | null): string | null {
+  if (!filename) return null;
+  const name = filename.toString();
+  if (!name.endsWith(BOARD_FILE_SUFFIX)) return null;
+  const id = name.slice(0, -BOARD_FILE_SUFFIX.length);
+  return BoardIdSchema.safeParse(id).success ? id : null;
+}
+
+async function syncBoardFromDisk(
+  store: BoardStore,
+  hub: SessionHub,
+  lastBroadcast: Map<string, string | null>,
+  isClosed: () => boolean,
+  id: string,
+): Promise<void> {
+  if (isClosed()) return;
+  try {
+    const board = await store.get(id);
+    if (isClosed()) return;
+    if (board) {
+      const snapshot = boardSnapshot(board);
+      if (lastBroadcast.get(id) === snapshot) return;
+      lastBroadcast.set(id, snapshot);
+      hub.broadcastBoardUpdated(board);
+    } else if (lastBroadcast.get(id) !== null) {
+      lastBroadcast.set(id, null);
+      hub.broadcastBoardDeleted(id);
+    }
+  } catch {
+    // Ignore transient partial/corrupt files while a cloud sync client is mid-write.
+  }
+}
+
 /**
  * Watches `<dataDir>/boards/` so external edits (e.g. iCloud Drive or Google Drive
  * syncing a board JSON from another machine) push live updates to open browsers.
@@ -33,19 +66,16 @@ export async function startBoardWatcher(
     store.boardsDir,
     { persistent: false },
     (_eventType, filename) => {
-      if (closed || !filename) return;
-      const name = filename.toString();
-      if (!name.endsWith(BOARD_FILE_SUFFIX)) return;
-      const id = name.slice(0, -BOARD_FILE_SUFFIX.length);
-      if (!BoardIdSchema.safeParse(id).success) return;
-
+      if (closed) return;
+      const id = extractWatchedBoardId(filename);
+      if (!id) return;
       const existing = timers.get(id);
       if (existing) clearTimeout(existing);
       timers.set(
         id,
         setTimeout(() => {
           timers.delete(id);
-          void syncBoard(id);
+          void syncBoardFromDisk(store, hub, lastBroadcast, () => closed, id);
         }, debounceMs),
       );
     },
@@ -54,26 +84,6 @@ export async function startBoardWatcher(
   watcher.on('error', (error) => {
     if (!closed) console.error(`board watcher error: ${error.message}`);
   });
-
-  async function syncBoard(id: string): Promise<void> {
-    if (closed) return;
-    try {
-      const board = await store.get(id);
-      if (closed) return;
-      if (board) {
-        const snapshot = boardSnapshot(board);
-        if (lastBroadcast.get(id) === snapshot) return;
-        lastBroadcast.set(id, snapshot);
-        hub.broadcastBoardUpdated(board);
-      } else {
-        if (lastBroadcast.get(id) === null) return;
-        lastBroadcast.set(id, null);
-        hub.broadcastBoardDeleted(id);
-      }
-    } catch {
-      // Ignore transient partial/corrupt files while a cloud sync client is mid-write.
-    }
-  }
 
   return {
     noteLocalChange(boardId: string, board: BoardDocument | null) {

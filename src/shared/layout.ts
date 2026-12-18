@@ -1,14 +1,13 @@
 import { Graph, layout as runDagre } from '@dagrejs/dagre';
 import type { EdgeLabel, GraphLabel, NodeLabel } from '@dagrejs/dagre';
+import { BoardOperationError, type LayoutDirection } from './protocol';
 import {
-  BoardOperationError,
   getAncestorSectionIds,
   getElement,
   type BoardDocument,
   type BoardElement,
   type BoardElements,
   type BoxElement,
-  type LayoutDirection,
   type SectionElement,
 } from './schema';
 import {

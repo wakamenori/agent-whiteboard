@@ -9,7 +9,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { ZodError } from 'zod';
 import { createWhiteboardServer } from '../../src/server/app';
-import { acquireDataDirLock } from '../../src/server/runtime';
+import { acquireDataDirLock } from '../../src/server/lock';
 import { BoardStore } from '../../src/server/store';
 import {
   BoardDocumentSchema,

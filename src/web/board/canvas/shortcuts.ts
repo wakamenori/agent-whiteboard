@@ -83,22 +83,24 @@ function resolveModifiedShortcut(key: string, event: ShortcutKeyEvent): Shortcut
   return;
 }
 
+function resolveArrowNudge(key: string, shiftKey: boolean): Shortcut | undefined {
+  const arrow = Object.hasOwn(ARROWS, key) ? ARROWS[key] : undefined;
+  if (!arrow) return undefined;
+  const [x, y] = arrow;
+  const step = shiftKey ? 10 : 1;
+  return { type: 'nudge', x: x * step, y: y * step };
+}
+
 /** FigJam's keyboard shortcuts for what this whiteboard supports. */
 export function resolveShortcut(event: ShortcutKeyEvent): Shortcut | undefined {
   if (event.altKey) return;
   const key = event.key.toLowerCase();
   if (event.metaKey || event.ctrlKey) return resolveModifiedShortcut(key, event);
-  const digit =
-    event.shiftKey && Object.hasOwn(SHIFTED_DIGITS, event.code)
-      ? SHIFTED_DIGITS[event.code]
-      : undefined;
-  if (digit) return digit;
-  const arrow = Object.hasOwn(ARROWS, key) ? ARROWS[key] : undefined;
-  if (arrow) {
-    const [x, y] = arrow;
-    const step = event.shiftKey ? 10 : 1;
-    return { type: 'nudge', x: x * step, y: y * step };
+  if (event.shiftKey && Object.hasOwn(SHIFTED_DIGITS, event.code)) {
+    return SHIFTED_DIGITS[event.code];
   }
+  const nudge = resolveArrowNudge(key, event.shiftKey);
+  if (nudge) return nudge;
   if (key === '+' || (key === '=' && !event.shiftKey)) return { type: 'zoom', to: 'in' };
   if (key === '-' || key === '_') return { type: 'zoom', to: 'out' };
   const tools = event.shiftKey ? SHIFTED : PLAIN;

@@ -142,19 +142,24 @@ describe('SKILL.md and package version contract', () => {
       scripts?: Record<string, string>;
     };
 
-    expect(pkg.scripts?.['check']).toBe(
-      'pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build:check',
+    const scripts = pkg.scripts ?? {};
+    expect(scripts.check).toBe('pnpm run --sequential "/^check:/"');
+    expect(Object.keys(scripts).find((name) => name.startsWith('check:'))).toBe('check:format');
+    expect(scripts['check:format']).toBe(
+      'if [ -n "$CI" ]; then oxfmt --check; else oxfmt --write; fi',
     );
-    expect(pkg.scripts?.['format:check']).toBe('oxfmt --check');
-    expect(pkg.scripts?.['lint']).toContain('--type-aware');
-    expect(pkg.scripts?.['lint']).toContain('--deny-warnings');
-    expect(pkg.scripts?.['test']).toContain('vitest run');
-    expect(pkg.scripts?.['test']).toContain('--allowOnly=false');
-    expect(pkg.scripts?.['build:check']).toBe('node scripts/build.mjs --check');
+    expect(scripts['check:similarity']).toBe(
+      'mise exec github:mizchi/similarity -- similarity-ts src --threshold 0.90',
+    );
+    expect(scripts['check:lint']).toBe('oxlint --type-aware --deny-warnings');
+    expect(scripts['check:test']).toBe('pnpm test');
+    expect(scripts.test).toBe('vitest run --allowOnly=false');
+    expect(scripts['check:build']).toBe('pnpm run build --check');
+    expect(scripts.build).toBe('node scripts/build.mjs');
     for (const project of ['tsconfig.shared.json', 'tsconfig.node.json', 'tsconfig.web.json']) {
-      expect(pkg.scripts?.['typecheck']).toContain(project);
+      expect(scripts['check:types']).toContain(project);
     }
-    expect(pkg.scripts?.['typecheck']).toMatch(/&&\s*tsc --noEmit$/);
+    expect(scripts['check:types']).toMatch(/&&\s*tsc --noEmit$/);
 
     const parseSemver = (version: string): [number, number, number] | null => {
       const match = version.match(/^(\d+)\.(\d+)\.(\d+)$/);
@@ -168,6 +173,7 @@ describe('SKILL.md and package version contract', () => {
     const minNodeMatch = pkg.engines?.node?.match(/^>=(\d+\.\d+\.\d+)$/);
     expect(pnpmMatch?.[1]).toBeTruthy();
     expect(pkg.packageManager).toBe(`pnpm@${pnpmMatch?.[1] ?? ''}`);
+    expect(rawMise).toMatch(/^"github:mizchi\/similarity"\s*=\s*"\d+\.\d+\.\d+"$/m);
 
     const miseNode = parseSemver(nodeMatch?.[1] ?? '');
     const engineNode = parseSemver(minNodeMatch?.[1] ?? '');
@@ -186,13 +192,16 @@ describe('SKILL.md and package version contract', () => {
     expect(activeCi).not.toMatch(/^\s*continue-on-error:\s*true\b/m);
     expect(activeCi).not.toMatch(/^\s*types:\s*\[/m);
     expect(activeCi).toMatch(/^\s*node-version-file:\s*mise\.toml\s*$/m);
+    expect(activeCi).toMatch(/^\s*uses:\s*jdx\/mise-action@/m);
+    expect(activeCi).toMatch(/^\s*install_args:\s*github:mizchi\/similarity\s*$/m);
     expect(activeCi).toMatch(/^\s*run:\s*pnpm install --frozen-lockfile\s*$/m);
-    expect(activeCi).toMatch(/^\s*run:\s*pnpm run check\s*$/m);
+    expect(activeCi).toMatch(/^\s*run:\s*pnpm check\s*$/m);
   });
 
   it('keeps AGENTS.md concise, axiomatic, and free of ad-hoc examples or code/HTML blocks', async () => {
     const agentsMd = await readFile(AGENTS_MD_PATH, 'utf8');
     expect(validateAgentsMdContract(agentsMd)).toEqual([]);
+    expect(agentsMd).toContain('Run `pnpm check`');
 
     const mutations = [
       `${agentsMd}\n- **Sample**: Avoid shortcuts (e.g. skipping tests).`,

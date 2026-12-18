@@ -1,4 +1,4 @@
-import type { PropertyPatchValue, PropertyType } from '../../shared';
+import type { PropertyPatchValue, PropertyType } from '../../../shared';
 
 export function parsePropertyInput(
   type: PropertyType,

@@ -17,7 +17,7 @@ import {
   type UpdateBoardMetaInput,
 } from '../../src/shared';
 import { createSession } from '../../src/web/board/session';
-import { metadataDiff, restore } from '../../src/web/board/undo';
+import { metadataDiff, restore } from '../../src/web/board/state/undo';
 import { editKey, matchHistoryShortcut } from '../../src/web/ui/editKey';
 import { runSeededSteps, stepSeedArb } from '../shared/propertyGenerators';
 

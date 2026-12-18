@@ -1,13 +1,123 @@
 import { createEffect, createSignal, onSettled, Show } from 'solid-js';
+import type { BoardDocument } from '../../shared';
 import { navigate } from '../ui/api';
 import { BoardForm } from '../ui/BoardForm';
 import { matchHistoryShortcut } from '../ui/editKey';
 import { Icon } from '../ui/icons';
 import { Canvas } from './canvas/Canvas';
 import { CardInspector } from './canvas/CardInspector';
-import { createViewport } from './canvas/viewport';
-import { createSession } from './session';
+import { createViewport, type Viewport } from './canvas/viewport';
+import { createSession, type Session } from './session';
 import { TableView } from './table/TableView';
+
+function BoardTopbar(props: {
+  doc: () => BoardDocument;
+  session: Session;
+  viewport: Viewport;
+  table: () => boolean;
+  setTable: (value: boolean) => void;
+  copied: () => boolean;
+  onRename: () => void;
+  onCopy: () => void;
+}) {
+  return (
+    <header class="topbar">
+      <div class="panel identity">
+        <button aria-label="Back to boards" title="Back to boards" onClick={() => navigate('/')}>
+          <Icon name="back" size={20} />
+        </button>
+        <span class="divider" />
+        <button class="name" title="Edit project and title" onClick={props.onRename}>
+          <Show when={props.doc().project}>
+            <span>{props.doc().project} /</span>
+          </Show>
+          <strong>{props.doc().title}</strong>
+          <Icon name="down" size={14} />
+        </button>
+        <span
+          class={['status', { live: props.session.online() }]}
+          role="status"
+          title={props.session.online() ? 'Live' : 'Reconnecting'}
+          aria-label={props.session.online() ? 'Live' : 'Reconnecting'}
+        />
+        <span class="divider" />
+        <button
+          aria-label="Undo"
+          title="Undo (⌘/Ctrl Z)"
+          disabled={!props.session.canUndo()}
+          onClick={() => props.session.travel()}
+        >
+          <Icon name="undo" />
+        </button>
+        <button
+          aria-label="Redo"
+          title="Redo (⌘/Ctrl Shift Z)"
+          disabled={!props.session.canRedo()}
+          onClick={() => props.session.travel(true)}
+        >
+          <Icon name="redo" />
+        </button>
+      </div>
+      <div class="panel view-switch" role="group" aria-label="Board view">
+        <button
+          aria-pressed={!props.table() ? 'true' : 'false'}
+          onClick={() => props.setTable(false)}
+        >
+          Canvas
+        </button>
+        <button
+          aria-pressed={props.table() ? 'true' : 'false'}
+          onClick={() => props.setTable(true)}
+        >
+          Table
+        </button>
+      </div>
+      <div class="panel controls">
+        <Show when={!props.table()}>
+          <button
+            aria-label="Zoom out"
+            title="Zoom out (-)"
+            onClick={() => props.viewport.zoomBy(1 / 1.2)}
+          >
+            <Icon name="minus" />
+          </button>
+          <button
+            class="percentage"
+            title="Zoom to 100% (⇧0)"
+            onClick={() => props.viewport.zoomBy(1 / props.viewport.view().zoom)}
+          >
+            {Math.round(props.viewport.view().zoom * 100)}%
+          </button>
+          <button
+            aria-label="Zoom in"
+            title="Zoom in (+)"
+            onClick={() => props.viewport.zoomBy(1.2)}
+          >
+            <Icon name="plus" />
+          </button>
+          <button
+            aria-label="Fit View"
+            title="Zoom to fit (⇧1)"
+            onClick={() => props.viewport.fit(props.doc().elements)}
+          >
+            <Icon name="fit" />
+            <span>Fit View</span>
+          </button>
+          <span class="divider" />
+        </Show>
+        <button
+          class="primary"
+          aria-label={props.copied() ? 'Copied' : 'Copy Board ID'}
+          title="Copy Board ID"
+          onClick={props.onCopy}
+        >
+          <Icon name={props.copied() ? 'check' : 'copy'} size={16} />
+          <span>{props.copied() ? 'Copied' : 'Copy Board ID'}</span>
+        </button>
+      </div>
+    </header>
+  );
+}
 
 export function Board(props: { id: string }) {
   const session = createSession(props.id);
@@ -74,103 +184,16 @@ export function Board(props: { id: string }) {
               <Canvas board={doc} session={session} viewport={viewport} />
               <CardInspector board={doc} session={session} />
             </Show>
-            <header class="topbar">
-              <div class="panel identity">
-                <button
-                  aria-label="Back to boards"
-                  title="Back to boards"
-                  onClick={() => navigate('/')}
-                >
-                  <Icon name="back" size={20} />
-                </button>
-                <span class="divider" />
-                <button
-                  class="name"
-                  title="Edit project and title"
-                  onClick={() => setRenaming(true)}
-                >
-                  <Show when={doc().project}>
-                    <span>{doc().project} /</span>
-                  </Show>
-                  <strong>{doc().title}</strong>
-                  <Icon name="down" size={14} />
-                </button>
-                <span
-                  class={['status', { live: session.online() }]}
-                  role="status"
-                  title={session.online() ? 'Live' : 'Reconnecting'}
-                  aria-label={session.online() ? 'Live' : 'Reconnecting'}
-                />
-                <span class="divider" />
-                <button
-                  aria-label="Undo"
-                  title="Undo (⌘/Ctrl Z)"
-                  disabled={!session.canUndo()}
-                  onClick={() => session.travel()}
-                >
-                  <Icon name="undo" />
-                </button>
-                <button
-                  aria-label="Redo"
-                  title="Redo (⌘/Ctrl Shift Z)"
-                  disabled={!session.canRedo()}
-                  onClick={() => session.travel(true)}
-                >
-                  <Icon name="redo" />
-                </button>
-              </div>
-              <div class="panel view-switch" role="group" aria-label="Board view">
-                <button aria-pressed={!table() ? 'true' : 'false'} onClick={() => setTable(false)}>
-                  Canvas
-                </button>
-                <button aria-pressed={table() ? 'true' : 'false'} onClick={() => setTable(true)}>
-                  Table
-                </button>
-              </div>
-              <div class="panel controls">
-                <Show when={!table()}>
-                  <button
-                    aria-label="Zoom out"
-                    title="Zoom out (-)"
-                    onClick={() => viewport.zoomBy(1 / 1.2)}
-                  >
-                    <Icon name="minus" />
-                  </button>
-                  <button
-                    class="percentage"
-                    title="Zoom to 100% (⇧0)"
-                    onClick={() => viewport.zoomBy(1 / viewport.view().zoom)}
-                  >
-                    {Math.round(viewport.view().zoom * 100)}%
-                  </button>
-                  <button
-                    aria-label="Zoom in"
-                    title="Zoom in (+)"
-                    onClick={() => viewport.zoomBy(1.2)}
-                  >
-                    <Icon name="plus" />
-                  </button>
-                  <button
-                    aria-label="Fit View"
-                    title="Zoom to fit (⇧1)"
-                    onClick={() => viewport.fit(doc().elements)}
-                  >
-                    <Icon name="fit" />
-                    <span>Fit View</span>
-                  </button>
-                  <span class="divider" />
-                </Show>
-                <button
-                  class="primary"
-                  aria-label={copied() ? 'Copied' : 'Copy Board ID'}
-                  title="Copy Board ID"
-                  onClick={copy}
-                >
-                  <Icon name={copied() ? 'check' : 'copy'} size={16} />
-                  <span>{copied() ? 'Copied' : 'Copy Board ID'}</span>
-                </button>
-              </div>
-            </header>
+            <BoardTopbar
+              doc={doc}
+              session={session}
+              viewport={viewport}
+              table={table}
+              setTable={setTable}
+              copied={copied}
+              onRename={() => setRenaming(true)}
+              onCopy={copy}
+            />
             <Show when={renaming()}>
               <BoardForm
                 title={doc().title}
