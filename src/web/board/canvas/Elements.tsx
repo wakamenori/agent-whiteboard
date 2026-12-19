@@ -34,7 +34,7 @@ export function position(rect: Rect): JSX.CSSProperties {
   };
 }
 
-function InlineEditor(props: { element: BoardElement; finish: (text?: string) => void }) {
+export function InlineEditor(props: { element: BoardElement; finish: (text?: string) => void }) {
   let composing = false;
   let input!: HTMLTextAreaElement;
   onSettled(() => {
@@ -93,7 +93,7 @@ interface ItemProps {
 
 const DIAMOND_FILL_OPACITY = { solid: 1, soft: 0.32, none: 0 } as const;
 
-export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) {
+export function Box(props: ItemProps & { element: BoxElement; labels: Labels; capture?: boolean }) {
   const item = () => props.element;
   const cardLabels = createMemo(() => {
     const e = item();
@@ -158,10 +158,14 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
           <For each={cardLabels()}>{(label) => <LabelPill label={label} />}</For>
         </div>
       </Show>
-      <div class={['content', { 'rich-text': isRichTextElement(item()) }]}>
-        <InlineText element={item()} editing={props.editing} finish={props.finish} />
-        <Show when={item().type === 'section' && !content(item()) && !props.editing}>Section</Show>
-      </div>
+      <Show when={item().type !== 'section' || props.capture}>
+        <div class={['content', { 'rich-text': isRichTextElement(item()) }]}>
+          <InlineText element={item()} editing={props.editing} finish={props.finish} />
+          <Show when={item().type === 'section' && !content(item()) && !props.editing}>
+            Section
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }
@@ -282,6 +286,7 @@ export function CanvasItem(props: {
   selection: () => string[];
   editingId: () => string | undefined;
   labelPositions: () => Record<string, Point>;
+  capture?: boolean;
   finish: (value?: string) => void;
 }) {
   const element = createMemo(() => getElement(props.visible(), props.id));
@@ -304,6 +309,7 @@ export function CanvasItem(props: {
             labels={props.labels()}
             selected={selected()}
             editing={editing()}
+            capture={props.capture}
             finish={props.finish}
           />
         )}
@@ -361,54 +367,5 @@ export function GhostWire(props: {
         />
       </Show>
     </svg>
-  );
-}
-
-const LINK_HANDLES = [
-  ['n', 'top'],
-  ['e', 'right'],
-  ['s', 'bottom'],
-  ['w', 'left'],
-] as const;
-
-export function SelectionHandles(props: { rect: () => Rect }) {
-  return (
-    <div class="handles" style={position(props.rect())}>
-      <For each={['n', 'e', 's', 'w']}>
-        {(edge) => <span class={`edge edge-${edge}`} data-handle={edge} />}
-      </For>
-      <For each={['nw', 'ne', 'se', 'sw']}>
-        {(corner) => <span class={corner} data-handle={corner} />}
-      </For>
-      <For each={LINK_HANDLES}>
-        {([key, side]) => (
-          <span class={`link-${key}`} data-handle="link" data-side={side} title="Drag to connect" />
-        )}
-      </For>
-    </div>
-  );
-}
-
-export function CanvasOverlays(props: {
-  snapRect: () => Rect | undefined;
-  handleRect: () => Rect | undefined;
-  marquee: () => Rect | undefined;
-  showEmptyHint: () => boolean;
-}) {
-  return (
-    <>
-      <Show when={props.snapRect()}>
-        {(rect) => <div class="snap-ring" style={position(rect())} />}
-      </Show>
-      <Show when={props.handleRect()}>{(rect) => <SelectionHandles rect={rect} />}</Show>
-      <Show when={props.marquee()}>
-        {(rect) => <div class="marquee" style={position(rect())} />}
-      </Show>
-      <Show when={props.showEmptyHint()}>
-        <div class="canvas-hint">
-          Choose a tool below or press <kbd>S</kbd> to add a sticky note
-        </div>
-      </Show>
-    </>
   );
 }

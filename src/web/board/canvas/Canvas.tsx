@@ -3,7 +3,8 @@ import { getElement, isBox } from '../../../shared';
 import { createLazyView } from '../../ui/LazyMount';
 import { createLabels } from '../LabelEditor';
 import { arrange } from './actions';
-import { CanvasItem, CanvasOverlays, GhostWire } from './Elements';
+import { CanvasItem, GhostWire } from './Elements';
+import { CanvasOverlays, SectionHeaders } from './Overlays';
 import { center } from './geometry';
 import { computeCanvasCursor, computeCanvasSpacing } from './gestures';
 import { bindCanvasInteractions } from './interactions';
@@ -74,6 +75,7 @@ export function Canvas(props: CanvasProps) {
                   selection={() => (props.capture ? [] : props.session.selection())}
                   editingId={state.editingId}
                   labelPositions={state.labelPositions}
+                  capture={props.capture}
                   finish={state.finish}
                 />
               )}
@@ -83,6 +85,24 @@ export function Canvas(props: CanvasProps) {
             </Show>
           </div>
         </div>
+        <CanvasOverlays
+          snapRect={state.snapRect}
+          handleRect={() =>
+            !props.capture && canManage() && state.single() ? state.selectionRect() : undefined
+          }
+          marquee={state.marquee}
+          showEmptyHint={() => !props.capture && !state.keys().length && state.tool() === 'select'}
+        />
+        <Show when={!props.capture}>
+          <SectionHeaders
+            keys={state.keys}
+            visible={state.visible}
+            view={view}
+            editingId={state.editingId}
+            interactive={() => state.tool() === 'select' && !state.gesture() && !state.wire()}
+            finish={state.finish}
+          />
+        </Show>
         <Show when={!props.capture ? state.activeRichEdit() : undefined}>
           {(active) => (
             <RichTextEditor
@@ -100,14 +120,6 @@ export function Canvas(props: CanvasProps) {
             />
           )}
         </Show>
-        <CanvasOverlays
-          snapRect={state.snapRect}
-          handleRect={() =>
-            !props.capture && canManage() && state.single() ? state.selectionRect() : undefined
-          }
-          marquee={state.marquee}
-          showEmptyHint={() => !props.capture && !state.keys().length && state.tool() === 'select'}
-        />
       </div>
       <Show when={!props.capture && canManage() && state.selectionRect()}>
         {(rect) => (
