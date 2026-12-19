@@ -1,5 +1,11 @@
-import { createEffect, createSignal, For, onSettled, Show } from 'solid-js';
+import { createEffect, createSignal, onSettled, Show } from 'solid-js';
 import { plainText, type BoxElement } from '../../shared';
+import {
+  FormatBar,
+  RecoveryBanner,
+  type RecoveryNotice,
+  type RichTextActiveState,
+} from '../ui/RichTextChrome';
 import {
   measureCanvasMetrics,
   popoverStyle,
@@ -7,31 +13,11 @@ import {
   type CanvasMetrics,
   type ScreenRect,
 } from '../ui/richTextLayout';
-import type {
-  InlineMarkName,
-  RichTextActiveState,
-  RichTextEditorHandle,
-  SelectionRange,
-} from './richTextAdapter';
+import type { RichTextEditorHandle } from './richTextAdapter';
 import type { ActiveEditingState, EditingSurface, Session } from './session';
 
 let adapterPromise: Promise<typeof import('./richTextAdapter')> | undefined;
 const loadAdapter = () => (adapterPromise ??= import('./richTextAdapter'));
-
-type FormatBtn =
-  | readonly ['mark', InlineMarkName, string, string, string]
-  | readonly ['list', 'bullet' | 'ordered', string, string, string]
-  | readonly ['sep'];
-
-const FORMAT_BTNS: readonly FormatBtn[] = [
-  ['mark', 'bold', 'Bold', 'Bold (⌘/Ctrl B)', 'B'],
-  ['mark', 'italic', 'Italic', 'Italic (⌘/Ctrl I)', 'I'],
-  ['mark', 'strike', 'Strikethrough', 'Strikethrough (⌘/Ctrl ⇧X)', 'S'],
-  ['mark', 'code', 'Inline code', 'Inline code (⌘/Ctrl E)', '</>'],
-  ['sep'],
-  ['list', 'bullet', 'Bullet list', 'Bullet list', '•'],
-  ['list', 'ordered', 'Ordered list', 'Ordered list', '1.'],
-];
 
 export interface RichTextEditorProps {
   readonly surface: EditingSurface;
@@ -45,185 +31,42 @@ export interface RichTextEditorProps {
   readonly anchorRect?: () => ScreenRect | undefined;
 }
 
-const keepFocus = (e: PointerEvent) => e.preventDefault();
-
-function RecoveryBanner(props: {
-  editing: () => ActiveEditingState;
-  session: Session;
-  onLoadLatest: () => void;
-}) {
-  const [copied, setCopied] = createSignal(false);
-  const copyDraft = async () => {
-    const text = plainText(props.editing().draftText);
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-    } catch {
-      window.prompt('Copy draft text', text);
-    }
-  };
-  const notice = () => {
-    const e = props.editing();
-    if (e.deletedRemotely) {
-      return {
-        text: 'Deleted elsewhere. Your draft is preserved.',
-        a: [copied() ? 'Copied' : 'Copy text', false, () => void copyDraft()] as const,
-        b: ['Discard', () => props.session.cancelEdit()] as const,
-      };
-    }
-    if (e.remoteConflictText !== undefined) {
-      const text = e.saveError
-        ? `Updated elsewhere (${e.saveError})`
-        : 'Updated elsewhere while editing.';
-      return {
-        text,
-        a: ['Keep mine', true, () => props.session.commitEdit()] as const,
-        b: ['Load latest', props.onLoadLatest] as const,
-      };
-    }
-    if (!e.saveError) return undefined;
+function buildRecoveryNotice(
+  editing: ActiveEditingState,
+  copied: boolean,
+  actions: {
+    copyDraft: () => void;
+    commit: () => void;
+    cancel: () => void;
+    loadLatest: () => void;
+  },
+): RecoveryNotice | undefined {
+  if (editing.deletedRemotely) {
     return {
-      text: `Save failed: ${e.saveError}`,
-      a: ['Retry', true, () => props.session.commitEdit()] as const,
-      b: ['Discard', () => props.session.cancelEdit()] as const,
+      text: 'Deleted elsewhere. Your draft is preserved.',
+      primary: {
+        label: copied ? 'Copied' : 'Copy text',
+        accent: false,
+        onClick: actions.copyDraft,
+      },
+      secondary: { label: 'Discard', onClick: actions.cancel },
     };
+  }
+  if (editing.remoteConflictText !== undefined) {
+    return {
+      text: editing.saveError
+        ? `Updated elsewhere (${editing.saveError})`
+        : 'Updated elsewhere while editing.',
+      primary: { label: 'Keep mine', accent: true, onClick: actions.commit },
+      secondary: { label: 'Load latest', onClick: actions.loadLatest },
+    };
+  }
+  if (!editing.saveError) return undefined;
+  return {
+    text: `Save failed: ${editing.saveError}`,
+    primary: { label: 'Retry', accent: true, onClick: actions.commit },
+    secondary: { label: 'Discard', onClick: actions.cancel },
   };
-  return (
-    <Show when={notice()}>
-      {(n) => (
-        <div class="rich-banner" role="alert" data-rich-editor="banner">
-          <span class="rich-banner-text">{n().text}</span>
-          <div class="rich-banner-actions">
-            <button
-              type="button"
-              class={n().a[1] ? 'primary' : undefined}
-              onPointerDown={keepFocus}
-              onClick={n().a[2]}
-            >
-              {n().a[0]}
-            </button>
-            <button type="button" onPointerDown={keepFocus} onClick={n().b[1]}>
-              {n().b[0]}
-            </button>
-          </div>
-        </div>
-      )}
-    </Show>
-  );
-}
-
-function FormatBar(props: {
-  active: () => RichTextActiveState | undefined;
-  getHandle: () => RichTextEditorHandle | undefined;
-  inline?: boolean;
-}) {
-  const [linkOpen, setLinkOpen] = createSignal(false);
-  const [linkUrl, setLinkUrl] = createSignal('');
-  const [linkError, setLinkError] = createSignal('');
-  let savedRange: SelectionRange | undefined;
-  let linkInput: HTMLInputElement | undefined;
-  const closeLink = (refocus = true) => {
-    setLinkOpen(false);
-    setLinkError('');
-    if (refocus) props.getHandle()?.focus();
-  };
-  const toggleLink = () => {
-    if (linkOpen()) return closeLink();
-    const h = props.getHandle();
-    if (!h) return;
-    savedRange = h.getSelectionRange();
-    setLinkUrl(props.active()?.linkHref || 'https://');
-    setLinkError('');
-    setLinkOpen(true);
-    requestAnimationFrame(() => (linkInput?.focus(), linkInput?.select()));
-  };
-  const applyLink = (e: Event) => {
-    e.preventDefault();
-    const h = props.getHandle();
-    if (!h) return;
-    if (!h.setLink(linkUrl(), savedRange)) setLinkError('Use http:// or https://');
-    else closeLink(false);
-  };
-  const barClass = () => ['rich-format-bar', props.inline ? 'inline' : 'panel floating'];
-  const pressed = (v: boolean | undefined) => (v ? 'true' : 'false');
-  return (
-    <div class={barClass()} role="toolbar" aria-label="Text formatting" data-rich-editor="toolbar">
-      <div class="rich-format-row">
-        <For each={FORMAT_BTNS}>
-          {(b) =>
-            b[0] === 'sep' ? (
-              <span class="divider" />
-            ) : (
-              <button
-                type="button"
-                title={b[3]}
-                aria-label={b[2]}
-                aria-pressed={pressed(props.active()?.[b[1]])}
-                onPointerDown={keepFocus}
-                onClick={() =>
-                  b[0] === 'mark'
-                    ? props.getHandle()?.toggleMark(b[1])
-                    : props.getHandle()?.toggleList(b[1])
-                }
-              >
-                {b[4]}
-              </button>
-            )
-          }
-        </For>
-        <span class="divider" />
-        <button
-          type="button"
-          title="Link"
-          aria-label="Link"
-          aria-pressed={pressed(props.active()?.link || linkOpen())}
-          onPointerDown={keepFocus}
-          onClick={toggleLink}
-        >
-          Link
-        </button>
-        <button
-          type="button"
-          title="Clear formatting"
-          aria-label="Clear formatting"
-          onPointerDown={keepFocus}
-          onClick={() => props.getHandle()?.clearFormatting()}
-        >
-          Clear
-        </button>
-      </div>
-      <Show when={linkOpen()}>
-        <form class="rich-link-form" onSubmit={applyLink}>
-          <input
-            ref={(el) => (linkInput = el)}
-            type="url"
-            aria-label="Link URL"
-            placeholder="https://example.com"
-            value={linkUrl()}
-            onInput={(e) => (setLinkUrl(e.currentTarget.value), linkError() && setLinkError(''))}
-            onKeyDown={(e) => {
-              if (e.key !== 'Escape') return;
-              e.preventDefault();
-              e.stopPropagation();
-              closeLink();
-            }}
-          />
-          <button type="submit" class="primary">
-            Apply
-          </button>
-          <Show when={props.active()?.link}>
-            <button
-              type="button"
-              onClick={() => (props.getHandle()?.unsetLink(savedRange), closeLink(false))}
-            >
-              Remove
-            </button>
-          </Show>
-          <Show when={linkError()}>{(err) => <small class="rich-link-error">{err()}</small>}</Show>
-        </form>
-      </Show>
-    </div>
-  );
 }
 
 function attachEditorLifecycle(
@@ -302,18 +145,24 @@ function attachEditorLifecycle(
 export function RichTextEditor(props: RichTextEditorProps) {
   const [active, setActive] = createSignal<RichTextActiveState>();
   const [metrics, setMetrics] = createSignal<CanvasMetrics>();
+  const [copied, setCopied] = createSignal(false);
   let mountEl: HTMLDivElement | undefined;
   let handle: RichTextEditorHandle | undefined;
+
   const syncLayout = () => {
-    const [box, el, view] = [props.getBoxEl?.(), props.element?.(), props.view?.()];
+    const box = props.getBoxEl?.();
+    const el = props.element?.();
+    const view = props.view?.();
     if (props.surface !== 'canvas' || !box || !el || !view) return;
     const next = measureCanvasMetrics(box, el, view.zoom);
     if (next) setMetrics(next);
   };
   const syncHeight = () => {
-    const [el, view, m] = [props.element?.(), props.view?.(), metrics()];
-    if (props.surface === 'canvas' && mountEl && el && view && m) {
-      props.onPreviewHeight?.(requiredWorldHeight(mountEl, el, m, view.zoom));
+    const el = props.element?.();
+    const view = props.view?.();
+    const currentMetrics = metrics();
+    if (props.surface === 'canvas' && mountEl && el && view && currentMetrics) {
+      props.onPreviewHeight?.(requiredWorldHeight(mountEl, el, currentMetrics, view.zoom));
     }
   };
   createEffect(
@@ -329,11 +178,23 @@ export function RichTextEditor(props: RichTextEditorProps) {
   attachEditorLifecycle(
     props,
     () => mountEl,
-    (n) => (handle = n),
+    (nextHandle) => {
+      handle = nextHandle;
+    },
     setActive,
     syncLayout,
     syncHeight,
   );
+
+  const copyDraft = async () => {
+    const text = plainText(props.editing().draftText);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      window.prompt('Copy draft text', text);
+    }
+  };
   const loadLatest = () => {
     const latest = props.editing().remoteConflictText;
     props.session.acceptRemoteEdit();
@@ -342,10 +203,18 @@ export function RichTextEditor(props: RichTextEditorProps) {
       handle?.focus();
     }
   };
-  const setMount = (el: HTMLDivElement) => (mountEl = el);
-  const banner = () => (
-    <RecoveryBanner editing={props.editing} session={props.session} onLoadLatest={loadLatest} />
-  );
+  const notice = () =>
+    buildRecoveryNotice(props.editing(), copied(), {
+      copyDraft: () => void copyDraft(),
+      commit: () => props.session.commitEdit(),
+      cancel: () => props.session.cancelEdit(),
+      loadLatest,
+    });
+  const setMount = (el: HTMLDivElement) => {
+    mountEl = el;
+  };
+  const banner = () => <RecoveryBanner notice={notice} />;
+
   return (
     <Show
       when={props.surface === 'canvas'}
@@ -358,7 +227,7 @@ export function RichTextEditor(props: RichTextEditorProps) {
           style={popoverStyle(props.anchorRect?.())}
         >
           {banner()}
-          <FormatBar active={active} getHandle={() => handle} inline />
+          <FormatBar active={active} getActions={() => handle} inline />
           <div
             ref={setMount}
             class="rich-editor-mount rich-text popover-body"
@@ -389,7 +258,7 @@ export function RichTextEditor(props: RichTextEditorProps) {
         style={metrics()?.bar ?? { display: 'none' }}
       >
         {banner()}
-        <FormatBar active={active} getHandle={() => handle} />
+        <FormatBar active={active} getActions={() => handle} />
       </div>
       <div
         class="rich-canvas-overlay"

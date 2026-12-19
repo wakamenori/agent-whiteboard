@@ -186,3 +186,36 @@ export function richTextEqual(a: RichText, b: RichText): boolean {
     });
   });
 }
+
+/** Parses an external link href if it matches the safe http/https contract. */
+export function parseSafeHref(raw: string | null | undefined): string | null {
+  const parsed = raw ? SafeHrefSchema.safeParse(raw.trim()) : null;
+  return parsed?.success ? parsed.data : null;
+}
+
+export type RichTextBlockGroup =
+  | { kind: 'paragraph'; block: RichTextBlock }
+  | { kind: 'bullet' | 'ordered'; blocks: RichTextBlock[] };
+
+/** Groups canonical `RichText` into consecutive paragraph, bullet-list, and ordered-list segments. */
+export function groupRichTextBlocks(value: RichText): RichTextBlockGroup[] {
+  if (typeof value === 'string') {
+    return value
+      .split(/\r\n|\r|\n/)
+      .map((line) => ({ kind: 'paragraph', block: { runs: line ? [line] : [] } }));
+  }
+  if (value.length === 0) {
+    return [{ kind: 'paragraph', block: { runs: [] } }];
+  }
+  const groups: RichTextBlockGroup[] = [];
+  for (const block of value) {
+    if (block.list) {
+      const prev = groups.at(-1);
+      if (prev && prev.kind === block.list) prev.blocks.push(block);
+      else groups.push({ kind: block.list, blocks: [block] });
+    } else {
+      groups.push({ kind: 'paragraph', block });
+    }
+  }
+  return groups;
+}

@@ -1,5 +1,27 @@
 import type { JSX } from '@solidjs/web';
-import { LINE_HEIGHT, SHAPE_INSCRIBE_FACTOR, type BoxElement } from '../../shared';
+import {
+  LINE_HEIGHT,
+  SHAPE_INSCRIBE_FACTOR,
+  type BoxElement,
+  type RichTextList,
+} from '../../shared';
+
+export type InlineMarkName = 'bold' | 'italic' | 'strike' | 'code';
+export type SelectionRange = { readonly from: number; readonly to: number };
+export type RichTextActiveState = Record<
+  InlineMarkName | 'link' | 'bullet' | 'ordered' | 'hasSelection',
+  boolean
+> & { readonly linkHref: string };
+
+export interface RichTextFormatActions {
+  focus(): void;
+  toggleMark(name: InlineMarkName): void;
+  toggleList(kind: RichTextList): void;
+  setLink(href: string, range?: SelectionRange): boolean;
+  unsetLink(range?: SelectionRange): void;
+  clearFormatting(): void;
+  getSelectionRange(): SelectionRange;
+}
 
 export type ScreenRect = {
   readonly left: number;

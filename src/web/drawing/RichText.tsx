@@ -1,16 +1,15 @@
 import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
-  SafeHrefSchema,
+  groupRichTextBlocks,
+  parseSafeHref,
   type RichText,
-  type RichTextBlock,
+  type RichTextBlockGroup,
   type RichTextRun,
   type RichTextStyledRun,
 } from '../../shared';
 
-export type RichTextBlockGroup =
-  | { kind: 'paragraph'; block: RichTextBlock }
-  | { kind: 'bullet' | 'ordered'; blocks: RichTextBlock[] };
+export { groupRichTextBlocks, type RichTextBlockGroup };
 
 function isBreakRun(run: RichTextRun): run is { br: true } {
   return typeof run === 'object' && 'br' in run;
@@ -22,41 +21,13 @@ function isEmptyParagraph(runs: readonly RichTextRun[]): boolean {
   );
 }
 
-/**
- * Groups canonical `RichText` into consecutive paragraph, bullet-list, and ordered-list segments
- * matching the ProseMirror document structure (`p`, `ul > li > p`, `ol > li > p`).
- */
-export function groupRichTextBlocks(value: RichText): RichTextBlockGroup[] {
-  if (typeof value === 'string') {
-    return value
-      .split(/\r\n|\r|\n/)
-      .map((line) => ({ kind: 'paragraph', block: { runs: line ? [line] : [] } }));
-  }
-  if (value.length === 0) {
-    return [{ kind: 'paragraph', block: { runs: [] } }];
-  }
-  const groups: RichTextBlockGroup[] = [];
-  for (const block of value) {
-    if (block.list) {
-      const prev = groups.at(-1);
-      if (prev && prev.kind === block.list) {
-        prev.blocks.push(block);
-      } else {
-        groups.push({ kind: block.list, blocks: [block] });
-      }
-    } else {
-      groups.push({ kind: 'paragraph', block });
-    }
-  }
-  return groups;
-}
-
 function renderStyledRun(run: RichTextStyledRun): JSX.Element {
   if (run.code) return <code>{run.text}</code>;
   let node: JSX.Element = run.text;
-  if (run.href !== undefined && SafeHrefSchema.safeParse(run.href).success) {
+  const href = parseSafeHref(run.href);
+  if (href) {
     node = (
-      <a href={run.href} target="_blank" rel="noopener noreferrer">
+      <a href={href} target="_blank" rel="noopener noreferrer">
         {node}
       </a>
     );

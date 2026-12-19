@@ -8,26 +8,24 @@ import {
   type MarkType,
   type Node as PmNode,
   type NodeType,
+  type TagParseRule,
 } from 'prosemirror-model';
 import { liftListItem, splitListItem, wrapInList } from 'prosemirror-schema-list';
 import { AllSelection, EditorState, TextSelection, type Command } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import {
+  groupRichTextBlocks,
   normalizeRichText,
-  SafeHrefSchema,
+  parseSafeHref,
   type RichText,
   type RichTextBlock,
   type RichTextList,
   type RichTextRun,
   type RichTextStyledRun,
 } from '../../shared';
+import type { InlineMarkName, RichTextActiveState, SelectionRange } from '../ui/richTextLayout';
 
-export type InlineMarkName = 'bold' | 'italic' | 'strike' | 'code';
-export type SelectionRange = { readonly from: number; readonly to: number };
-export type RichTextActiveState = Record<
-  InlineMarkName | 'link' | 'bullet' | 'ordered' | 'hasSelection',
-  boolean
-> & { readonly linkHref: string };
+export type { InlineMarkName, RichTextActiveState, SelectionRange };
 
 export interface RichTextEditorOptions {
   readonly mount: HTMLElement;
@@ -40,11 +38,6 @@ export interface RichTextEditorOptions {
 }
 export type RichTextEditorHandle = ReturnType<typeof createRichTextEditor>;
 
-function parseSafeHref(raw: string | null | undefined): string | null {
-  const parsed = raw ? SafeHrefSchema.safeParse(raw.trim()) : null;
-  return parsed?.success ? parsed.data : null;
-}
-
 const tag = (t: string) => ({ tag: t });
 const block = (content: string, el: string, defining = false) => ({
   content,
@@ -52,17 +45,11 @@ const block = (content: string, el: string, defining = false) => ({
   parseDOM: [tag(el)],
   toDOM: () => [el, 0] as const,
 });
-const INLINE_MARK_SPEC = (el: string, tags: string[]) => ({
+const inlineMark = (el: string, parseDOM: TagParseRule[]) => ({
   excludes: 'code',
-  parseDOM: tags.map(tag),
+  parseDOM,
   toDOM: () => [el, 0] as const,
 });
-const boldAttrs = (n: Node | string) =>
-  n instanceof HTMLElement && n.style.fontWeight !== 'normal' ? null : false;
-const linkAttrs = (n: Node | string) => {
-  const href = n instanceof HTMLElement ? parseSafeHref(n.getAttribute('href')) : null;
-  return href ? { href } : false;
-};
 
 export const pmSchema = new Schema({
   nodes: {
@@ -81,19 +68,30 @@ export const pmSchema = new Schema({
     },
   },
   marks: {
-    bold: {
-      excludes: 'code',
-      parseDOM: [tag('strong'), { tag: 'b', getAttrs: boldAttrs }],
-      toDOM: () => ['strong', 0] as const,
-    },
-    italic: INLINE_MARK_SPEC('em', ['em', 'i']),
-    strike: INLINE_MARK_SPEC('s', ['s', 'del', 'strike']),
+    bold: inlineMark('strong', [
+      tag('strong'),
+      {
+        tag: 'b',
+        getAttrs: (n) =>
+          n instanceof HTMLElement && n.style.fontWeight !== 'normal' ? null : false,
+      },
+    ]),
+    italic: inlineMark('em', [tag('em'), tag('i')]),
+    strike: inlineMark('s', [tag('s'), tag('del'), tag('strike')]),
     code: { excludes: '_', parseDOM: [tag('code')], toDOM: () => ['code', 0] as const },
     link: {
       attrs: { href: {} },
       inclusive: false,
       excludes: 'code',
-      parseDOM: [{ tag: 'a[href]', getAttrs: linkAttrs }],
+      parseDOM: [
+        {
+          tag: 'a[href]',
+          getAttrs: (n) => {
+            const href = n instanceof HTMLElement ? parseSafeHref(n.getAttribute('href')) : null;
+            return href ? { href } : false;
+          },
+        },
+      ],
       toDOM: (m) => [
         'a',
         { href: String(m.attrs.href ?? ''), rel: 'noopener noreferrer', target: '_blank' },
@@ -103,20 +101,20 @@ export const pmSchema = new Schema({
   },
 });
 
-const N = pmSchema.nodes as Record<
+const pmNodes = pmSchema.nodes as Record<
   'doc' | 'paragraph' | 'bullet_list' | 'ordered_list' | 'list_item' | 'hard_break',
   NodeType
 >;
-const M = pmSchema.marks as Record<'bold' | 'italic' | 'strike' | 'code' | 'link', MarkType>;
+const pmMarks = pmSchema.marks as Record<'bold' | 'italic' | 'strike' | 'code' | 'link', MarkType>;
+
+const SIMPLE_MARKS = ['bold', 'italic', 'strike'] as const;
 
 function styledRunMarks(run: RichTextStyledRun): Mark[] {
-  if (run.code) return [M.code.create()];
+  if (run.code) return [pmMarks.code.create()];
   const marks: Mark[] = [];
-  if (run.bold) marks.push(M.bold.create());
-  if (run.italic) marks.push(M.italic.create());
-  if (run.strike) marks.push(M.strike.create());
+  for (const key of SIMPLE_MARKS) if (run[key]) marks.push(pmMarks[key].create());
   const href = parseSafeHref(run.href);
-  if (href) marks.push(M.link.create({ href }));
+  if (href) marks.push(pmMarks.link.create({ href }));
   return marks;
 }
 
@@ -125,54 +123,39 @@ function runsToPmInline(runs: readonly RichTextRun[]): PmNode[] {
   for (const run of runs) {
     if (typeof run === 'string') {
       if (run) out.push(pmSchema.text(run));
-    } else if ('br' in run) out.push(N.hard_break.create());
+    } else if ('br' in run) out.push(pmNodes.hard_break.create());
     else if (run.text) out.push(pmSchema.text(run.text, styledRunMarks(run)));
   }
   return out;
 }
 
 export function astToPmDoc(value: RichText): PmNode {
-  const blocks: readonly RichTextBlock[] =
-    typeof value === 'string'
-      ? value.split(/\r\n|\r|\n/).map((line) => ({ runs: line ? [line] : [] }))
-      : value.length > 0
-        ? value
-        : [{ runs: [] }];
-  const top: PmNode[] = [];
-  for (let i = 0; i < blocks.length;) {
-    const curBlock = blocks[i];
-    if (!curBlock) break;
-    if (!curBlock.list) {
-      top.push(N.paragraph.create(null, runsToPmInline(curBlock.runs)));
-      i += 1;
-      continue;
-    }
-    const kind = curBlock.list;
-    const items: PmNode[] = [];
-    for (let cur = blocks[i]; cur?.list === kind; i += 1, cur = blocks[i]) {
-      items.push(N.list_item.create(null, [N.paragraph.create(null, runsToPmInline(cur.runs))]));
-    }
-    top.push((kind === 'bullet' ? N.bullet_list : N.ordered_list).create(null, items));
-  }
-  return N.doc.create(null, top);
+  const toPara = (b: RichTextBlock) => pmNodes.paragraph.create(null, runsToPmInline(b.runs));
+  const top = groupRichTextBlocks(value).map((group) =>
+    group.kind === 'paragraph'
+      ? toPara(group.block)
+      : (group.kind === 'bullet' ? pmNodes.bullet_list : pmNodes.ordered_list).create(
+          null,
+          group.blocks.map((b) => pmNodes.list_item.create(null, [toPara(b)])),
+        ),
+  );
+  return pmNodes.doc.create(null, top);
 }
 
 function pmTextNodeToRun(text: string, marks: readonly Mark[]): RichTextRun {
-  if (M.code.isInSet(marks)) return { text, code: true };
-  const s: RichTextStyledRun = { text };
-  if (M.bold.isInSet(marks)) s.bold = true;
-  if (M.italic.isInSet(marks)) s.italic = true;
-  if (M.strike.isInSet(marks)) s.strike = true;
-  const linkMark = M.link.isInSet(marks);
+  if (pmMarks.code.isInSet(marks)) return { text, code: true };
+  const styled: RichTextStyledRun = { text };
+  for (const key of SIMPLE_MARKS) if (pmMarks[key].isInSet(marks)) styled[key] = true;
+  const linkMark = pmMarks.link.isInSet(marks);
   const href = linkMark ? parseSafeHref(String(linkMark.attrs.href ?? '')) : null;
-  if (href) s.href = href;
-  return s.bold || s.italic || s.strike || s.href ? s : text;
+  if (href) styled.href = href;
+  return styled.bold || styled.italic || styled.strike || styled.href ? styled : text;
 }
 
 function pmInlineToRuns(para: PmNode): RichTextRun[] {
   const runs: RichTextRun[] = [];
   para.forEach((child) => {
-    if (child.type === N.hard_break) runs.push({ br: true });
+    if (child.type === pmNodes.hard_break) runs.push({ br: true });
     else if (child.isText && child.text) runs.push(pmTextNodeToRun(child.text, child.marks));
   });
   return runs;
@@ -181,9 +164,9 @@ function pmInlineToRuns(para: PmNode): RichTextRun[] {
 export function pmDocToAst(doc: PmNode): RichText {
   const blocks: RichTextBlock[] = [];
   doc.forEach((child) => {
-    if (child.type === N.paragraph) blocks.push({ runs: pmInlineToRuns(child) });
-    else if (child.type === N.bullet_list || child.type === N.ordered_list) {
-      const list: RichTextList = child.type === N.bullet_list ? 'bullet' : 'ordered';
+    if (child.type === pmNodes.paragraph) blocks.push({ runs: pmInlineToRuns(child) });
+    else if (child.type === pmNodes.bullet_list || child.type === pmNodes.ordered_list) {
+      const list: RichTextList = child.type === pmNodes.bullet_list ? 'bullet' : 'ordered';
       child.forEach((item) =>
         blocks.push({ list, runs: item.firstChild ? pmInlineToRuns(item.firstChild) : [] }),
       );
@@ -199,13 +182,13 @@ function isInList(state: EditorState, listType: NodeType): boolean {
 }
 
 export function toggleListCommand(kind: RichTextList): Command {
-  const listType = kind === 'bullet' ? N.bullet_list : N.ordered_list;
-  const otherType = kind === 'bullet' ? N.ordered_list : N.bullet_list;
+  const listType = kind === 'bullet' ? pmNodes.bullet_list : pmNodes.ordered_list;
+  const otherType = kind === 'bullet' ? pmNodes.ordered_list : pmNodes.bullet_list;
   return (state, dispatch) => {
-    if (isInList(state, listType)) return liftListItem(N.list_item)(state, dispatch);
+    if (isInList(state, listType)) return liftListItem(pmNodes.list_item)(state, dispatch);
     if (!isInList(state, otherType)) return wrapInList(listType)(state, dispatch);
     let next = state;
-    const lifted = liftListItem(N.list_item)(next, (tr) => {
+    const lifted = liftListItem(pmNodes.list_item)(next, (tr) => {
       dispatch?.(tr);
       next = next.apply(tr);
     });
@@ -214,14 +197,14 @@ export function toggleListCommand(kind: RichTextList): Command {
 }
 
 export const hardBreakCommand: Command = (state, dispatch) => {
-  dispatch?.(state.tr.replaceSelectionWith(N.hard_break.create()).scrollIntoView());
+  dispatch?.(state.tr.replaceSelectionWith(pmNodes.hard_break.create()).scrollIntoView());
   return true;
 };
 
 export const enterInListCommand: Command = (state, dispatch) => {
   const { $from } = state.selection;
-  if ($from.depth < 2 || $from.node($from.depth - 1).type !== N.list_item) return false;
-  return ($from.parent.content.size === 0 ? liftListItem : splitListItem)(N.list_item)(
+  if ($from.depth < 2 || $from.node($from.depth - 1).type !== pmNodes.list_item) return false;
+  return ($from.parent.content.size === 0 ? liftListItem : splitListItem)(pmNodes.list_item)(
     state,
     dispatch,
   );
@@ -232,11 +215,12 @@ function findLinkRangeAroundPos(state: EditorState, pos: number): SelectionRange
   let from = -1;
   let to = -1;
   state.doc.nodesBetween($pos.start(), $pos.end(), (node, start) => {
-    if (!node.isText || !M.link.isInSet(node.marks)) return;
+    if (!node.isText || !pmMarks.link.isInSet(node.marks)) return;
     const end = start + node.nodeSize;
-    if (pos >= start && pos <= end)
-      [from, to] = [from < 0 ? start : Math.min(from, start), Math.max(to, end)];
-    else if (to === start) to = end;
+    if (pos >= start && pos <= end) {
+      from = from < 0 ? start : Math.min(from, start);
+      to = Math.max(to, end);
+    } else if (to === start) to = end;
   });
   return from >= 0 ? { from, to } : null;
 }
@@ -252,17 +236,18 @@ export function setLinkCommand(rawHref: string, explicitRange?: SelectionRange):
   return (state, dispatch) => {
     const href = parseSafeHref(rawHref);
     if (!href) return false;
-    const mark = M.link.create({ href });
+    const mark = pmMarks.link.create({ href });
     const { from, to, target } = resolveTarget(state, explicitRange);
     let tr = state.tr;
     if (target) {
-      tr = tr.removeMark(target.from, target.to, M.code).addMark(target.from, target.to, mark);
-      tr = tr.setSelection(
-        TextSelection.create(tr.doc, from < to ? target.from : target.to, target.to),
-      );
+      tr = tr
+        .removeMark(target.from, target.to, pmMarks.code)
+        .addMark(target.from, target.to, mark)
+        .setSelection(TextSelection.create(tr.doc, from < to ? target.from : target.to, target.to));
     } else {
-      tr = tr.insert(from, pmSchema.text(href, [mark]));
-      tr = tr.setSelection(TextSelection.create(tr.doc, from + href.length));
+      tr = tr
+        .insert(from, pmSchema.text(href, [mark]))
+        .setSelection(TextSelection.create(tr.doc, from + href.length));
     }
     dispatch?.(tr.scrollIntoView());
     return true;
@@ -272,8 +257,8 @@ export function setLinkCommand(rawHref: string, explicitRange?: SelectionRange):
 export function unsetLinkCommand(explicitRange?: SelectionRange): Command {
   return (state, dispatch) => {
     const { target } = resolveTarget(state, explicitRange);
-    const tr = target ? state.tr.removeMark(target.from, target.to, M.link) : state.tr;
-    dispatch?.(tr.removeStoredMark(M.link));
+    const tr = target ? state.tr.removeMark(target.from, target.to, pmMarks.link) : state.tr;
+    dispatch?.(tr.removeStoredMark(pmMarks.link));
     return true;
   };
 }
@@ -281,15 +266,15 @@ export function unsetLinkCommand(explicitRange?: SelectionRange): Command {
 export const clearFormattingCommand: Command = (state, dispatch) => {
   const { from, to, empty } = state.selection;
   let tr = state.tr;
-  if (!empty) for (const m of Object.values(M)) tr = tr.removeMark(from, to, m);
+  if (!empty) for (const m of Object.values(pmMarks)) tr = tr.removeMark(from, to, m);
   tr = tr.setStoredMarks([]);
   let next = state;
   if (tr.docChanged || tr.storedMarksSet) {
     dispatch?.(tr);
     next = state.apply(tr);
   }
-  if (isInList(next, N.bullet_list) || isInList(next, N.ordered_list)) {
-    liftListItem(N.list_item)(next, dispatch);
+  if (isInList(next, pmNodes.bullet_list) || isInList(next, pmNodes.ordered_list)) {
+    liftListItem(pmNodes.list_item)(next, dispatch);
   }
   return true;
 };
@@ -301,8 +286,8 @@ function makeMarkInputRule(regex: RegExp, markType: MarkType): InputRule {
     const prev = state.doc
       .resolve(start)
       .marks()
-      .filter((m) => m.type !== M.code);
-    const base = markType === M.code ? [markType.create()] : markType.create().addToSet(prev);
+      .filter((m) => m.type !== pmMarks.code);
+    const base = markType === pmMarks.code ? [markType.create()] : markType.create().addToSet(prev);
     return state.tr
       .delete(start, end)
       .insert(start, pmSchema.text(text, base))
@@ -313,12 +298,12 @@ function makeMarkInputRule(regex: RegExp, markType: MarkType): InputRule {
 export function buildRichTextInputRules() {
   return inputRules({
     rules: [
-      wrappingInputRule(/^\s*([-*])\s$/, N.bullet_list),
-      wrappingInputRule(/^\s*(\d+)\.\s$/, N.ordered_list),
-      makeMarkInputRule(/\*\*([^*]+)\*\*$/, M.bold),
-      makeMarkInputRule(/(?<!\*)\*([^*]+)\*$/, M.italic),
-      makeMarkInputRule(/`([^`]+)`$/, M.code),
-      makeMarkInputRule(/~~([^~]+)~~$/, M.strike),
+      wrappingInputRule(/^\s*([-*])\s$/, pmNodes.bullet_list),
+      wrappingInputRule(/^\s*(\d+)\.\s$/, pmNodes.ordered_list),
+      makeMarkInputRule(/\*\*([^*]+)\*\*$/, pmMarks.bold),
+      makeMarkInputRule(/(?<!\*)\*([^*]+)\*$/, pmMarks.italic),
+      makeMarkInputRule(/`([^`]+)`$/, pmMarks.code),
+      makeMarkInputRule(/~~([^~]+)~~$/, pmMarks.strike),
     ],
   });
 }
@@ -329,23 +314,33 @@ export function computeActiveState(state: EditorState): RichTextActiveState {
   const has = (mt: MarkType) =>
     empty ? Boolean(mt.isInSet(active)) : state.doc.rangeHasMark(from, to, mt);
   const readHref = (marks: readonly Mark[]) => {
-    const f = M.link.isInSet(marks);
-    return f && typeof f.attrs.href === 'string' ? f.attrs.href : '';
+    const link = pmMarks.link.isInSet(marks);
+    return link && typeof link.attrs.href === 'string' ? link.attrs.href : '';
   };
   let linkHref = empty ? readHref(active) : '';
-  if (!empty) state.doc.nodesBetween(from, to, (n) => !(linkHref ||= readHref(n.marks)));
+  if (!empty) state.doc.nodesBetween(from, to, (node) => !(linkHref ||= readHref(node.marks)));
   return {
-    bold: has(M.bold),
-    italic: has(M.italic),
-    strike: has(M.strike),
-    code: has(M.code),
-    link: has(M.link),
+    bold: has(pmMarks.bold),
+    italic: has(pmMarks.italic),
+    strike: has(pmMarks.strike),
+    code: has(pmMarks.code),
+    link: has(pmMarks.link),
     linkHref,
-    bullet: isInList(state, N.bullet_list),
-    ordered: isInList(state, N.ordered_list),
+    bullet: isInList(state, pmNodes.bullet_list),
+    ordered: isInList(state, pmNodes.ordered_list),
     hasSelection: !empty,
   };
 }
+
+const consumeKey =
+  (fn?: (s: EditorState) => void): Command =>
+  (s) => {
+    fn?.(s);
+    return true;
+  };
+
+const createStateAtEnd = (doc: PmNode, plugins: EditorState['plugins']) =>
+  EditorState.create({ doc, selection: TextSelection.atEnd(doc), plugins });
 
 export function createRichTextState(
   initialValue: RichText,
@@ -355,21 +350,28 @@ export function createRichTextState(
     'Mod-z': undo,
     'Shift-Mod-z': redo,
     'Mod-y': redo,
-    'Mod-b': toggleMark(M.bold),
-    'Mod-i': toggleMark(M.italic),
-    'Mod-Shift-x': toggleMark(M.strike),
-    'Mod-e': toggleMark(M.code),
+    'Mod-b': toggleMark(pmMarks.bold),
+    'Mod-i': toggleMark(pmMarks.italic),
+    'Mod-Shift-x': toggleMark(pmMarks.strike),
+    'Mod-e': toggleMark(pmMarks.code),
     'Shift-Enter': hardBreakCommand,
     Enter: enterInListCommand,
-    'Mod-Enter': (s) => (callbacks?.onCommit?.(s), true),
-    Escape: () => (callbacks?.onCancel?.(), true),
+    'Mod-Enter': consumeKey(callbacks?.onCommit),
+    Escape: consumeKey(callbacks?.onCancel),
   });
-  const doc = astToPmDoc(initialValue);
-  return EditorState.create({
-    doc,
-    selection: TextSelection.atEnd(doc),
-    plugins: [history(), buildRichTextInputRules(), keys, keymap(baseKeymap)],
-  });
+  return createStateAtEnd(astToPmDoc(initialValue), [
+    history(),
+    buildRichTextInputRules(),
+    keys,
+    keymap(baseKeymap),
+  ]);
+}
+
+function passiveDom<E>(fn?: (e: E) => void) {
+  return (_view: EditorView, event: E) => {
+    fn?.(event);
+    return false;
+  };
 }
 
 export function createRichTextEditor(options: RichTextEditorOptions) {
@@ -377,17 +379,19 @@ export function createRichTextEditor(options: RichTextEditorOptions) {
     onCommit: (s) => options.onCommit?.(pmDocToAst(s.doc)),
     onCancel: () => options.onCancel?.(),
   });
+  const notifyUpdate = (next: EditorState) =>
+    options.onUpdate?.(pmDocToAst(next.doc), computeActiveState(next));
   const view = new EditorView(options.mount, {
     state,
     handleKeyDown: (v, e) => Boolean(v.composing || e.isComposing || e.keyCode === 229),
     handleDOMEvents: {
-      blur: (_v, e) => (options.onBlur?.(e), false),
-      compositionend: () => (options.onCompositionEnd?.(), false),
+      blur: passiveDom(options.onBlur),
+      compositionend: passiveDom(options.onCompositionEnd),
     },
     dispatchTransaction(tr) {
       const next = view.state.apply(tr);
       view.updateState(next);
-      options.onUpdate?.(pmDocToAst(next.doc), computeActiveState(next));
+      notifyUpdate(next);
     },
   });
   const run = (cmd: Command) => {
@@ -399,17 +403,15 @@ export function createRichTextEditor(options: RichTextEditorOptions) {
     view,
     getAst: () => pmDocToAst(view.state.doc),
     replaceDoc(value: RichText) {
-      const doc = astToPmDoc(value);
-      const plugins = view.state.plugins;
-      const next = EditorState.create({ doc, selection: TextSelection.atEnd(doc), plugins });
+      const next = createStateAtEnd(astToPmDoc(value), view.state.plugins);
       view.updateState(next);
-      options.onUpdate?.(pmDocToAst(next.doc), computeActiveState(next));
+      notifyUpdate(next);
     },
     focus(selectAll = false) {
       if (selectAll) view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
       view.focus();
     },
-    toggleMark: (name: InlineMarkName) => void run(toggleMark(M[name])),
+    toggleMark: (name: InlineMarkName) => void run(toggleMark(pmMarks[name])),
     toggleList: (kind: RichTextList) => void run(toggleListCommand(kind)),
     setLink: (href: string, range?: SelectionRange) => run(setLinkCommand(href, range)),
     unsetLink: (range?: SelectionRange) => void run(unsetLinkCommand(range)),

@@ -82,7 +82,7 @@ async function runWritePump(d: Driver): Promise<void> {
 
 function bindMutations(d: Driver, setError: (msg: string) => void) {
   const finish = (out: {
-    ok: boolean;
+    ok?: boolean;
     state: Sync.SyncState;
     prunedSelection?: string[];
     error?: string;
@@ -90,8 +90,8 @@ function bindMutations(d: Driver, setError: (msg: string) => void) {
   }) => {
     if (out.error) setError(out.error);
     d.apply(out.state, out.prunedSelection);
-    if (out.wrote !== false && out.ok) void runWritePump(d);
-    return out.ok;
+    if (out.wrote !== false && out.ok !== false) void runWritePump(d);
+    return out.ok ?? true;
   };
   const commit = (change: Sync.Change, record = true): boolean =>
     finish(
@@ -103,12 +103,7 @@ function bindMutations(d: Driver, setError: (msg: string) => void) {
     );
   return {
     commit,
-    travel: (redo = false) => {
-      const out = Sync.enqueueTravel(d.sync(), redo);
-      if (out.error) setError(out.error);
-      d.apply(out.state, out.prunedSelection);
-      void runWritePump(d);
-    },
+    travel: (redo = false) => void finish(Sync.enqueueTravel(d.sync(), redo)),
     rename: (title: string, project: string) => {
       const patch = Sync.computeRenamePatch(d.sync(), title, project);
       if (patch) commit(patch);
@@ -124,7 +119,11 @@ function bindMutations(d: Driver, setError: (msg: string) => void) {
 
 function createBoardSocket(id: string, d: Driver, onFocus: () => void) {
   return createReconnectingSocket(
-    () => (d.apply(Sync.applyWsOpen(d.sync())), onFocus(), void runRefresh(d)),
+    () => {
+      d.apply(Sync.applyWsOpen(d.sync()));
+      onFocus();
+      void runRefresh(d);
+    },
     (ev) => {
       const out = Sync.applyWsRawFrame(id, d.sync(), ev.data);
       if (out?.deleted) navigate('/');
@@ -140,7 +139,7 @@ function mountLifecycle(
   focus: () => void,
   setSettled: (v: boolean) => void,
 ) {
-  const wrap = (fn: () => void) => {
+  const runSettled = (fn: () => void) => {
     setSettled(true);
     try {
       fn();
@@ -148,19 +147,20 @@ function mountLifecycle(
       setSettled(false);
     }
   };
-  const toggleLive = (on: boolean) => {
-    if (!d.live) return;
-    if (on) {
+  onSettled(() => {
+    runSettled(() => {
+      void runRefresh(d);
+      if (!d.live) return;
       ws.open();
       window.addEventListener('focus', focus);
-    } else {
-      ws.dispose();
-      window.removeEventListener('focus', focus);
-    }
-  };
-  onSettled(() => {
-    wrap(() => (void runRefresh(d), toggleLive(true)));
-    return () => wrap(() => (d.apply(Sync.closeSync(d.sync())), toggleLive(false)));
+    });
+    return () =>
+      runSettled(() => {
+        d.apply(Sync.closeSync(d.sync()));
+        if (!d.live) return;
+        ws.dispose();
+        window.removeEventListener('focus', focus);
+      });
   });
 }
 

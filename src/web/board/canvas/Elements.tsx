@@ -217,8 +217,9 @@ export function Edge(
   const strokeSpec = createMemo(() => resolveConnectorStroke(edge(), props.selected));
   const usedHeads = createMemo((): VisibleHead[] => {
     const heads = new Set<VisibleHead>();
-    if (edge().startHead !== 'none') heads.add(edge().startHead as VisibleHead);
-    if (edge().endHead !== 'none') heads.add(edge().endHead as VisibleHead);
+    const { startHead, endHead } = edge();
+    if (startHead !== 'none') heads.add(startHead);
+    if (endHead !== 'none') heads.add(endHead);
     return [...heads];
   });
   const markerUrl = (head: ConnectorHead) =>
