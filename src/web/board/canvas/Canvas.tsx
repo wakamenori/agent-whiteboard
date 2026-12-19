@@ -53,28 +53,35 @@ export function Canvas(props: CanvasProps) {
         }}
       >
         <div
-          class={['layer', { capture: Boolean(props.capture) }]}
+          class="camera"
           style={{
-            transform: `translate(${props.capture ? view().x : Math.round(view().x)}px, ${props.capture ? view().y : Math.round(view().y)}px) scale(${view().zoom})`,
-            '--zoom': view().zoom,
+            transform: `translate(${props.capture ? view().x : Math.round(view().x)}px, ${props.capture ? view().y : Math.round(view().y)}px)`,
           }}
         >
-          <For each={state.keys()}>
-            {(id) => (
-              <CanvasItem
-                id={id}
-                visible={state.visible}
-                labels={labels}
-                selection={() => (props.capture ? [] : props.session.selection())}
-                editingId={state.editingId}
-                labelPositions={state.labelPositions}
-                finish={state.finish}
-              />
-            )}
-          </For>
-          <Show when={state.wire()}>
-            {(line) => <GhostWire line={line} snapped={() => Boolean(state.snappedTarget())} />}
-          </Show>
+          <div
+            class={['layer', { capture: Boolean(props.capture) }]}
+            style={{
+              zoom: view().zoom,
+              '--zoom': view().zoom,
+            }}
+          >
+            <For each={state.keys()}>
+              {(id) => (
+                <CanvasItem
+                  id={id}
+                  visible={state.visible}
+                  labels={labels}
+                  selection={() => (props.capture ? [] : props.session.selection())}
+                  editingId={state.editingId}
+                  labelPositions={state.labelPositions}
+                  finish={state.finish}
+                />
+              )}
+            </For>
+            <Show when={state.wire()}>
+              {(line) => <GhostWire line={line} snapped={() => Boolean(state.snappedTarget())} />}
+            </Show>
+          </div>
         </div>
         <Show when={!props.capture ? state.activeRichEdit() : undefined}>
           {(active) => (
