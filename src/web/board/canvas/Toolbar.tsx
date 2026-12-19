@@ -1,10 +1,21 @@
 import { createSignal, For, Show } from 'solid-js';
 import {
+  BorderStyleSchema,
   COLOR_TOKENS,
+  ConnectorHeadSchema,
+  ConnectorRoutingSchema,
+  FillStyleSchema,
   FontSizeSchema,
+  isRichTextElement,
   ShapeKindSchema,
+  StrokeStyleSchema,
+  StrokeWidthSchema,
+  TextAlignSchema,
   type BoardElement,
+  type ConnectorElement,
   type ElementPatch,
+  type RichTextElement,
+  type ShapeElement,
   type ShapeKind,
 } from '../../../shared';
 import { palette } from '../../drawing/palette';
@@ -120,6 +131,148 @@ export function Toolbar(props: {
   );
 }
 
+function supportsColor(item: BoardElement): boolean {
+  switch (item.type) {
+    case 'sticky':
+    case 'shape':
+    case 'text':
+    case 'section':
+    case 'connector':
+      return true;
+  }
+}
+
+function isConnector(item: BoardElement): item is ConnectorElement {
+  return item.type === 'connector';
+}
+
+function isShape(item: BoardElement): item is ShapeElement {
+  return item.type === 'shape';
+}
+
+function OptionSelect<T extends string>(props: {
+  label: string;
+  value: T;
+  options: readonly T[];
+  parse: (raw: string) => T;
+  format?: (option: T) => string;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <select
+      aria-label={props.label}
+      title={props.label}
+      value={props.value}
+      onChange={(event) => props.onChange(props.parse(event.currentTarget.value))}
+    >
+      <For each={props.options}>
+        {(option) => <option value={option}>{props.format ? props.format(option) : option}</option>}
+      </For>
+    </select>
+  );
+}
+
+function ConnectorControls(props: {
+  sample: ConnectorElement;
+  update: (patch: ElementPatch) => void;
+}) {
+  return (
+    <>
+      <OptionSelect
+        label="Connector routing"
+        value={props.sample.routing}
+        options={ConnectorRoutingSchema.options}
+        parse={(v) => ConnectorRoutingSchema.parse(v)}
+        onChange={(routing) => props.update({ routing })}
+      />
+      <OptionSelect
+        label="Stroke style"
+        value={props.sample.strokeStyle}
+        options={StrokeStyleSchema.options}
+        parse={(v) => StrokeStyleSchema.parse(v)}
+        onChange={(strokeStyle) => props.update({ strokeStyle })}
+      />
+      <OptionSelect
+        label="Stroke width"
+        value={props.sample.strokeWidth}
+        options={StrokeWidthSchema.options}
+        parse={(v) => StrokeWidthSchema.parse(v)}
+        onChange={(strokeWidth) => props.update({ strokeWidth })}
+      />
+      <OptionSelect
+        label="Start head"
+        value={props.sample.startHead}
+        options={ConnectorHeadSchema.options}
+        parse={(v) => ConnectorHeadSchema.parse(v)}
+        format={(head) => 'Start: ' + head}
+        onChange={(startHead) => props.update({ startHead })}
+      />
+      <OptionSelect
+        label="End head"
+        value={props.sample.endHead}
+        options={ConnectorHeadSchema.options}
+        parse={(v) => ConnectorHeadSchema.parse(v)}
+        format={(head) => 'End: ' + head}
+        onChange={(endHead) => props.update({ endHead })}
+      />
+    </>
+  );
+}
+
+function ShapeControls(props: { sample: ShapeElement; update: (patch: ElementPatch) => void }) {
+  return (
+    <>
+      <OptionSelect
+        label="Shape kind"
+        value={props.sample.shape}
+        options={ShapeKindSchema.options}
+        parse={(v) => ShapeKindSchema.parse(v)}
+        onChange={(shape) => props.update({ shape })}
+      />
+      <OptionSelect
+        label="Fill style"
+        value={props.sample.fillStyle ?? 'solid'}
+        options={FillStyleSchema.options}
+        parse={(v) => FillStyleSchema.parse(v)}
+        onChange={(fillStyle) => props.update({ fillStyle })}
+      />
+      <OptionSelect
+        label="Border style"
+        value={props.sample.borderStyle ?? 'solid'}
+        options={BorderStyleSchema.options}
+        parse={(v) => BorderStyleSchema.parse(v)}
+        onChange={(borderStyle) => props.update({ borderStyle })}
+      />
+    </>
+  );
+}
+
+function TextStyleControls(props: {
+  sample: RichTextElement;
+  update: (patch: ElementPatch) => void;
+}) {
+  const defaultAlign = () => (props.sample.type === 'shape' ? 'center' : 'left');
+  return (
+    <>
+      <OptionSelect
+        label="Text alignment"
+        value={props.sample.textAlign ?? defaultAlign()}
+        options={TextAlignSchema.options}
+        parse={(v) => TextAlignSchema.parse(v)}
+        onChange={(textAlign) => props.update({ textAlign })}
+      />
+      <OptionSelect
+        label="Font size"
+        value={props.sample.fontSize ?? 'md'}
+        options={FontSizeSchema.options}
+        parse={(v) => FontSizeSchema.parse(v)}
+        format={(option) => option.toUpperCase()}
+        onChange={(fontSize) => props.update({ fontSize })}
+      />
+    </>
+  );
+}
+
 export function Properties(props: {
   items: BoardElement[];
   x: number;
@@ -127,7 +280,21 @@ export function Properties(props: {
   update: (patch: ElementPatch) => void;
   remove: () => void;
 }) {
-  const single = () => (props.items.length === 1 ? props.items[0] : undefined);
+  const canColor = () => props.items.length > 0 && props.items.every(supportsColor);
+  const connectorSample = () => {
+    const first = props.items[0];
+    return first && isConnector(first) && props.items.every(isConnector) ? first : undefined;
+  };
+  const shapeSample = () => {
+    const first = props.items[0];
+    return first && isShape(first) && props.items.every(isShape) ? first : undefined;
+  };
+  const textStyleSample = () => {
+    const first = props.items[0];
+    return first && isRichTextElement(first) && props.items.every(isRichTextElement)
+      ? first
+      : undefined;
+  };
   return (
     <div
       class="panel properties"
@@ -135,65 +302,30 @@ export function Properties(props: {
       aria-label="Selection properties"
       style={{ '--anchor-x': props.x + 'px', '--anchor-y': props.y + 'px' }}
     >
-      <div class="swatch-grid">
-        <For each={COLOR_TOKENS}>
-          {(token) => (
-            <button
-              class="swatch"
-              title={token}
-              aria-label={token}
-              aria-pressed={props.items.every((item) => item.color === token) ? 'true' : 'false'}
-              style={{ '--color': palette[token].fill }}
-              onClick={() => props.update({ color: token })}
-            />
-          )}
-        </For>
-      </div>
-      <Show when={single()}>
-        {(item) => {
-          const shape = () => {
-            const e = item();
-            return e.type === 'shape' && e.shape;
-          };
-          const size = () => {
-            const e = item();
-            return e.type === 'text' && e.fontSize;
-          };
-          return (
-            <>
-              <Show when={shape()}>
-                {(kind) => (
-                  <select
-                    aria-label="Shape kind"
-                    value={kind()}
-                    onChange={(event) =>
-                      props.update({ shape: ShapeKindSchema.parse(event.currentTarget.value) })
-                    }
-                  >
-                    <For each={ShapeKindSchema.options}>
-                      {(option) => <option value={option}>{option}</option>}
-                    </For>
-                  </select>
-                )}
-              </Show>
-              <Show when={size()}>
-                {(font) => (
-                  <select
-                    aria-label="Font size"
-                    value={font()}
-                    onChange={(event) =>
-                      props.update({ fontSize: FontSizeSchema.parse(event.currentTarget.value) })
-                    }
-                  >
-                    <For each={FontSizeSchema.options}>
-                      {(option) => <option value={option}>{option.toUpperCase()}</option>}
-                    </For>
-                  </select>
-                )}
-              </Show>
-            </>
-          );
-        }}
+      <Show when={canColor()}>
+        <div class="swatch-grid">
+          <For each={COLOR_TOKENS}>
+            {(token) => (
+              <button
+                class="swatch"
+                title={token}
+                aria-label={token}
+                aria-pressed={props.items.every((item) => item.color === token) ? 'true' : 'false'}
+                style={{ '--color': palette[token].fill }}
+                onClick={() => props.update({ color: token })}
+              />
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={connectorSample()}>
+        {(sample) => <ConnectorControls sample={sample()} update={props.update} />}
+      </Show>
+      <Show when={shapeSample()}>
+        {(sample) => <ShapeControls sample={sample()} update={props.update} />}
+      </Show>
+      <Show when={textStyleSample()}>
+        {(sample) => <TextStyleControls sample={sample()} update={props.update} />}
       </Show>
       <span class="divider" />
       <button

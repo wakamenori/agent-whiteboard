@@ -1,16 +1,26 @@
 import fc from 'fast-check';
 import {
+  AnchorSideSchema,
   applyOperations,
   BoardOperationSchema,
+  BorderStyleSchema,
   COLOR_TOKENS,
+  ConnectorHeadSchema,
+  ConnectorRoutingSchema,
+  FillStyleSchema,
   FontSizeSchema,
   getAncestorSectionIds,
   getBoardLabels,
   getBoardProperties,
   isCard,
   ShapeKindSchema,
+  StrokeStyleSchema,
+  StrokeWidthSchema,
+  TextAlignSchema,
   type BoardDocument,
   type BoardOperation,
+  type ConnectorEndpoint,
+  type RichText,
 } from '../../src/shared';
 
 export const GENERATED_ELEMENT_IDS = [
@@ -46,6 +56,31 @@ export const stepSeedArb: fc.Arbitrary<StepSeed> = fc.record({
 
 function pickFrom<T>(items: readonly T[], seed: number): T {
   return items[Math.abs(seed) % items.length]!;
+}
+
+function sampleRichText(prefix: string, seed: number): RichText {
+  if (seed % 3 === 0) return `${prefix} ${seed % 40}`;
+  if (seed % 3 === 1) {
+    return [
+      { runs: [{ text: `${prefix} ${seed % 20}`, bold: true }, ' detail'] },
+      { list: 'bullet', runs: [{ text: `code_${seed % 10}`, code: true }] },
+    ];
+  }
+  return [{ runs: [`${prefix}`, { br: true }, { text: `italic_${seed % 10}`, italic: true }] }];
+}
+
+function sampleEndpoint(
+  nonConnectors: ReadonlyArray<{ id: string }>,
+  seed: number,
+  allowPoint: boolean,
+): ConnectorEndpoint {
+  if (allowPoint && seed % 3 === 0) {
+    return { kind: 'point', x: (seed % 10) * 40, y: ((seed * 7) % 10) * 40 };
+  }
+  const target = pickFrom(nonConnectors, seed);
+  return seed % 2 === 0
+    ? { kind: 'box', id: target.id, side: pickFrom(AnchorSideSchema.options, seed) }
+    : { kind: 'box', id: target.id };
 }
 
 /**
@@ -153,7 +188,9 @@ export function buildValidOperation(board: BoardDocument, step: StepSeed): Board
           element: {
             ...base,
             type: 'sticky',
-            text: `Note ${step.c % 40}`,
+            text: sampleRichText('Note', step.c),
+            ...(step.a % 3 === 0 ? { textAlign: pickFrom(TextAlignSchema.options, step.a) } : {}),
+            ...(step.b % 3 === 0 ? { fontSize: pickFrom(FontSizeSchema.options, step.b) } : {}),
             ...(Object.keys(propPatch).length > 0 ? { properties: propPatch } : {}),
             ...(chosenLabels ? { labelIds: chosenLabels } : {}),
           },
@@ -165,26 +202,40 @@ export function buildValidOperation(board: BoardDocument, step: StepSeed): Board
           ...base,
           type: 'shape',
           shape: pickFrom(ShapeKindSchema.options, step.c),
-          text: `Node ${step.c % 40}`,
+          text: sampleRichText('Node', step.c),
+          ...(step.a % 3 === 0 ? { fillStyle: pickFrom(FillStyleSchema.options, step.a) } : {}),
+          ...(step.b % 3 === 0 ? { borderStyle: pickFrom(BorderStyleSchema.options, step.b) } : {}),
+          ...(step.c % 4 === 0 ? { borderColor: pickFrom(COLOR_TOKENS, step.c) } : {}),
           ...(Object.keys(propPatch).length > 0 ? { properties: propPatch } : {}),
           ...(chosenLabels ? { labelIds: chosenLabels } : {}),
         },
       };
     }
     case 7: {
-      if (nonConnectors.length < 2) return null;
+      if (nonConnectors.length < 2 && step.b % 3 !== 0) return null;
       const id = pickFrom(['c1', 'c2'], step.a);
       const existing = board.elements[id];
       if (existing && existing.type !== 'connector') return null;
-      const fromEl = pickFrom(nonConnectors, step.b);
-      const toEl = pickFrom(nonConnectors, step.c + 1);
+      const start =
+        nonConnectors.length === 0
+          ? ({ kind: 'point', x: step.b * 10, y: step.c * 10 } as const)
+          : sampleEndpoint(nonConnectors, step.b, true);
+      const end =
+        nonConnectors.length === 0
+          ? ({ kind: 'point', x: step.b * 10 + 120, y: step.c * 10 + 40 } as const)
+          : sampleEndpoint(nonConnectors, step.c + 1, true);
       return {
         op: 'upsert',
         element: {
           id,
           type: 'connector',
-          fromId: fromEl.id,
-          toId: toEl.id,
+          start,
+          end,
+          routing: pickFrom(ConnectorRoutingSchema.options, step.a),
+          strokeStyle: pickFrom(StrokeStyleSchema.options, step.b),
+          strokeWidth: pickFrom(StrokeWidthSchema.options, step.c),
+          startHead: pickFrom(ConnectorHeadSchema.options, step.b),
+          endHead: pickFrom(ConnectorHeadSchema.options, step.c),
           ...(step.a % 2 === 0 ? { label: `edge_${Math.abs(step.b) % 10}` } : {}),
           color,
         },
@@ -194,13 +245,17 @@ export function buildValidOperation(board: BoardDocument, step: StepSeed): Board
       if (elements.length === 0) return null;
       const target = pickFrom(elements, step.a);
       if (target.type === 'connector') {
-        if (nonConnectors.length === 0) return null;
+        const end =
+          nonConnectors.length === 0
+            ? ({ kind: 'point', x: step.c * 15, y: step.b * 15 } as const)
+            : sampleEndpoint(nonConnectors, step.c, true);
         return {
           op: 'update',
           id: target.id,
           patch: {
             label: step.b % 2 === 0 ? '' : `relabeled_${Math.abs(step.c) % 10}`,
-            toId: pickFrom(nonConnectors, step.c).id,
+            end,
+            routing: pickFrom(ConnectorRoutingSchema.options, step.b),
             color,
           },
         };

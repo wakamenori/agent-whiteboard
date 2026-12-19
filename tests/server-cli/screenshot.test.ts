@@ -163,8 +163,8 @@ describe('captureRegion pure logic', () => {
       element: {
         id: 'edge1',
         type: 'connector',
-        fromId: 'a',
-        toId: 'b',
+        start: { kind: 'box', id: 'a' },
+        end: { kind: 'box', id: 'b' },
         label: 'calls',
       },
     },
@@ -201,6 +201,58 @@ describe('captureRegion pure logic', () => {
         rect: { x: 10, y: 20, width: 300, height: 200 },
       }),
     ).toEqual({ x: 10, y: 20, width: 300, height: 200 });
+  });
+
+  it('includes free-point connectors in all, ids, selected, and section capture regions', () => {
+    const { board: freeBoard } = applyOperations(createBoardDocument({ title: 'Axes' }), [
+      {
+        op: 'upsert',
+        element: {
+          id: 'sec',
+          type: 'section',
+          title: 'Chart',
+          x: 0,
+          y: 0,
+          width: 400,
+          height: 300,
+        },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'axis',
+          type: 'connector',
+          sectionId: 'sec',
+          start: { kind: 'point', x: 50, y: 350 },
+          end: { kind: 'point', x: 550, y: 350 },
+          routing: 'straight',
+        },
+      },
+    ]);
+    expect(resolveCaptureRegion(freeBoard, [], { kind: 'ids', ids: ['axis'] }, 0)).toEqual({
+      x: 50,
+      y: 350,
+      width: 500,
+      height: 1,
+    });
+    expect(resolveCaptureRegion(freeBoard, ['axis'], { kind: 'selected' }, 10)).toEqual({
+      x: 40,
+      y: 340,
+      width: 520,
+      height: 21,
+    });
+    expect(resolveCaptureRegion(freeBoard, [], { kind: 'section', sectionId: 'sec' }, 0)).toEqual({
+      x: 0,
+      y: 0,
+      width: 550,
+      height: 350,
+    });
+    expect(resolveCaptureRegion(freeBoard, [], { kind: 'all' }, 0)).toEqual({
+      x: 0,
+      y: 0,
+      width: 550,
+      height: 350,
+    });
   });
 
   it('returns default canvas region for an empty board and throws on invalid targets', () => {

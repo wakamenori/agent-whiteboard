@@ -1,17 +1,26 @@
 import { z } from 'zod';
 import { coordinate, dimension, ElementIdSchema, label, sectionId, zIndex } from './elementFields';
+import { RichTextSchema } from './richText';
 import {
+  BOARD_SCHEMA_VERSION,
   BoardDocumentSchema,
   BoardIdSchema,
+  BorderStyleSchema,
   CardLabelIdsSchema,
   CardPropertiesPatchSchema,
   ColorTokenSchema,
+  ConnectorEndpointSchema,
   ConnectorHeadSchema,
+  ConnectorRoutingSchema,
+  FillStyleSchema,
   FontSizeSchema,
   LabelIdSchema,
   PropertyIdSchema,
   PropertyTypeSchema,
   ShapeKindSchema,
+  StrokeStyleSchema,
+  StrokeWidthSchema,
+  TextAlignSchema,
   type BoardOperationErrorCode,
 } from './schema';
 
@@ -32,6 +41,7 @@ export const BoardStateResponseSchema = z.object({
 export const HealthResponseSchema = z.object({
   ok: z.literal(true),
   version: z.string(),
+  schemaVersion: z.literal(BOARD_SCHEMA_VERSION),
   focusedBoardId: BoardIdSchema.nullable(),
 });
 
@@ -95,12 +105,11 @@ export type UpdateBoardMetaInput = z.infer<typeof UpdateBoardMetaInputSchema>;
 
 const optionalCommonInput = {
   id: ElementIdSchema.optional(),
-  color: ColorTokenSchema.optional(),
   sectionId,
   zIndex: zIndex.optional(),
 };
 
-const optionalBoxInput = {
+const optionalSpatialInput = {
   ...optionalCommonInput,
   x: coordinate.optional(),
   y: coordinate.optional(),
@@ -110,32 +119,52 @@ const optionalBoxInput = {
 
 export const UpsertElementInputSchema = z.discriminatedUnion('type', [
   z.strictObject({
-    ...optionalBoxInput,
+    ...optionalSpatialInput,
+    color: ColorTokenSchema.optional(),
     type: z.literal('sticky'),
-    text: z.string(),
+    text: RichTextSchema,
+    textAlign: TextAlignSchema.optional(),
+    fontSize: FontSizeSchema.optional(),
     properties: CardPropertiesPatchSchema.optional(),
     labelIds: CardLabelIdsSchema.optional(),
   }),
   z.strictObject({
-    ...optionalBoxInput,
+    ...optionalSpatialInput,
+    color: ColorTokenSchema.optional(),
     type: z.literal('shape'),
     shape: ShapeKindSchema.optional(),
-    text: z.string().optional(),
+    text: RichTextSchema.optional(),
+    fillStyle: FillStyleSchema.optional(),
+    borderStyle: BorderStyleSchema.optional(),
+    borderColor: ColorTokenSchema.nullable().optional(),
+    textAlign: TextAlignSchema.optional(),
+    fontSize: FontSizeSchema.optional(),
     properties: CardPropertiesPatchSchema.optional(),
     labelIds: CardLabelIdsSchema.optional(),
   }),
   z.strictObject({
-    ...optionalBoxInput,
+    ...optionalSpatialInput,
+    color: ColorTokenSchema.optional(),
     type: z.literal('text'),
-    text: z.string(),
+    text: RichTextSchema,
     fontSize: FontSizeSchema.optional(),
+    textAlign: TextAlignSchema.optional(),
   }),
-  z.strictObject({ ...optionalBoxInput, type: z.literal('section'), title: z.string() }),
+  z.strictObject({
+    ...optionalSpatialInput,
+    color: ColorTokenSchema.optional(),
+    type: z.literal('section'),
+    title: z.string(),
+  }),
   z.strictObject({
     ...optionalCommonInput,
+    color: ColorTokenSchema.optional(),
     type: z.literal('connector'),
-    fromId: ElementIdSchema,
-    toId: ElementIdSchema,
+    start: ConnectorEndpointSchema,
+    end: ConnectorEndpointSchema,
+    routing: ConnectorRoutingSchema.optional(),
+    strokeStyle: StrokeStyleSchema.optional(),
+    strokeWidth: StrokeWidthSchema.optional(),
     label,
     startHead: ConnectorHeadSchema.optional(),
     endHead: ConnectorHeadSchema.optional(),
@@ -149,12 +178,19 @@ export const ElementPatchSchema = z
     y: coordinate,
     width: dimension,
     height: dimension,
-    text: z.string(),
+    text: RichTextSchema,
     title: z.string(),
     shape: ShapeKindSchema,
     fontSize: FontSizeSchema,
-    fromId: ElementIdSchema,
-    toId: ElementIdSchema,
+    fillStyle: FillStyleSchema,
+    borderStyle: BorderStyleSchema,
+    borderColor: ColorTokenSchema.nullable(),
+    textAlign: TextAlignSchema,
+    start: ConnectorEndpointSchema,
+    end: ConnectorEndpointSchema,
+    routing: ConnectorRoutingSchema,
+    strokeStyle: StrokeStyleSchema,
+    strokeWidth: StrokeWidthSchema,
     label,
     startHead: ConnectorHeadSchema,
     endHead: ConnectorHeadSchema,

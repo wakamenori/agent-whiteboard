@@ -1,5 +1,5 @@
 import { flush, onSettled } from 'solid-js';
-import { getElement, type Point } from '../../../shared';
+import { AnchorSideSchema, getElement, type AnchorSide, type Point } from '../../../shared';
 import { isEditableEventTarget } from '../../ui/editKey';
 import { moveOperations } from './actions';
 import { getBox } from './geometry';
@@ -19,6 +19,12 @@ const point = (event: MouseEvent) => ({ x: event.clientX, y: event.clientY });
 const hitId = (target: EventTarget | null) =>
   target instanceof Element ? target.closest<HTMLElement>('[data-id]')?.dataset.id : undefined;
 
+function parseHandleSide(target: EventTarget | null): AnchorSide | undefined {
+  if (!(target instanceof HTMLElement) || !target.dataset.side) return undefined;
+  const parsed = AnchorSideSchema.safeParse(target.dataset.side);
+  return parsed.success ? parsed.data : undefined;
+}
+
 function applyPointerDownPlan(
   plan: PointerDownPlan,
   state: CanvasState,
@@ -26,12 +32,12 @@ function applyPointerDownPlan(
   beginGesture: (action: Gesture) => void,
 ) {
   if (plan.kind === 'pan' || plan.kind === 'resize') return beginGesture(plan.gesture);
-  if (plan.kind === 'connect') return state.connect(plan.fromId, plan.toId);
+  if (plan.kind === 'connect') return state.connect(plan.start, plan.end);
   if (plan.kind === 'clearSource') return state.setSource(undefined);
   if (plan.kind === 'insert') return state.insert(plan.boxType, plan.at);
   if (plan.kind === 'startLink') {
-    if (plan.selectBox) select([plan.boxId]);
-    state.setSource(plan.boxId);
+    if (plan.selectBox && plan.source.kind === 'box') select([plan.source.id]);
+    state.setSource(plan.source);
     state.setCursor(plan.at);
     return beginGesture(plan.gesture);
   }
@@ -79,6 +85,42 @@ function handleWheelEvent(event: WheelEvent, viewport: Viewport) {
   }
 }
 
+function completeLinkGesture(
+  event: PointerEvent,
+  action: Extract<Gesture, { type: 'link' }>,
+  surface: HTMLDivElement | undefined,
+  props: CanvasProps,
+  state: CanvasState,
+): boolean {
+  const dragged = Math.hypot(event.clientX - action.start.x, event.clientY - action.start.y) >= 8;
+  const hitBox = getBox(
+    props.board().elements,
+    hitId(document.elementFromPoint(event.clientX, event.clientY)),
+  );
+  const target =
+    state.snappedTarget() ?? (hitBox && hitBox.type !== 'section' ? hitBox : undefined);
+  const sourceBoxId = action.source.kind === 'box' ? action.source.id : undefined;
+  if (target && target.id !== sourceBoxId) {
+    state.connect(action.source, { kind: 'box', id: target.id });
+    return true;
+  }
+  if (!target && dragged) {
+    const endWorld = props.viewport.world(point(event));
+    state.connect(action.source, {
+      kind: 'point',
+      x: Math.round(endWorld.x),
+      y: Math.round(endWorld.y),
+    });
+    return true;
+  }
+  if (state.tool() === 'connector' && !dragged) {
+    if (surface?.hasPointerCapture(action.pointer)) surface.releasePointerCapture(action.pointer);
+    state.setGesture(undefined);
+    return false;
+  }
+  return true;
+}
+
 function completeGestureOnPointerUp(
   event: PointerEvent,
   action: Gesture,
@@ -86,24 +128,12 @@ function completeGestureOnPointerUp(
   props: CanvasProps,
   state: CanvasState,
 ): boolean {
-  const elements = props.board().elements;
-  const activePreview = state.preview();
   if (action.type === 'link') {
-    const dragged = Math.hypot(event.clientX - action.start.x, event.clientY - action.start.y) >= 8;
-    const target =
-      state.snappedTarget() ??
-      getBox(elements, hitId(document.elementFromPoint(event.clientX, event.clientY)));
-    if (target && target.id !== action.box.id) {
-      state.connect(action.box.id, target.id);
-    } else if (state.tool() === 'connector' && !dragged) {
-      if (surface?.hasPointerCapture(action.pointer)) {
-        surface.releasePointerCapture(action.pointer);
-      }
-      state.setGesture(undefined);
-      return false;
-    }
-  } else if (activePreview) {
-    const ops = moveOperations(elements, activePreview, action.type === 'resize');
+    return completeLinkGesture(event, action, surface, props, state);
+  }
+  const activePreview = state.preview();
+  if (activePreview) {
+    const ops = moveOperations(props.board().elements, activePreview, action.type === 'resize');
     if (ops.length) props.session.commit(ops);
   }
   return true;
@@ -124,9 +154,10 @@ function buildPointerDownPlanForEvent(
     view: props.viewport.view(),
     tool: state.tool(),
     space: state.space(),
-    sourceId: state.source(),
+    source: state.source(),
     hitElementId: hitId(event.target),
     handle: event.target instanceof HTMLElement ? event.target.dataset.handle : undefined,
+    handleSide: parseHandleSide(event.target),
     singleBox: state.single(),
     snappedTarget: state.snappedTarget(),
     elements: props.board().elements,
@@ -203,11 +234,11 @@ function createPointerHandlers(
   }
 
   function edit(event: MouseEvent) {
-    if (state.tool() !== 'select' || state.space() || state.editing()) return;
+    if (state.tool() !== 'select' || state.space() || state.isEditing()) return;
     const id = hitId(document.elementFromPoint(event.clientX, event.clientY));
     if (!id) return;
     select([id]);
-    state.setEditing(getElement(props.board().elements, id));
+    state.startEditing(getElement(props.board().elements, id));
   }
 
   return { down, move, up, edit };

@@ -12,9 +12,11 @@ import { createWhiteboardServer } from '../../src/server/app';
 import { acquireDataDirLock } from '../../src/server/lock';
 import { BoardStore } from '../../src/server/store';
 import {
+  BOARD_SCHEMA_VERSION,
   BoardDocumentSchema,
   BoardStateResponseSchema,
   getBoardRevision,
+  SCHEMA_VERSION_HEADER,
   WsServerMessageSchema,
   type BoardDocument,
   type BoardSummary,
@@ -46,9 +48,15 @@ async function call<T = TestApiBody>(
   method: string,
   pathname: string,
   body?: unknown,
+  headers?: Record<string, string>,
 ) {
+  const defaultHeaders: Record<string, string> =
+    method !== 'GET' && method !== 'HEAD'
+      ? { [SCHEMA_VERSION_HEADER]: String(BOARD_SCHEMA_VERSION) }
+      : {};
   const response = await fetch(`${url}${pathname}`, {
     method,
+    headers: { ...defaultHeaders, ...headers },
     body: body === undefined || typeof body === 'string' ? body : JSON.stringify(body),
   });
   return { status: response.status, body: (await response.json()) as T };
@@ -198,7 +206,12 @@ describe('REST API', () => {
     const { url } = await startTestServer();
     expect(await call(url, 'GET', '/api/health')).toEqual({
       status: 200,
-      body: { ok: true, version: '0.1.0', focusedBoardId: null },
+      body: {
+        ok: true,
+        version: '0.1.0',
+        schemaVersion: BOARD_SCHEMA_VERSION,
+        focusedBoardId: null,
+      },
     });
     expect((await call(url, 'GET', '/api/boards')).body).toEqual({
       boards: [],
@@ -345,6 +358,46 @@ describe('REST API', () => {
     await expect(
       new Promise((resolve, reject) => socket.once('open', resolve).once('error', reject)),
     ).rejects.toThrow('403');
+  });
+
+  it('rejects mutating requests missing or mismatching X-WB-Schema-Version with 409 without touching disk', async () => {
+    const { url } = await startTestServer();
+    const board = await createBoard(url, { title: 'Guarded' });
+    const revBefore = getBoardRevision(board);
+
+    const missingCreate = await fetch(`${url}/api/boards`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Should Fail' }),
+    });
+    expect(missingCreate.status).toBe(409);
+
+    const wrongOps = await fetch(`${url}/api/boards/${board.id}/operations`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [SCHEMA_VERSION_HEADER]: '1',
+      },
+      body: JSON.stringify({ operations: [sticky('s1')] }),
+    });
+    expect(wrongOps.status).toBe(409);
+
+    const missingPatch = await fetch(`${url}/api/boards/${board.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Mutated' }),
+    });
+    expect(missingPatch.status).toBe(409);
+
+    const missingDelete = await fetch(`${url}/api/boards/${board.id}`, {
+      method: 'DELETE',
+    });
+    expect(missingDelete.status).toBe(409);
+
+    const after = (await call(url, 'GET', `/api/boards/${board.id}`)).body.board;
+    expect(after.title).toBe('Guarded');
+    expect(after.elements).toEqual({});
+    expect(getBoardRevision(after)).toBe(revBefore);
   });
 
   it('rejects when the port is already in use', async () => {
@@ -578,12 +631,12 @@ describe('dataDir lifetime lock and revision compatibility', () => {
     expect((await call(server.url, 'GET', '/api/health')).status).toBe(200);
   });
 
-  it('reads legacy v1 board files without revision and increments revision monotonically on writes', async () => {
+  it('reads board files without revision and increments revision monotonically on writes', async () => {
     const dataDir = await makeTempDir();
     await mkdir(path.join(dataDir, 'boards'), { recursive: true });
     const legacyFile = path.join(dataDir, 'boards', 'board_legacy1.json');
     const legacyJson = {
-      version: 1,
+      version: BOARD_SCHEMA_VERSION,
       id: 'board_legacy1',
       title: 'Legacy Board',
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -840,7 +893,10 @@ describe('dataDir lifetime lock and revision compatibility', () => {
     const server = await startTestServer();
     const created = await fetch(`${server.url}/api/boards`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        [SCHEMA_VERSION_HEADER]: String(BOARD_SCHEMA_VERSION),
+      },
       body: JSON.stringify({ title: 'Mutation Check', project: 'a' }),
     });
     const { board: initial } = (await created.json()) as { board: BoardDocument };
@@ -872,6 +928,7 @@ describe('dataDir lifetime lock and revision compatibility', () => {
       method: 'PATCH',
       headers: {
         'content-type': 'application/json',
+        [SCHEMA_VERSION_HEADER]: String(BOARD_SCHEMA_VERSION),
         'X-WB-Mutation-Id': 'mut_c_123',
       },
       body: JSON.stringify({ project: 'c' }),
@@ -893,7 +950,10 @@ describe('dataDir lifetime lock and revision compatibility', () => {
 
     await fetch(`${server.url}/api/boards/${initial.id}`, {
       method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        [SCHEMA_VERSION_HEADER]: String(BOARD_SCHEMA_VERSION),
+      },
       body: JSON.stringify({ title: 'Untagged CLI Update' }),
     });
     for (let i = 0; i < 50 && wsMessages.length < 2; i++) await sleep(10);

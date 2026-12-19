@@ -1,12 +1,27 @@
 import { For, Show } from 'solid-js';
+import { getElement, isBox } from '../../../shared';
+import { createLazyView } from '../../ui/LazyMount';
 import { createLabels } from '../LabelEditor';
 import { arrange } from './actions';
-import { CanvasItem, CanvasOverlays, GhostWire } from './Elements';
+import { CanvasItem, GhostWire } from './Elements';
+import { CanvasOverlays, SectionHeaders } from './Overlays';
 import { center } from './geometry';
 import { computeCanvasCursor, computeCanvasSpacing } from './gestures';
 import { bindCanvasInteractions } from './interactions';
 import { createCanvasState, type CanvasProps } from './state';
 import { Properties, Toolbar } from './Toolbar';
+
+const RichTextEditor = createLazyView(() =>
+  import('../RichTextEditor').then((m) => m.RichTextEditor),
+);
+
+function findBoxElement(surface: HTMLDivElement | undefined, id: string): HTMLElement | null {
+  if (!surface) return null;
+  for (const el of surface.querySelectorAll<HTMLElement>('.box[data-id]')) {
+    if (el.dataset.id === id) return el;
+  }
+  return null;
+}
 
 export function Canvas(props: CanvasProps) {
   const labels = createLabels(() => props.board());
@@ -14,13 +29,17 @@ export function Canvas(props: CanvasProps) {
   const handlers = bindCanvasInteractions(props, state);
   const view = () => props.viewport.view();
   const spacing = () => computeCanvasSpacing(view().zoom);
-  const canManage = () => !state.editing() && !state.gesture() && state.tool() === 'select';
+  const canManage = () => !state.isEditing() && !state.gesture() && state.tool() === 'select';
+  let surfaceEl: HTMLDivElement | undefined;
 
   return (
     <>
       <div
         class="surface dotted"
-        ref={handlers.setSurface}
+        ref={(el) => {
+          surfaceEl = el;
+          handlers.setSurface(el);
+        }}
         tabindex={-1}
         aria-label="Whiteboard canvas"
         onPointerDown={handlers.down}
@@ -35,28 +54,36 @@ export function Canvas(props: CanvasProps) {
         }}
       >
         <div
-          class="layer"
+          class="camera"
           style={{
-            transform: `translate(${view().x}px, ${view().y}px) scale(${view().zoom})`,
-            '--zoom': view().zoom,
+            transform: `translate(${props.capture ? view().x : Math.round(view().x)}px, ${props.capture ? view().y : Math.round(view().y)}px)`,
           }}
         >
-          <For each={state.keys()}>
-            {(id) => (
-              <CanvasItem
-                id={id}
-                visible={state.visible}
-                labels={labels}
-                selection={() => (props.capture ? [] : props.session.selection())}
-                editingId={() => state.editing()?.id}
-                labelPositions={state.labelPositions}
-                finish={state.finish}
-              />
-            )}
-          </For>
-          <Show when={state.wire()}>
-            {(line) => <GhostWire line={line} snapped={() => Boolean(state.snappedTarget())} />}
-          </Show>
+          <div
+            class={['layer', { capture: Boolean(props.capture) }]}
+            style={{
+              zoom: view().zoom,
+              '--zoom': view().zoom,
+            }}
+          >
+            <For each={state.keys()}>
+              {(id) => (
+                <CanvasItem
+                  id={id}
+                  visible={state.visible}
+                  labels={labels}
+                  selection={() => (props.capture ? [] : props.session.selection())}
+                  editingId={state.editingId}
+                  labelPositions={state.labelPositions}
+                  capture={props.capture}
+                  finish={state.finish}
+                />
+              )}
+            </For>
+            <Show when={state.wire()}>
+              {(line) => <GhostWire line={line} snapped={() => Boolean(state.snappedTarget())} />}
+            </Show>
+          </div>
         </div>
         <CanvasOverlays
           snapRect={state.snapRect}
@@ -66,6 +93,33 @@ export function Canvas(props: CanvasProps) {
           marquee={state.marquee}
           showEmptyHint={() => !props.capture && !state.keys().length && state.tool() === 'select'}
         />
+        <Show when={!props.capture}>
+          <SectionHeaders
+            keys={state.keys}
+            visible={state.visible}
+            view={view}
+            editingId={state.editingId}
+            interactive={() => state.tool() === 'select' && !state.gesture() && !state.wire()}
+            finish={state.finish}
+          />
+        </Show>
+        <Show when={!props.capture ? state.activeRichEdit() : undefined}>
+          {(active) => (
+            <RichTextEditor
+              surface="canvas"
+              editing={active}
+              session={props.session}
+              element={() => {
+                const el = getElement(props.board().elements, active().elementId);
+                return el && isBox(el) ? el : undefined;
+              }}
+              view={view}
+              getBoxEl={() => findBoxElement(surfaceEl, active().elementId)}
+              previewHeight={state.richPreviewHeight}
+              onPreviewHeight={state.setRichPreviewHeight}
+            />
+          )}
+        </Show>
       </div>
       <Show when={!props.capture && canManage() && state.selectionRect()}>
         {(rect) => (

@@ -1,9 +1,9 @@
 import {
+  elementsWorldBounds,
   getElement,
-  isBox,
   type BoardDocument,
+  type BoardElement,
   type BoardElements,
-  type BoxElement,
 } from '../shared/index';
 import { CliError, UsageError } from './errors';
 
@@ -150,52 +150,29 @@ function padRect(rect: CaptureRect, padding: number): CaptureRect {
   return {
     x: rect.x - padding,
     y: rect.y - padding,
-    width: rect.width + padding * 2,
-    height: rect.height + padding * 2,
+    width: Math.max(1, rect.width) + padding * 2,
+    height: Math.max(1, rect.height) + padding * 2,
   };
 }
 
-function unionBoxes(boxes: BoxElement[]): CaptureRect {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const box of boxes) {
-    if (box.x < minX) minX = box.x;
-    if (box.y < minY) minY = box.y;
-    if (box.x + box.width > maxX) maxX = box.x + box.width;
-    if (box.y + box.height > maxY) maxY = box.y + box.height;
-  }
-  return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
-}
-
-function collectBoxesForIds(elements: BoardElements, ids: string[]): BoxElement[] {
-  const boxes = new Map<string, BoxElement>();
-  for (const id of ids) {
+function collectElementsForIds(elements: BoardElements, ids: string[]): BoardElement[] {
+  return ids.map((id) => {
     const el = getElement(elements, id);
     if (!el) throw new CliError(`element "${id}" was not found on this board`);
-    if (isBox(el)) {
-      boxes.set(el.id, el);
-      continue;
-    }
-    const from = getElement(elements, el.fromId);
-    const to = getElement(elements, el.toId);
-    if (from && isBox(from)) boxes.set(from.id, from);
-    if (to && isBox(to)) boxes.set(to.id, to);
-  }
-  return [...boxes.values()];
+    return el;
+  });
 }
 
-function collectSectionBoxes(elements: BoardElements, sectionId: string): BoxElement[] {
+function collectSectionElements(elements: BoardElements, sectionId: string): BoardElement[] {
   const section = getElement(elements, sectionId);
   if (!section || section.type !== 'section') {
     throw new CliError(`section "${sectionId}" was not found on this board`);
   }
-  const boxes: BoxElement[] = [section];
+  const items: BoardElement[] = [section];
   for (const el of Object.values(elements)) {
-    if (isBox(el) && el.sectionId === sectionId) boxes.push(el);
+    if (el.sectionId === sectionId) items.push(el);
   }
-  return boxes;
+  return items;
 }
 
 function resolveIdsRegion(
@@ -204,9 +181,10 @@ function resolveIdsRegion(
   padding: number,
   emptyMessage: string,
 ): CaptureRect {
-  const boxes = collectBoxesForIds(elements, ids);
-  if (boxes.length === 0) throw new CliError(emptyMessage);
-  return padRect(unionBoxes(boxes), padding);
+  const items = collectElementsForIds(elements, ids);
+  const region = elementsWorldBounds(elements, items);
+  if (!region) throw new CliError(emptyMessage);
+  return padRect(region, padding);
 }
 
 export function resolveCaptureRegion(
@@ -219,17 +197,19 @@ export function resolveCaptureRegion(
   switch (target.kind) {
     case 'rect':
       return padRect(target.rect, padding ?? 0);
-    case 'section':
-      return padRect(
-        unionBoxes(collectSectionBoxes(board.elements, target.sectionId)),
-        effectivePadding,
+    case 'section': {
+      const region = elementsWorldBounds(
+        board.elements,
+        collectSectionElements(board.elements, target.sectionId),
       );
+      return region ? padRect(region, effectivePadding) : EMPTY_BOARD_RECT;
+    }
     case 'ids':
       return resolveIdsRegion(
         board.elements,
         target.ids,
         effectivePadding,
-        'selected ids did not resolve to any visible boxes',
+        'selected ids did not resolve to any visible elements',
       );
     case 'selected':
       if (selectedIds.length === 0) {
@@ -239,13 +219,11 @@ export function resolveCaptureRegion(
         board.elements,
         selectedIds,
         effectivePadding,
-        'current selection has no visible boxes',
+        'current selection has no visible elements',
       );
     case 'all': {
-      const allBoxes = Object.values(board.elements).filter(isBox);
-      return allBoxes.length === 0
-        ? EMPTY_BOARD_RECT
-        : padRect(unionBoxes(allBoxes), effectivePadding);
+      const region = elementsWorldBounds(board.elements, Object.values(board.elements));
+      return region ? padRect(region, effectivePadding) : EMPTY_BOARD_RECT;
     }
   }
 }

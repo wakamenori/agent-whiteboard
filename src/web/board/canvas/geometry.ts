@@ -1,32 +1,62 @@
 import {
+  BODY_FONT_PX,
   isBox,
   LABEL_FONT_PX,
   measureText,
+  SECTION_HEADER_HEIGHT,
+  SECTION_PADDING,
   type BoardElements,
   type BoxElement,
   type ConnectorElement,
   type Point,
+  type SectionElement,
   type Size,
 } from '../../../shared';
 import {
   bezierPoint,
-  bezierTangent,
   bounds,
   center,
   connection,
   curve,
   getBox,
+  routeConnectorEndpoints,
+  routePointAndTangent,
+  sampleRoute,
   type EdgeRoute,
   type Rect,
 } from '../../drawing/previewGeometry';
 
-export { bezierPoint, bounds, center, connection, curve, getBox, type EdgeRoute, type Rect };
+export {
+  bezierPoint,
+  bounds,
+  center,
+  connection,
+  curve,
+  getBox,
+  routeConnectorEndpoints,
+  type EdgeRoute,
+  type Rect,
+};
 
 const LABEL_PAD_X = 20;
 const LABEL_PAD_Y = 10;
 const LABEL_MARGIN = 8;
+const SECTION_HEADER_PILL_HEIGHT = 34;
 const T_CANDIDATES = [0.5, 0.36, 0.64, 0.28, 0.72, 0.42, 0.58, 0.2, 0.8];
 const NORMAL_OFFSETS = [0, 26, -26, 48, -48];
+
+function sectionHeaderRect(section: SectionElement): Rect {
+  const title = section.title || 'Section';
+  return {
+    x: section.x + SECTION_PADDING / 2,
+    y: section.y + (SECTION_HEADER_HEIGHT - SECTION_HEADER_PILL_HEIGHT) / 2,
+    width: Math.min(
+      Math.max(0, section.width - SECTION_PADDING),
+      measureText(title, BODY_FONT_PX).width + 24,
+    ),
+    height: SECTION_HEADER_PILL_HEIGHT,
+  };
+}
 
 function overlapArea(a: Rect, b: Rect, margin = 0): number {
   const ox =
@@ -54,14 +84,6 @@ function estimateLabelSize(label: string): Size {
   };
 }
 
-function sampleRoute(route: EdgeRoute, steps = 16): Point[] {
-  const points: Point[] = [];
-  for (let i = 1; i < steps; i++) {
-    points.push(bezierPoint(route.start, route.c1, route.c2, route.end, i / steps));
-  }
-  return points;
-}
-
 function centeredRect(point: Point, size: Size): Rect {
   return {
     x: point.x - size.width / 2,
@@ -71,14 +93,13 @@ function centeredRect(point: Point, size: Size): Rect {
   };
 }
 
-/** Label spots along the curve and beside it. `bias` grows with the distance from the curve's midpoint. */
+/** Label spots along the route and beside it. `bias` grows with the distance from the midpoint. */
 function labelCandidates(route: EdgeRoute): { point: Point; bias: number }[] {
   return NORMAL_OFFSETS.flatMap((offset) =>
     T_CANDIDATES.map((t) => {
       const bias = Math.abs(t - 0.5) * 20 + Math.abs(offset) * 1.5;
-      const base = bezierPoint(route.start, route.c1, route.c2, route.end, t);
+      const { point: base, tangent: tan } = routePointAndTangent(route, t);
       if (offset === 0) return { point: base, bias };
-      const tan = bezierTangent(route.start, route.c1, route.c2, route.end, t);
       const len = Math.hypot(tan.x, tan.y) || 1;
       return {
         point: { x: base.x + (-tan.y / len) * offset, y: base.y + (tan.x / len) * offset },
@@ -118,7 +139,11 @@ function labelCost(
  */
 export function resolveEdgeLabelPositions(elements: BoardElements): Record<string, Point> {
   const all = Object.values(elements);
-  const obstacles = all.filter((e): e is BoxElement => isBox(e) && e.type !== 'section');
+  const obstacles: Rect[] = [];
+  for (const el of all) {
+    if (!isBox(el)) continue;
+    obstacles.push(el.type === 'section' ? sectionHeaderRect(el) : el);
+  }
 
   const edges = all
     .filter((e): e is ConnectorElement => e.type === 'connector')
@@ -184,9 +209,21 @@ function distanceToRect(point: Point, rect: Rect): number {
   return Math.hypot(dx, dy);
 }
 
+function distanceToRectBorder(point: Point, rect: Rect): number {
+  const outside = distanceToRect(point, rect);
+  if (outside > 0) return outside;
+  return Math.min(
+    point.x - rect.x,
+    rect.x + rect.width - point.x,
+    point.y - rect.y,
+    rect.y + rect.height - point.y,
+  );
+}
+
 /**
  * Finds the best box to magnetically snap a connector endpoint to within `radius` world px.
  * Prefers non-section boxes over sections and direct hits over nearby edges.
+ * Sections snap only near their border perimeter so free-point connectors can draw inside them.
  */
 export function snapTarget(
   elements: BoardElements,
@@ -200,7 +237,8 @@ export function snapTarget(
 
   for (const el of Object.values(elements)) {
     if (!isBox(el) || el.id === excludeId) continue;
-    const dist = distanceToRect(point, el);
+    const dist =
+      el.type === 'section' ? distanceToRectBorder(point, el) : distanceToRect(point, el);
     if (dist > radius) continue;
     const rank = el.type === 'section' ? 1 : 0;
     if (

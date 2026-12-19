@@ -1,18 +1,18 @@
 import {
-  estimateElementSize,
+  connectorBoxIds,
   getElement,
   isBox,
+  translateConnectorPoints,
+  type AnchorSide,
   type BoardElement,
   type BoardElements,
-  type BoardOperation,
   type BoxElement,
+  type ConnectorElement,
+  type ConnectorEndpoint,
   type Point,
-  type ShapeKind,
-  type Size,
-  type UpsertElementInput,
 } from '../../../shared';
-import { adopt, expanded, membershipOperations, outerParent, resize } from './actions';
-import { bounds, connection, getBox, sectionAt, snapTarget, type Rect } from './geometry';
+import { adopt, expanded, hasPointEndpoint, resize } from './actions';
+import { bounds, connection, getBox, snapTarget, type Rect } from './geometry';
 import { resolveShortcut, type Shortcut, type ShortcutKeyEvent, type Tool } from './shortcuts';
 
 type GestureStart = { pointer: number; start: Point };
@@ -20,10 +20,10 @@ type GestureStart = { pointer: number; start: Point };
 export type Gesture = GestureStart &
   (
     | { type: 'pan'; initial: Point & { zoom: number } }
-    | { type: 'move'; boxes: BoxElement[] }
+    | { type: 'move'; boxes: BoxElement[]; connectors: ConnectorElement[] }
     | { type: 'resize'; box: BoxElement; corner: string }
     | { type: 'marquee'; keep: string[] }
-    | { type: 'link'; box: BoxElement }
+    | { type: 'link'; source: ConnectorEndpoint }
   );
 
 export function computePinch(
@@ -40,8 +40,26 @@ export function computePinch(
 
 export interface NudgeSession {
   readonly boxes: BoxElement[];
+  readonly connectors: ConnectorElement[];
   readonly x: number;
   readonly y: number;
+}
+
+function collectMovableSelection(elements: BoardElements, selected: BoardElement[]) {
+  const all = expanded(adopt(elements, selected), selected);
+  return { boxes: all.filter(isBox), connectors: all.filter(hasPointEndpoint) };
+}
+
+function buildMovedPreview(
+  boxes: readonly BoxElement[],
+  connectors: readonly ConnectorElement[],
+  dx: number,
+  dy: number,
+): BoardElements {
+  const preview: BoardElements = {};
+  for (const e of boxes) preview[e.id] = { ...e, x: e.x + dx, y: e.y + dy };
+  for (const c of connectors) preview[c.id] = translateConnectorPoints(c, dx, dy);
+  return preview;
 }
 
 export function stepNudgeSession(
@@ -51,17 +69,12 @@ export function stepNudgeSession(
   dx: number,
   dy: number,
 ): { session: NudgeSession; preview: BoardElements } {
-  const base = current ?? {
-    boxes: expanded(adopt(elements, selected), selected).filter(isBox),
-    x: 0,
-    y: 0,
+  const base = current ?? { ...collectMovableSelection(elements, selected), x: 0, y: 0 };
+  const session: NudgeSession = { ...base, x: base.x + dx, y: base.y + dy };
+  return {
+    session,
+    preview: buildMovedPreview(session.boxes, session.connectors, session.x, session.y),
   };
-  const session: NudgeSession = { boxes: base.boxes, x: base.x + dx, y: base.y + dy };
-  const preview: BoardElements = {};
-  for (const e of session.boxes) {
-    preview[e.id] = { ...e, x: e.x + session.x, y: e.y + session.y };
-  }
-  return { session, preview };
 }
 
 export function computeCanvasSpacing(zoom: number): number {
@@ -100,46 +113,14 @@ export function collectSelectionZoomTargets(
 ): BoardElements {
   const targets: BoardElements = {};
   for (const e of selected) {
-    const ids = e.type === 'connector' ? [e.fromId, e.toId] : [e.id];
-    for (const id of ids) {
+    targets[e.id] = e;
+    const refIds = e.type === 'connector' ? connectorBoxIds(e) : [];
+    for (const id of refIds) {
       const box = getBox(elements, id);
       if (box) targets[id] = box;
     }
   }
   return targets;
-}
-
-function defaultInsertedBoxSize(type: BoxElement['type'], kind: ShapeKind): Size {
-  if (type === 'section') return estimateElementSize('section', '');
-  if (type === 'sticky') return { width: 192, height: 176 };
-  if (type === 'shape') return { width: 180, height: kind === 'diamond' ? 140 : 104 };
-  return { width: 180, height: 36 };
-}
-
-export function buildInsertedBoxOps(
-  elements: BoardElements,
-  id: string,
-  type: BoxElement['type'],
-  kind: ShapeKind,
-  at: Point,
-): BoardOperation[] {
-  const size = defaultInsertedBoxSize(type, kind);
-  const common = {
-    id,
-    ...size,
-    x: Math.round(at.x - size.width / 2),
-    y: Math.round(at.y - size.height / 2),
-    sectionId: sectionAt(elements, at),
-  };
-  if (type === 'section') common.sectionId = outerParent(elements, common);
-  const element: UpsertElementInput =
-    type === 'section'
-      ? { ...common, type, title: 'Section' }
-      : type === 'shape'
-        ? { ...common, type, text: '', shape: kind }
-        : { ...common, type, text: '' };
-  const contents = type === 'section' ? membershipOperations(elements, common) : [];
-  return [{ op: 'upsert', element }, ...contents];
 }
 
 export interface PointerDownContext {
@@ -151,9 +132,10 @@ export interface PointerDownContext {
   view: Point & { zoom: number };
   tool: Tool;
   space: boolean;
-  sourceId: string | undefined;
+  source: ConnectorEndpoint | undefined;
   hitElementId: string | undefined;
   handle: string | undefined;
+  handleSide: AnchorSide | undefined;
   singleBox: BoxElement | undefined;
   snappedTarget: BoxElement | undefined;
   elements: BoardElements;
@@ -162,45 +144,70 @@ export interface PointerDownContext {
 
 export type PointerDownPlan =
   | { kind: 'pan'; gesture: Gesture }
-  | { kind: 'connect'; fromId: string; toId: string }
+  | { kind: 'connect'; start: ConnectorEndpoint; end: ConnectorEndpoint }
   | { kind: 'clearSource' }
-  | { kind: 'startLink'; boxId: string; at: Point; selectBox: boolean; gesture: Gesture }
+  | {
+      kind: 'startLink';
+      source: ConnectorEndpoint;
+      at: Point;
+      selectBox: boolean;
+      gesture: Gesture;
+    }
   | { kind: 'insert'; boxType: BoxElement['type']; at: Point }
   | { kind: 'resize'; gesture: Gesture }
   | { kind: 'marquee'; clearSelection: boolean; gesture: Gesture }
   | { kind: 'selectionOnly'; nextSelection: string[] }
   | { kind: 'selectAndMove'; nextSelection?: string[]; gesture?: Gesture };
 
+const pointEndpoint = (p: Point) => ({
+  kind: 'point' as const,
+  x: Math.round(p.x),
+  y: Math.round(p.y),
+});
+
+function hitNonSectionBox(elements: BoardElements, id: string | undefined): BoxElement | undefined {
+  const box = getBox(elements, id);
+  return box && box.type !== 'section' ? box : undefined;
+}
+
+function startLinkPlan(
+  source: ConnectorEndpoint,
+  at: Point,
+  selectBox: boolean,
+  base: GestureStart,
+): PointerDownPlan {
+  return { kind: 'startLink', source, at, selectBox, gesture: { ...base, type: 'link', source } };
+}
+
 function resolveConnectorPointerDown(ctx: PointerDownContext, base: GestureStart): PointerDownPlan {
-  if (ctx.sourceId) {
-    const target = ctx.snappedTarget ?? getBox(ctx.elements, ctx.hitElementId);
-    return target
-      ? { kind: 'connect', fromId: ctx.sourceId, toId: target.id }
-      : { kind: 'clearSource' };
+  if (ctx.source) {
+    const target = ctx.snappedTarget ?? hitNonSectionBox(ctx.elements, ctx.hitElementId);
+    if (target) {
+      if (ctx.source.kind === 'box' && ctx.source.id === target.id) return { kind: 'clearSource' };
+      return { kind: 'connect', start: ctx.source, end: { kind: 'box', id: target.id } };
+    }
+    const end = pointEndpoint(ctx.at);
+    if (ctx.source.kind === 'point' && Math.hypot(end.x - ctx.source.x, end.y - ctx.source.y) < 8) {
+      return { kind: 'clearSource' };
+    }
+    return { kind: 'connect', start: ctx.source, end };
   }
   const startBox =
-    getBox(ctx.elements, ctx.hitElementId) ??
+    hitNonSectionBox(ctx.elements, ctx.hitElementId) ??
     snapTarget(ctx.elements, ctx.at, undefined, 24 / ctx.view.zoom);
-  if (!startBox) return { kind: 'clearSource' };
-  return {
-    kind: 'startLink',
-    boxId: startBox.id,
-    at: ctx.at,
-    selectBox: true,
-    gesture: { ...base, type: 'link', box: startBox },
-  };
+  const source: ConnectorEndpoint = startBox
+    ? { kind: 'box', id: startBox.id }
+    : pointEndpoint(ctx.at);
+  return startLinkPlan(source, ctx.at, Boolean(startBox), base);
 }
 
 function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): PointerDownPlan {
   if (ctx.handle && ctx.singleBox) {
     if (ctx.handle === 'link') {
-      return {
-        kind: 'startLink',
-        boxId: ctx.singleBox.id,
-        at: ctx.at,
-        selectBox: false,
-        gesture: { ...base, type: 'link', box: ctx.singleBox },
-      };
+      const source: ConnectorEndpoint = ctx.handleSide
+        ? { kind: 'box', id: ctx.singleBox.id, side: ctx.handleSide }
+        : { kind: 'box', id: ctx.singleBox.id };
+      return startLinkPlan(source, ctx.at, false, base);
     }
     return {
       kind: 'resize',
@@ -223,17 +230,14 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
     return { kind: 'selectionOnly', nextSelection };
   }
   const nextSelection = ctx.selection.includes(item.id) ? undefined : [item.id];
-  if (!isBox(item)) return { kind: 'selectAndMove', nextSelection };
-  const activeIds = nextSelection ?? ctx.selection;
-  const activeSelected = activeIds.flatMap((id) => getElement(ctx.elements, id) ?? []);
+  if (!isBox(item) && !hasPointEndpoint(item)) return { kind: 'selectAndMove', nextSelection };
+  const activeSelected = (nextSelection ?? ctx.selection).flatMap(
+    (id) => getElement(ctx.elements, id) ?? [],
+  );
   return {
     kind: 'selectAndMove',
     nextSelection,
-    gesture: {
-      ...base,
-      type: 'move',
-      boxes: expanded(adopt(ctx.elements, activeSelected), activeSelected).filter(isBox),
-    },
+    gesture: { ...base, type: 'move', ...collectMovableSelection(ctx.elements, activeSelected) },
   };
 }
 
@@ -287,9 +291,10 @@ export function resolveGestureMovePlan(input: {
     };
   }
   if (action.type === 'move') {
-    const moved: BoardElements = {};
-    for (const e of action.boxes) moved[e.id] = { ...e, x: e.x + delta.x, y: e.y + delta.y };
-    return { kind: 'preview', preview: moved };
+    return {
+      kind: 'preview',
+      preview: buildMovedPreview(action.boxes, action.connectors, delta.x, delta.y),
+    };
   }
   if (action.type === 'marquee') {
     const rect = {
@@ -351,7 +356,7 @@ export function resolveCanvasKeyIntent(input: {
   if (hasGesture) return { kind: 'ignore', flushNudge };
   if (shortcut) {
     if (shortcut.type !== 'nudge') return { kind: 'shortcut', flushNudge, shortcut };
-    return selected.some(isBox)
+    return selected.some((e) => isBox(e) || hasPointEndpoint(e))
       ? { kind: 'shortcut', flushNudge, shortcut, trackArrowKey: key }
       : { kind: 'ignore', flushNudge };
   }

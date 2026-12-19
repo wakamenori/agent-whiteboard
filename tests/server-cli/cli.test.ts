@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DEFAULT_PORT } from '../../src/server/app';
 import { readServerInfo, writeServerInfo } from '../../src/server/runtime';
-import type { BoardDocument, BoardSummary } from '../../src/shared';
+import type { BoardDocument, BoardSummary, TextOverflowWarning } from '../../src/shared';
 import { boxes, sticky } from '../shared/helpers';
 import { makeTempDir, startTestServer } from './helpers';
 
@@ -20,7 +20,14 @@ const CLI_ENTRY = path.join(PACKAGE_ROOT, 'src/cli/index.ts');
 const flow = [
   sticky('a'),
   sticky('b'),
-  { op: 'upsert', element: { type: 'connector', fromId: 'a', toId: 'b' } },
+  {
+    op: 'upsert',
+    element: {
+      type: 'connector',
+      start: { kind: 'box', id: 'a' },
+      end: { kind: 'box', id: 'b' },
+    },
+  },
 ];
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -54,6 +61,7 @@ interface CliOutput {
   selectedIds: string[];
   createdIds: string[];
   deletedIds: string[];
+  warnings?: TextOverflowWarning[];
   deleted: boolean;
   url: string;
   opened: boolean;
@@ -130,6 +138,66 @@ describe('wb', () => {
     });
     expect(await wb(['delete', id], { env })).toEqual({ deleted: true, id });
     expect(await wbError(['get', id], { env })).toMatchObject({ exitCode: 1, status: 404 });
+  });
+
+  it('reports TEXT_OVERFLOW warnings on wb apply only for undersized touched elements', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    const { board } = await wb(['create', '--title', 'Overflow'], { env });
+
+    const undersized = await wb(['apply', board.id], {
+      env,
+      stdin: JSON.stringify([
+        {
+          op: 'upsert',
+          element: {
+            id: 'axis',
+            type: 'text',
+            text: '▲ 不確実性 U：高（不確実）',
+            fontSize: 'sm',
+            width: 220,
+            height: 24,
+          },
+        },
+      ]),
+    });
+    expect(undersized.warnings).toEqual([
+      {
+        id: 'axis',
+        code: 'TEXT_OVERFLOW',
+        currentHeight: 24,
+        suggestedHeight: expect.any(Number),
+      },
+    ]);
+    const suggestedHeight = undersized.warnings![0]!.suggestedHeight;
+    expect(suggestedHeight).toBeGreaterThan(24);
+
+    // An unrelated well-sized batch omits warnings even while `axis` remains undersized.
+    const clean = await wb(['apply', board.id], {
+      env,
+      stdin: JSON.stringify([sticky('ok', { text: 'fits cleanly' })]),
+    });
+    expect(clean).not.toHaveProperty('warnings');
+
+    // A batch that fixes an earlier undersized op in a later op omits warnings.
+    const fixedInBatch = await wb(['apply', board.id], {
+      env,
+      stdin: JSON.stringify([
+        {
+          op: 'upsert',
+          element: {
+            id: 'fixed',
+            type: 'text',
+            text: '▲ 不確実性 U：高（不確実）',
+            fontSize: 'sm',
+            width: 220,
+            height: 24,
+          },
+        },
+        { op: 'update', id: 'fixed', patch: { height: suggestedHeight } },
+      ]),
+    });
+    expect(fixedInBatch).not.toHaveProperty('warnings');
   });
 
   it('reads the focused board', async () => {
@@ -470,7 +538,9 @@ describe('server start', () => {
     const stub = createServer((req, res) => {
       if (req.url === '/api/health') {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, version: '0.1.0', focusedBoardId: null }));
+        res.end(
+          JSON.stringify({ ok: true, version: '0.1.0', schemaVersion: 2, focusedBoardId: null }),
+        );
         return;
       }
       res.writeHead(500, { 'content-type': 'application/json' });
@@ -481,5 +551,20 @@ describe('server start', () => {
     const stubUrl = `http://127.0.0.1:${(stub.address() as AddressInfo).port}`;
     const nullBodyErr = await wbError(['list'], { env: { WB_SERVER_URL: stubUrl } });
     expect(nullBodyErr.error).toContain('GET /api/boards failed');
+
+    const legacyStub = createServer((req, res) => {
+      if (req.url === '/api/health') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, version: '0.1.0', focusedBoardId: null }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => legacyStub.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void legacyStub.close());
+    const legacyUrl = `http://127.0.0.1:${(legacyStub.address() as AddressInfo).port}`;
+    const legacyErr = await wbError(['list'], { env: { WB_SERVER_URL: legacyUrl } });
+    expect(legacyErr.exitCode).toBe(1);
+    expect(legacyErr.error).toContain('incompatible whiteboard server');
   });
 });

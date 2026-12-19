@@ -5,6 +5,8 @@ import {
   getBoardProperties,
   getElement,
   isCard,
+  isRichTextElement,
+  normalizeRichText,
   propertyValue,
   type BoardDocument,
   type BoardElement,
@@ -12,6 +14,7 @@ import {
   type CardElement,
   type CardProperties,
   type ConnectorElement,
+  type ConnectorEndpoint,
   type LabelDefinition,
   type PropertyDefinition,
   type UpdateBoardMetaInput,
@@ -91,13 +94,25 @@ export function resolveSurvivingSectionId(
   return null;
 }
 
-function normalizeElementShape(element: BoardElement): BoardElement {
-  const sectionId = element.sectionId ?? null;
-  if (element.type === 'connector') {
-    const { label, ...rest } = element;
-    return label ? { ...rest, label, sectionId } : { ...rest, sectionId };
+function stripDefaultStyleFields(element: BoardElement): BoardElement {
+  const copy: Record<string, unknown> = { ...element, sectionId: element.sectionId ?? null };
+  if (element.type === 'connector' && !element.label) delete copy.label;
+  if (element.type === 'shape') {
+    if (element.fillStyle === 'solid') delete copy.fillStyle;
+    if (element.borderStyle === 'solid') delete copy.borderStyle;
   }
-  return { ...element, sectionId };
+  if (element.type === 'sticky' || element.type === 'shape') {
+    if (element.textAlign === 'center') delete copy.textAlign;
+    if (element.fontSize === 'md') delete copy.fontSize;
+  }
+  if (element.type === 'text' && element.textAlign === 'left') {
+    delete copy.textAlign;
+  }
+  return copy as BoardElement;
+}
+
+function normalizeElementShape(element: BoardElement): BoardElement {
+  return stripDefaultStyleFields(element);
 }
 
 function filterCardFields(
@@ -145,16 +160,32 @@ export function elementsMatch(a: BoardElement, b: BoardElement): boolean {
   return deepEqual(normalizeElementShape(a), normalizeElementShape(b));
 }
 
-export function isValidConnectorEndpoint(elements: BoardElements, endpointId: string): boolean {
-  const target = getElement(elements, endpointId);
+export function isValidConnectorEndpoint(
+  elements: BoardElements,
+  endpoint: ConnectorEndpoint,
+): boolean {
+  if (endpoint.kind === 'point') return true;
+  const target = getElement(elements, endpoint.id);
   return target !== undefined && target.type !== 'connector';
 }
 
+const SCALAR_NORMALIZERS: Record<string, (element: BoardElement) => unknown> = {
+  sectionId: (el) => el.sectionId ?? null,
+  label: (el) => (el.type === 'connector' ? (el.label ?? '') : undefined),
+  borderColor: (el) => (el.type === 'shape' ? (el.borderColor ?? null) : undefined),
+  fillStyle: (el) => (el.type === 'shape' ? (el.fillStyle ?? 'solid') : undefined),
+  borderStyle: (el) => (el.type === 'shape' ? (el.borderStyle ?? 'solid') : undefined),
+  textAlign: (el) =>
+    isRichTextElement(el) ? (el.textAlign ?? (el.type === 'text' ? 'left' : 'center')) : undefined,
+  fontSize: (el) => (isRichTextElement(el) ? (el.fontSize ?? 'md') : undefined),
+  text: (el) => (isRichTextElement(el) ? normalizeRichText(el.text) : undefined),
+};
+
 export function normalizeScalarField(element: BoardElement, field: string): unknown {
-  const record = element as Record<string, unknown>;
-  if (field === 'sectionId') return element.sectionId ?? null;
-  if (field === 'label' && element.type === 'connector') return element.label ?? '';
-  return record[field];
+  const normalize = Object.hasOwn(SCALAR_NORMALIZERS, field)
+    ? SCALAR_NORMALIZERS[field]
+    : undefined;
+  return normalize ? normalize(element) : (element as Record<string, unknown>)[field];
 }
 
 export function sanitizeRestoredElement(
@@ -166,8 +197,8 @@ export function sanitizeRestoredElement(
 ): BoardElement | null {
   if (
     element.type === 'connector' &&
-    (!isValidConnectorEndpoint(workingElements, element.fromId) ||
-      !isValidConnectorEndpoint(workingElements, element.toId))
+    (!isValidConnectorEndpoint(workingElements, element.start) ||
+      !isValidConnectorEndpoint(workingElements, element.end))
   ) {
     return null;
   }
@@ -203,8 +234,11 @@ export function mergeCascadeDeletedConnector(
 ): ConnectorElement {
   const merged: ConnectorElement = { ...liveBeforeBatch };
   for (const field of [
-    'fromId',
-    'toId',
+    'start',
+    'end',
+    'routing',
+    'strokeStyle',
+    'strokeWidth',
     'label',
     'startHead',
     'endHead',

@@ -7,21 +7,19 @@ import {
   propertiesField,
   resolveLabelIds,
 } from './cardMetadata';
-import {
-  findNonOverlappingPosition,
-  getDescendantIds,
-  growAncestorSections,
-  isBox,
-} from './layout';
+import { findNonOverlappingPosition, getDescendantIds, growAncestorSections } from './layout';
 import { BoardOperationError, type ElementPatch, type UpsertElementInput } from './protocol';
+import { normalizeRichText, richTextEqual } from './richText';
 import {
   BoardElementSchema,
+  connectorBoxIds,
   ConnectorElementSchema,
   findReferenceProblem,
   getBoardLabels,
   getBoardProperties,
   getElement,
   isCard,
+  isRichTextElement,
   SectionElementSchema,
   ShapeElementSchema,
   StickyElementSchema,
@@ -33,14 +31,15 @@ import {
   type ColorToken,
   type ElementType,
 } from './schema';
-import { estimateElementSize, type Size } from './sizing';
+import { estimateElementSize, resolveLabelNames, type Size } from './sizing';
 
 type BoxInput = Exclude<UpsertElementInput, { type: 'connector' }>;
 type ConnectorInput = Extract<UpsertElementInput, { type: 'connector' }>;
+type ColoredElementType = 'sticky' | 'shape' | 'text' | 'section' | 'connector';
 /** What the values on a card may refer to. */
 export type BoardDefinitions = Pick<BoardDocument, 'properties' | 'labels'>;
 
-const DEFAULT_COLORS: Record<ElementType, ColorToken> = {
+const DEFAULT_COLORS: Record<ColoredElementType, ColorToken> = {
   sticky: 'yellow',
   shape: 'blue',
   text: 'gray',
@@ -108,8 +107,11 @@ function createConnector(elements: BoardElements, id: string, input: ConnectorIn
   return {
     id,
     type: 'connector',
-    fromId: input.fromId,
-    toId: input.toId,
+    start: input.start,
+    end: input.end,
+    routing: input.routing ?? 'curved',
+    strokeStyle: input.strokeStyle ?? 'solid',
+    strokeWidth: input.strokeWidth ?? 'thin',
     label: input.label,
     startHead: input.startHead ?? 'none',
     endHead: input.endHead ?? 'arrow',
@@ -119,65 +121,104 @@ function createConnector(elements: BoardElements, id: string, input: ConnectorIn
   };
 }
 
+function createCardFields(
+  input: Extract<BoxInput, { type: 'sticky' | 'shape' }>,
+  definitions: BoardDefinitions,
+) {
+  return {
+    ...propertiesField(
+      mergeProperties(getBoardProperties(definitions), undefined, input.properties),
+    ),
+    ...labelIdsField(resolveLabelIds(getBoardLabels(definitions), undefined, input)),
+  };
+}
+
+function createStickyFields(
+  input: Extract<BoxInput, { type: 'sticky' }>,
+  definitions: BoardDefinitions,
+) {
+  return {
+    type: 'sticky' as const,
+    text: normalizeRichText(input.text),
+    ...(input.textAlign !== undefined ? { textAlign: input.textAlign } : {}),
+    ...(input.fontSize !== undefined ? { fontSize: input.fontSize } : {}),
+    ...createCardFields(input, definitions),
+  };
+}
+
+function createShapeFields(
+  input: Extract<BoxInput, { type: 'shape' }>,
+  definitions: BoardDefinitions,
+) {
+  return {
+    type: 'shape' as const,
+    shape: input.shape ?? 'rectangle',
+    text: normalizeRichText(input.text ?? ''),
+    ...(input.fillStyle !== undefined ? { fillStyle: input.fillStyle } : {}),
+    ...(input.borderStyle !== undefined ? { borderStyle: input.borderStyle } : {}),
+    ...(input.borderColor !== undefined && input.borderColor !== null
+      ? { borderColor: input.borderColor }
+      : {}),
+    ...(input.textAlign !== undefined ? { textAlign: input.textAlign } : {}),
+    ...(input.fontSize !== undefined ? { fontSize: input.fontSize } : {}),
+    ...createCardFields(input, definitions),
+  };
+}
+
 function createBox(
   elements: BoardElements,
   id: string,
   input: BoxInput,
   definitions: BoardDefinitions,
 ): BoxElement {
-  const size = inputSize(input);
+  const size = inputSize(input, definitions);
   const placed =
     input.x === undefined || input.y === undefined
       ? findNonOverlappingPosition({ elements }, size.width, size.height, input.sectionId)
       : { x: input.x, y: input.y };
-  const common = {
+  const spatial = {
     id,
     x: input.x ?? placed.x,
     y: input.y ?? placed.y,
     ...size,
-    color: input.color ?? DEFAULT_COLORS[input.type],
     sectionId: input.sectionId ?? null,
     zIndex: input.zIndex ?? nextZIndex(elements, input.type),
   };
+  const color = input.color ?? DEFAULT_COLORS[input.type];
   switch (input.type) {
     case 'sticky':
-      return {
-        ...common,
-        type: 'sticky',
-        text: input.text,
-        ...propertiesField(
-          mergeProperties(getBoardProperties(definitions), undefined, input.properties),
-        ),
-        ...labelIdsField(resolveLabelIds(getBoardLabels(definitions), undefined, input)),
-      };
+      return { ...spatial, color, ...createStickyFields(input, definitions) };
     case 'shape':
-      return {
-        ...common,
-        type: 'shape',
-        shape: input.shape ?? 'rectangle',
-        text: input.text ?? '',
-        ...propertiesField(
-          mergeProperties(getBoardProperties(definitions), undefined, input.properties),
-        ),
-        ...labelIdsField(resolveLabelIds(getBoardLabels(definitions), undefined, input)),
-      };
+      return { ...spatial, color, ...createShapeFields(input, definitions) };
     case 'text':
-      return { ...common, type: 'text', text: input.text, fontSize: input.fontSize ?? 'md' };
+      return {
+        ...spatial,
+        color,
+        type: 'text',
+        text: normalizeRichText(input.text),
+        fontSize: input.fontSize ?? 'md',
+        ...(input.textAlign !== undefined ? { textAlign: input.textAlign } : {}),
+      };
     case 'section':
-      return { ...common, type: 'section', title: input.title };
+      return { ...spatial, color, type: 'section', title: input.title };
   }
 }
 
-function inputSize(input: BoxInput): Size {
-  const estimated = estimateElementSize(
-    input.type,
-    input.type === 'section' ? input.title : (input.text ?? ''),
-    {
-      width: input.width,
-      shape: input.type === 'shape' ? input.shape : undefined,
-      fontSize: input.type === 'text' ? input.fontSize : undefined,
-    },
-  );
+function inputSize(input: BoxInput, definitions: BoardDefinitions): Size {
+  if (input.type === 'section') {
+    const estimated = estimateElementSize('section', input.title, { width: input.width });
+    return { width: estimated.width, height: input.height ?? estimated.height };
+  }
+  const labelNames =
+    input.type === 'sticky' || input.type === 'shape'
+      ? resolveLabelNames(getBoardLabels(definitions), input.labelIds)
+      : undefined;
+  const estimated = estimateElementSize(input.type, normalizeRichText(input.text ?? ''), {
+    width: input.width,
+    shape: input.type === 'shape' ? input.shape : undefined,
+    fontSize: input.fontSize,
+    labelNames,
+  });
   return { width: estimated.width, height: input.height ?? estimated.height };
 }
 
@@ -217,6 +258,12 @@ export function updateElement(
   }
 
   const next: Record<string, unknown> = { ...current, ...changes };
+  if (patch.text !== undefined) {
+    next.text = normalizeRichText(patch.text);
+  }
+  if (patch.borderColor === null) {
+    delete next.borderColor;
+  }
   if (isCard(current) && patch.properties) {
     const merged = mergeProperties(
       getBoardProperties(definitions),
@@ -234,7 +281,7 @@ export function updateElement(
   // Parsing drops `addLabelIds` and `removeLabelIds`, which are not element fields.
   const updated = BoardElementSchema.parse(next);
   assertReferences(elements, updated);
-  const fitted = fitToText(current, updated, patch);
+  const fitted = fitToText(current, updated, patch, definitions);
   let result: BoardElements = { ...elements, [current.id]: fitted };
 
   if (fitted !== updated) result = growAncestorSections(result, current.id);
@@ -242,12 +289,12 @@ export function updateElement(
   return result;
 }
 
-function hasTextMetricsChanged(current: BoardElement, updated: BoxElement): boolean {
-  if (current.type !== updated.type || updated.type === 'section') return false;
-  if ('text' in current && current.text !== updated.text) return true;
+function hasTextMetricsChanged(current: BoardElement, updated: BoardElement): boolean {
+  if (current.type !== updated.type) return false;
+  if (!isRichTextElement(current) || !isRichTextElement(updated)) return false;
+  if (!richTextEqual(current.text, updated.text)) return true;
+  if (current.fontSize !== updated.fontSize) return true;
   if (current.type === 'shape' && updated.type === 'shape') return current.shape !== updated.shape;
-  if (current.type === 'text' && updated.type === 'text')
-    return current.fontSize !== updated.fontSize;
   return false;
 }
 
@@ -256,14 +303,18 @@ function fitToText(
   current: BoardElement,
   updated: BoardElement,
   patch: ElementPatch,
+  definitions: BoardDefinitions,
 ): BoardElement {
-  if (!isBox(updated) || updated.type === 'section' || !hasTextMetricsChanged(current, updated)) {
+  if (!isRichTextElement(updated) || !hasTextMetricsChanged(current, updated)) {
     return updated;
   }
 
   const options = {
     shape: updated.type === 'shape' ? updated.shape : undefined,
-    fontSize: updated.type === 'text' ? updated.fontSize : undefined,
+    fontSize: updated.fontSize,
+    labelNames: isCard(updated)
+      ? resolveLabelNames(getBoardLabels(definitions), updated.labelIds)
+      : undefined,
   };
   // Plain text has no visible box, so it widens before wrapping. Other boxes keep the width the user sees.
   const width =
@@ -306,8 +357,7 @@ export function deleteElement(
 ): BoardElements {
   const result: BoardElements = {};
   for (const [id, element] of Object.entries(elements)) {
-    const isAttached =
-      element.type === 'connector' && (element.fromId === target.id || element.toId === target.id);
+    const isAttached = element.type === 'connector' && connectorBoxIds(element).includes(target.id);
     if (id === target.id || isAttached) {
       deletedIds.add(id);
     } else {

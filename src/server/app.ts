@@ -5,8 +5,10 @@ import { WebSocketServer } from 'ws';
 import { z, ZodError } from 'zod';
 import {
   ApplyOperationsInputSchema,
+  BOARD_SCHEMA_VERSION,
   BoardOperationError,
   CreateBoardInputSchema,
+  SCHEMA_VERSION_HEADER,
   UpdateBoardMetaInputSchema,
   type ApplyOperationsResponse,
   type BoardDocument,
@@ -98,6 +100,17 @@ function readMutationIdHeader(req: IncomingMessage): string | undefined {
   return typeof raw === 'string' ? raw : undefined;
 }
 
+function assertSchemaVersionHeader(req: IncomingMessage): void {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
+  const raw = req.headers[SCHEMA_VERSION_HEADER];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (value === String(BOARD_SCHEMA_VERSION)) return;
+  throw new HttpError(
+    409,
+    `schema version mismatch: expected ${SCHEMA_VERSION_HEADER}: ${BOARD_SCHEMA_VERSION} (got ${value ?? 'none'}); refresh your browser or update the wb CLI`,
+  );
+}
+
 function toBoardState(hub: SessionHub, board: BoardDocument): BoardStateResponse {
   // The selection can still name elements that were deleted after the user selected them.
   const selectedIds = hub
@@ -114,7 +127,12 @@ async function handleCollectionRoute(
 ): Promise<ApiResponse | null> {
   switch (route) {
     case 'GET /api/health':
-      return ok({ ok: true, version: SERVER_VERSION, focusedBoardId: ctx.hub.getFocusedBoardId() });
+      return ok({
+        ok: true,
+        version: SERVER_VERSION,
+        schemaVersion: BOARD_SCHEMA_VERSION,
+        focusedBoardId: ctx.hub.getFocusedBoardId(),
+      });
     case 'GET /api/boards': {
       const project = CreateBoardInputSchema.shape.project.parse(query.get('project') ?? undefined);
       return ok({
@@ -179,6 +197,7 @@ async function routeApiRequest(
   pathname: string,
   query: URLSearchParams,
 ): Promise<ApiResponse> {
+  assertSchemaVersionHeader(req);
   const route = `${req.method} ${pathname}`;
   const collectionResponse = await handleCollectionRoute(ctx, req, route, query);
   if (collectionResponse) return collectionResponse;
@@ -405,9 +424,7 @@ function isPortInUseError(error: unknown): boolean {
   );
 }
 
-function ok(body: ApiSuccessBody): ApiResponse {
-  return { status: 200, body };
-}
+const ok = (body: ApiSuccessBody): ApiResponse => ({ status: 200, body });
 
 function requireBoard<T>(value: T | null, id: string): T {
   if (value === null) throw new HttpError(404, `board "${id}" does not exist`);

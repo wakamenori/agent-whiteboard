@@ -1,5 +1,11 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { getElement, getSectionTitle, isCard, type BoardDocument } from '../../../shared';
+import {
+  getElement,
+  getSectionTitle,
+  isCard,
+  plainText,
+  type BoardDocument,
+} from '../../../shared';
 import { palette } from '../../drawing/palette';
 import { Icon } from '../../ui/icons';
 import { CardLabelPicker, createLabels, LabelManager } from '../LabelEditor';
@@ -34,7 +40,7 @@ export function CardInspector(props: { board: () => BoardDocument; session: Sess
                 >
                   {card().type === 'sticky' ? 'Sticky' : 'Shape'}
                 </span>
-                <strong>{card().text || 'Untitled'}</strong>
+                <strong>{plainText(card().text) || 'Untitled'}</strong>
                 <Icon name="down" size={16} />
               </summary>
               <Show when={getSectionTitle(card(), elements())}>
