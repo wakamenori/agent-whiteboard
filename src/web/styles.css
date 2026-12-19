@@ -621,10 +621,15 @@ dialog input {
   height: 38px;
 }
 .layer:not(.capture) .section:not(.editing) .content {
-  --title-scale: clamp(1, calc(1 / var(--zoom)), 2.5);
-  transform: scale(var(--title-scale));
-  transform-origin: top left;
-  max-width: calc((100% - var(--gutter)) / var(--title-scale));
+  --title-scale: clamp(1, calc(1 / var(--zoom)), 2);
+  position: absolute;
+  left: calc(var(--gutter) / 2);
+  bottom: calc(100% - (var(--header) + 34px) / 2);
+  margin: 0;
+  font-size: calc(16px * var(--title-scale));
+  padding: calc(5px * var(--title-scale)) calc(12px * var(--title-scale));
+  border-radius: calc(9px * var(--title-scale));
+  max-width: calc(100% - var(--gutter));
 }
 .sticky {
   background: linear-gradient(178deg, #ffffff18, transparent 86%, #44310908), var(--fill);
