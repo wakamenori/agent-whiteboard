@@ -1,11 +1,12 @@
 import { Graph, layout as runDagre } from '@dagrejs/dagre';
 import type { EdgeLabel, GraphLabel, NodeLabel } from '@dagrejs/dagre';
+import { translateConnectorPoints, type Point } from './geometry';
 import { BoardOperationError, type LayoutDirection } from './protocol';
 import {
   getAncestorSectionIds,
   getElement,
+  isBox,
   type BoardDocument,
-  type BoardElement,
   type BoardElements,
   type BoxElement,
   type SectionElement,
@@ -18,11 +19,6 @@ import {
   SECTION_PADDING,
   type Size,
 } from './sizing';
-
-export interface Point {
-  x: number;
-  y: number;
-}
 
 export interface LayoutScope {
   /** Lay out the children of this section. Null or omitted means the top level. */
@@ -39,9 +35,7 @@ export interface FlowLayoutOptions extends LayoutScope {
 export interface GridLayoutOptions extends LayoutScope {
   /** Defaults to a roughly square grid. */
   columns?: number;
-  /** Space between columns. Defaults to `gap`. */
   columnGap?: number;
-  /** Space between rows. Defaults to `gap`. */
   rowGap?: number;
 }
 
@@ -72,9 +66,9 @@ export function layoutFlow(doc: BoardDocument, options: FlowLayoutOptions): Boar
   const targetIds = new Set(targets.map(({ id }) => id));
   for (const element of Object.values(doc.elements)) {
     if (element.type !== 'connector') continue;
-    if (!element.fromId || !element.toId) continue;
-    const from = findTargetContaining(doc.elements, targetIds, element.fromId);
-    const to = findTargetContaining(doc.elements, targetIds, element.toId);
+    if (element.start.kind !== 'box' || element.end.kind !== 'box') continue;
+    const from = findTargetContaining(doc.elements, targetIds, element.start.id);
+    const to = findTargetContaining(doc.elements, targetIds, element.end.id);
     if (!from || !to || from === to) continue;
     const labelSize = element.label
       ? measureText(element.label, LABEL_FONT_PX)
@@ -190,10 +184,6 @@ export function growAncestorSections(elements: BoardElements, id: string): Board
   return result;
 }
 
-export function isBox(element: BoardElement): element is BoxElement {
-  return element.type !== 'connector';
-}
-
 function right(box: BoxElement): number {
   return box.x + box.width;
 }
@@ -228,10 +218,6 @@ function requireSection(elements: BoardElements, id: string): SectionElement {
   return section;
 }
 
-/**
- * The boxes a layout of `elementIds` moves, in the order listed. Connectors, unknown ids, and
- * elements whose section is also listed are left out.
- */
 export function layoutTargets(elements: BoardElements, elementIds: Iterable<string>): BoxElement[] {
   const requestedIds = new Set(elementIds);
   return [...requestedIds]
@@ -314,8 +300,12 @@ function placeTargets(
         : [target.id];
     for (const id of movedIds) {
       const element = getElement(elements, id);
-      if (element && isBox(element))
+      if (!element) continue;
+      if (isBox(element)) {
         elements[id] = { ...element, x: element.x + dx, y: element.y + dy };
+      } else {
+        elements[id] = translateConnectorPoints(element, dx, dy);
+      }
     }
   });
 

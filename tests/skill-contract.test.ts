@@ -5,15 +5,23 @@ import { describe, expect, it } from 'vitest';
 import { mainHelp } from '../src/cli/help';
 import { SERVER_VERSION } from '../src/server/app';
 import {
+  AnchorSideSchema,
   applyOperations,
   BoardDocumentSchema,
   BoardOperationSchema,
+  BorderStyleSchema,
   COLOR_TOKENS,
   ConnectorHeadSchema,
+  ConnectorRoutingSchema,
   createBoardDocument,
+  FillStyleSchema,
   FontSizeSchema,
   PropertyTypeSchema,
+  RichTextListSchema,
   ShapeKindSchema,
+  StrokeStyleSchema,
+  StrokeWidthSchema,
+  TextAlignSchema,
 } from '../src/shared';
 import {
   AGENT_REQUEST_GUIDE,
@@ -107,6 +115,7 @@ describe('SKILL.md and package version contract', () => {
       'apply',
       'layout',
       'open',
+      'screenshot',
       'delete',
       'serve',
     ];
@@ -131,6 +140,30 @@ describe('SKILL.md and package version contract', () => {
     }
     for (const head of ConnectorHeadSchema.options) {
       expect(markdown).toContain(`"${head}"`);
+    }
+    for (const side of AnchorSideSchema.options) {
+      expect(markdown).toContain(`"${side}"`);
+    }
+    for (const routing of ConnectorRoutingSchema.options) {
+      expect(markdown).toContain(`"${routing}"`);
+    }
+    for (const strokeStyle of StrokeStyleSchema.options) {
+      expect(markdown).toContain(`"${strokeStyle}"`);
+    }
+    for (const strokeWidth of StrokeWidthSchema.options) {
+      expect(markdown).toContain(`"${strokeWidth}"`);
+    }
+    for (const fillStyle of FillStyleSchema.options) {
+      expect(markdown).toContain(`"${fillStyle}"`);
+    }
+    for (const borderStyle of BorderStyleSchema.options) {
+      expect(markdown).toContain(`"${borderStyle}"`);
+    }
+    for (const textAlign of TextAlignSchema.options) {
+      expect(markdown).toContain(`"${textAlign}"`);
+    }
+    for (const listKind of RichTextListSchema.options) {
+      expect(markdown).toContain(`"${listKind}"`);
     }
     for (const propType of PropertyTypeSchema.options) {
       expect(markdown).toContain(`"${propType}"`);

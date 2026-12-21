@@ -1,43 +1,16 @@
 import { createSignal, For, Show } from 'solid-js';
-import type { CardElement, PropertyDefinition } from '../../../shared';
+import { plainText, type CardElement, type PropertyDefinition } from '../../../shared';
 import { palette } from '../../drawing/palette';
-import { editKey } from '../../ui/editKey';
 import { Icon } from '../../ui/icons';
+import type { ScreenRect } from '../../ui/richTextLayout';
 import { CardLabelPicker, LabelPill, type Labels } from '../LabelEditor';
 import { PropertyInput } from '../PropertyEditor';
 import type { Session } from '../session';
 
-function CardText(props: { session: Session; card: CardElement }) {
-  const [draft, setDraft] = createSignal<string>();
-  function save() {
-    const text = draft();
-    if (text !== undefined && text !== props.card.text) {
-      props.session.commit([{ op: 'update', id: props.card.id, patch: { text } }]);
-    }
-    setDraft(undefined);
-  }
-  return (
-    <textarea
-      rows={1}
-      aria-label="Card text"
-      placeholder="Untitled"
-      value={draft() ?? props.card.text}
-      onInput={(event) => setDraft(event.currentTarget.value)}
-      onBlur={save}
-      onKeyDown={(event) => editKey(event, () => setDraft(undefined))}
-    />
-  );
-}
-
 function LabelCell(props: { session: Session; card: CardElement; labels: Labels }) {
   const [open, setOpen] = createSignal(false);
   return (
-    <td
-      class="label-cell"
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') setOpen(false);
-      }}
-    >
+    <td class="label-cell" onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>
       <div class="cell-labels">
         <For each={props.card.labelIds}>
           {(id) => (
@@ -78,8 +51,11 @@ export function TableRow(props: {
   section: string | undefined;
   labels: Labels;
   definitions: PropertyDefinition[];
+  editing: boolean;
+  onEdit: (cardId: string, rect: ScreenRect) => void;
   onShow: () => void;
 }) {
+  const preview = () => plainText(props.card.text);
   const select = () => {
     const selection = props.session.selection();
     if (selection.length !== 1 || selection[0] !== props.card.id)
@@ -95,9 +71,20 @@ export function TableRow(props: {
         <div class="card-cell">
           <span class="card-dot" style={{ background: palette[props.card.color].fill }} />
           <span class="muted">{props.card.type === 'sticky' ? 'Sticky' : 'Shape'}</span>
-          <CardText session={props.session} card={props.card} />
           <button
-            aria-label={'Show ' + (props.card.text || 'Untitled') + ' on canvas'}
+            type="button"
+            class={['card-text-trigger', { empty: !preview(), active: props.editing }]}
+            aria-label="Edit card text"
+            aria-expanded={props.editing ? 'true' : 'false'}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onEdit(props.card.id, event.currentTarget.getBoundingClientRect());
+            }}
+          >
+            <span>{preview() || 'Untitled'}</span>
+          </button>
+          <button
+            aria-label={'Show ' + (preview() || 'Untitled') + ' on canvas'}
             title="Show on canvas"
             onClick={() => props.onShow()}
           >

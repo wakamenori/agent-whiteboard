@@ -5,7 +5,7 @@ description: Create, read, and update FigJam-like local whiteboards via the `wb`
 
 # agent-whiteboard (`wb`)
 
-Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (default `http://127.0.0.1:43817`, automatically falling back to a free port if busy). Boards persist under `~/.agent-whiteboard/boards/` and never touch the current repository.
+Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (default `http://127.0.0.1:43817`, automatically falling back to a free port if busy). Boards persist under `~/.agent-whiteboard/boards/` (v2 schema) and never touch the current repository.
 
 ## Core workflow
 
@@ -19,10 +19,13 @@ Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (de
    - When the user says "fix what I selected" or "expand this", read `selectedIds` first to see the exact element IDs highlighted in the browser.
 3. **Draw with batch operations (`wb apply`).**
    - Pass a JSON array of operations (or `{ "operations": [...] }`) via stdin.
-   - Always create nodes before connectors that reference them (`fromId`, `toId`).
+   - Always create nodes before connectors that reference them (`start` / `end` with `{ "kind": "box", "id": "..." }`). Free-point endpoints use `{ "kind": "point", "x": ..., "y": ... }`.
    - Prefer `layout` (`flow` or `grid`) over computing manual `x`/`y` coordinates so elements never overlap.
-   - Omit `width`/`height` unless fixed dimensions are needed; the engine auto-sizes boxes for both Latin and Japanese text.
+   - Omit `width`/`height` unless fixed dimensions are needed; the engine auto-sizes boxes for both Latin and Japanese text (passing `width` while omitting `height` auto-computes the height for that width). When an explicit `height` is too small for the text or labels, `wb apply` includes `warnings` (`TEXT_OVERFLOW` with `suggestedHeight`).
    - When updating a board the user already arranged by hand, use `upsert`/`update` on specific elements instead of re-running top-level `layout`.
+4. **Visually inspect any region (`wb screenshot`).**
+   - Capture the whole board, a section (`--section <id>`), specific elements (`--ids a,b`), the user's selection (`--selected`), or a world-coordinate rectangle (`--rect x,y,w,h`) as a PNG via headless Chrome/Chromium.
+   - Read the returned `path` image to verify layout, overlaps, text wrapping, and connector routing; use `region` in the JSON response to zoom into a sub-rectangle if needed.
 
 ## Requests copied from the browser
 
@@ -53,13 +56,15 @@ wb get --focused
 wb apply <boardId> [--file <path> | --ops '<json>']   # reads stdin if omitted
 wb layout <boardId> --mode <flow|grid> [--direction <LR|TB>] [--section <id>] [--gap <n>]
 wb open <boardId>
+wb screenshot <boardId> [--section <id> | --ids <a,b> | --rect <x,y,w,h> | --selected] [--padding <n>] [--width <n>] [--height <n>] [--scale <n>] [-o <path>]
+wb screenshot --focused [same options]
 wb delete <boardId>
 wb serve [--port 43817] [--data-dir <dir>]
 ```
 
 `wb` auto-starts the local server if it is not running. All output is JSON on stdout (errors as JSON on stderr).
 
-## Operation schema
+## Operation schema (v2)
 
 Allowed `color` tokens:
 
@@ -67,20 +72,58 @@ Allowed `color` tokens:
 - Bold (vivid): `black`, `gray-bold`, `red-bold`, `orange-bold`, `yellow-bold`, `green-bold`, `teal-bold`, `blue-bold`, `purple-bold`, `pink-bold`
 
 - **Section**: `{ "op": "upsert", "element": { "id": "sec1", "type": "section", "title": "Overview", "color": "blue" } }`
-- **Shape**: `{ "op": "upsert", "element": { "id": "n1", "type": "shape", "shape": "rectangle"|"rounded"|"ellipse"|"diamond", "text": "...", "color": "white", "sectionId": "sec1" } }`
-- **Sticky**: `{ "op": "upsert", "element": { "id": "s1", "type": "sticky", "text": "...", "color": "yellow", "sectionId": "sec1" } }`
-- **Text**: `{ "op": "upsert", "element": { "id": "t1", "type": "text", "text": "...", "fontSize": "sm"|"md"|"lg"|"xl", "color": "gray" } }`
-- **Connector**: `{ "op": "upsert", "element": { "id": "c1", "type": "connector", "fromId": "n1", "toId": "n2", "label": "optional", "startHead": "none"|"arrow", "endHead": "arrow", "color": "gray" } }`
-- **Update**: `{ "op": "update", "id": "n1", "patch": { "text": "...", "color": "green" } }`
-  - Omit anchors for automatic placement. To pin the end to the bottom edge, use `"toAnchor":{"side":"s","offset":0.5}`. Sides are `n`, `e`, `s`, `w`. Offset runs from 0 to 1, left to right or top to bottom.
-  - A free end uses `"toId":null,"toAnchor":{"x":300,"y":80}`. Use `fromId` and `fromAnchor` for the start. Change an id and its anchor together. Set the anchor to null when reattaching to an automatic position.
-  - A manual bend uses `"waypoint":{"x":150,"y":240}`. Set it to null for automatic routing. Preserve existing bends, anchors, `lineStyle`, and `strokeWidth` unless the requested edit changes them.
-- **Delete**: `{ "op": "delete", "id": "n1" }` (cascades to attached connectors)
+- **Shape**: `{ "op": "upsert", "element": { "id": "n1", "type": "shape", "shape": "rectangle"|"rounded"|"ellipse"|"diamond", "text": "..."|[blocks], "color": "white", "fillStyle": "solid"|"soft"|"none", "borderStyle": "solid"|"dashed"|"none", "borderColor": "blue"|null, "textAlign": "left"|"center"|"right", "fontSize": "sm"|"md"|"lg"|"xl", "sectionId": "sec1" } }`
+- **Sticky**: `{ "op": "upsert", "element": { "id": "s1", "type": "sticky", "text": "..."|[blocks], "color": "yellow", "textAlign": "left"|"center"|"right", "fontSize": "sm"|"md"|"lg"|"xl", "sectionId": "sec1" } }`
+- **Text**: `{ "op": "upsert", "element": { "id": "t1", "type": "text", "text": "..."|[blocks], "fontSize": "sm"|"md"|"lg"|"xl", "textAlign": "left"|"center"|"right", "color": "gray" } }`
+- **Connector geometry**: When a box endpoint specifies a side, an optional `offset` from 0 to 1 measures from the top or left of that side. Set `"waypoint": { "x": 100, "y": 50 }` to pin a bend, or `"waypoint": null` to restore automatic routing.
+- **Connector**: `{ "op": "upsert", "element": { "id": "c1", "type": "connector", "start": { "kind": "box", "id": "n1", "side": "top"|"right"|"bottom"|"left" } | { "kind": "point", "x": 0, "y": 0 }, "end": { "kind": "box", "id": "n2" } | { "kind": "point", "x": 200, "y": 0 }, "routing": "curved"|"elbow"|"straight", "strokeStyle": "solid"|"dashed"|"dotted", "strokeWidth": "thin"|"thick"|1..8, "label": "optional", "startHead": "none"|"arrow"|"dot"|"diamond", "endHead": "none"|"arrow"|"dot"|"diamond", "color": "gray" } }`
+  - A box endpoint can include an `offset` with its `side`. It runs from 0 to 1, left to right or top to bottom. Use a point endpoint for a free end.
+  - Set `waypoint` to a board point such as `{"x":150,"y":240}` to route through it, or to null to clear it. Preserve existing ports and bends during unrelated edits.
+- **Update**: `{ "op": "update", "id": "n1", "patch": { "text": "...", "color": "green", "borderColor": null } }` (`null` clears optional `borderColor` or `sectionId`)
+- **Delete**: `{ "op": "delete", "id": "n1" }` (cascades to attached box-endpoint connectors)
 - **Layout**: `{ "op": "layout", "mode": "flow"|"grid", "direction": "LR"|"TB", "sectionId": "sec1" }`
 - **Define property**: `{ "op": "defineProperty", "property": { "id": "effort", "name": "Effort", "type": "text"|"number" } }` (renames the property if the id exists; its type cannot change)
 - **Delete property**: `{ "op": "deleteProperty", "id": "effort" }` (also removes its value from every card)
 - **Define label**: `{ "op": "defineLabel", "label": { "id": "bug", "name": "Bug", "color": "pink" } }` (changes the name and color if the id exists; cards keep the label)
 - **Delete label**: `{ "op": "deleteLabel", "id": "bug" }` (also removes it from every card)
+
+### RichText on cards and text elements
+
+`sticky`, `shape`, and `text` accept `text` as either a plain `string` (normalized form for unformatted paragraphs separated by `\n`) or an array of block objects (`Block[]`):
+
+- Each block is `{ "list"?: "bullet"|"ordered", "runs": [...] }`.
+- Each run is a plain `string`, a soft line break `{ "br": true }`, or a styled run `{ "text": "...", "bold"?: true, "italic"?: true, "strike"?: true, "code"?: true, "href"?: "https://..." }`.
+- `code: true` is exclusive and cannot be combined with `bold`, `italic`, `strike`, or `href`. Links must use `http://` or `https://`.
+
+```json
+[
+  {
+    "op": "upsert",
+    "element": {
+      "id": "spec",
+      "type": "shape",
+      "shape": "rounded",
+      "color": "green",
+      "fillStyle": "soft",
+      "borderStyle": "none",
+      "textAlign": "left",
+      "text": [
+        { "runs": [{ "text": "Release checklist", "bold": true }] },
+        { "list": "bullet", "runs": ["Run ", { "text": "pnpm check", "code": true }] },
+        {
+          "list": "ordered",
+          "runs": [
+            "Inspect ",
+            { "text": "docs", "href": "https://example.com/docs" },
+            { "br": true },
+            { "text": "Verify migration", "italic": true }
+          ]
+        }
+      ]
+    }
+  }
+]
+```
 
 ### Custom properties on cards
 
@@ -144,8 +187,9 @@ wb apply board_abc123 << 'EOF'
   { "op": "upsert", "element": { "id": "client", "type": "shape", "shape": "rounded", "text": "Client", "color": "white", "sectionId": "sec-auth" } },
   { "op": "upsert", "element": { "id": "api", "type": "shape", "shape": "rectangle", "text": "API Server", "color": "blue", "sectionId": "sec-auth" } },
   { "op": "upsert", "element": { "id": "note", "type": "sticky", "text": "Token refresh edge case", "color": "yellow", "sectionId": "sec-auth" } },
-  { "op": "upsert", "element": { "id": "c1", "type": "connector", "fromId": "client", "toId": "api", "label": "POST /login", "endHead": "arrow" } },
-  { "op": "upsert", "element": { "id": "c2", "type": "connector", "fromId": "api", "toId": "note", "endHead": "arrow" } },
+  { "op": "upsert", "element": { "id": "c1", "type": "connector", "start": { "kind": "box", "id": "client" }, "end": { "kind": "box", "id": "api" }, "label": "POST /login", "strokeWidth": "thick", "endHead": "arrow" } },
+  { "op": "upsert", "element": { "id": "c2", "type": "connector", "start": { "kind": "box", "id": "api", "side": "bottom" }, "end": { "kind": "box", "id": "note", "side": "top" }, "routing": "elbow", "strokeStyle": "dashed", "endHead": "dot" } },
+  { "op": "upsert", "element": { "id": "axis", "type": "connector", "start": { "kind": "point", "x": 0, "y": 400 }, "end": { "kind": "point", "x": 500, "y": 400 }, "routing": "straight", "endHead": "arrow" } },
   { "op": "layout", "mode": "flow", "direction": "LR", "sectionId": "sec-auth" }
 ]
 EOF

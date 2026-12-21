@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import {
   getBoardLabels,
   getElement,
@@ -8,50 +8,25 @@ import {
   type PropertyDefinition,
 } from '../../../shared';
 import { Icon } from '../../ui/icons';
+import { createLazyView } from '../../ui/LazyMount';
+import type { ScreenRect } from '../../ui/richTextLayout';
 import { createLabels, LabelManager, LabelPill, type Labels } from '../LabelEditor';
 import { AddProperty, createDefinitions } from '../PropertyEditor';
 import type { Session } from '../session';
+import { pruneTableState, type TableState } from './tableState';
 import { TableRow } from './TableRow';
 import {
   anchorRowIndex,
   filterCardsByLabels,
-  pruneLabelFilter,
-  pruneSort,
   sortCards,
   toggleLabelFilter,
-  type CardSort,
-  type LabelFilter,
   type ScrollAnchor,
   type SortKey,
 } from './tableUtils';
 
-/** Filter, sort and scroll position the Table restores while its board stays open. */
-export function createTableState() {
-  const [filter, setFilter] = createSignal<LabelFilter>([]);
-  const [sort, setSort] = createSignal<CardSort | null>(null);
-  const [anchor, setAnchor] = createSignal<ScrollAnchor | null>(null);
-  return { filter, setFilter, sort, setSort, anchor, setAnchor };
-}
-
-export type TableState = ReturnType<typeof createTableState>;
-
-// Prune eagerly so undoing a label or property deletion never resurrects a stale filter or sort.
-export function pruneTableState(
-  state: TableState,
-  labels: () => ReadonlyMap<string, unknown>,
-  definitions: () => PropertyDefinition[],
-) {
-  createEffect(
-    () => ({
-      filter: pruneLabelFilter(state.filter(), labels()),
-      sort: pruneSort(state.sort(), definitions()),
-    }),
-    (next) => {
-      state.setFilter(next.filter);
-      state.setSort(next.sort);
-    },
-  );
-}
+const RichTextEditor = createLazyView(() =>
+  import('../RichTextEditor').then((m) => m.RichTextEditor),
+);
 
 function firstRowBelow(rows: HTMLCollectionOf<HTMLTableRowElement>, top: number) {
   let low = 0;
@@ -65,7 +40,6 @@ function firstRowBelow(rows: HTMLCollectionOf<HTMLTableRowElement>, top: number)
   return low;
 }
 
-// Rows render in `ids` order, so a row's index is also its card's index.
 function readScrollAnchor(scroller: HTMLElement, ids: string[]): ScrollAnchor | undefined {
   const table = scroller.querySelector('table');
   const rows = table?.tBodies[0]?.rows;
@@ -188,6 +162,41 @@ function LabelFilterBar(props: {
   );
 }
 
+function TableHead(props: {
+  definitions: () => PropertyDefinition[];
+  state: TableState;
+  session: Session;
+}) {
+  return (
+    <thead>
+      <tr>
+        <SortableHeader field="text" label="Card" state={props.state} session={props.session} />
+        <SortableHeader
+          field="section"
+          label="Section"
+          state={props.state}
+          session={props.session}
+        />
+        <SortableHeader field="labels" label="Labels" state={props.state} session={props.session} />
+        <For each={props.definitions()}>
+          {(property) => (
+            <SortableHeader
+              field={`prop:${property.id}`}
+              label={property.name}
+              property={property}
+              state={props.state}
+              session={props.session}
+            />
+          )}
+        </For>
+        <th>
+          <AddProperty session={props.session} />
+        </th>
+      </tr>
+    </thead>
+  );
+}
+
 export function TableView(props: {
   board: () => BoardDocument;
   session: Session;
@@ -208,6 +217,16 @@ export function TableView(props: {
     return { byId, unlabeled };
   });
   pruneTableState(props.state, labels, definitions);
+  const [anchorRect, setAnchorRect] = createSignal<ScreenRect>();
+  const activeTableEdit = createMemo(() => {
+    const e = props.session.editing();
+    return e.status === 'active' && e.surface === 'table' ? e : undefined;
+  });
+  const openCardEditor = (id: string, rect: ScreenRect) => {
+    props.session.select([id]);
+    setAnchorRect(rect);
+    props.session.startEdit(id, 'table');
+  };
   const ids = createMemo(() =>
     sortCards(
       filterCardsByLabels(cards(), props.state.filter()),
@@ -227,7 +246,7 @@ export function TableView(props: {
     if (scroller && anchor) restoreScroll(scroller, anchor, ids());
   });
   function show(id: string) {
-    // Leaving would discard a rejected property value, so keep its error in view instead.
+    if (activeTableEdit()) return;
     const invalid = scroller?.querySelector<HTMLElement>('[aria-invalid="true"]');
     if (invalid) {
       invalid.focus();
@@ -253,37 +272,7 @@ export function TableView(props: {
         session={props.session}
       />
       <table aria-label="Board cards">
-        <thead>
-          <tr>
-            <SortableHeader field="text" label="Card" state={props.state} session={props.session} />
-            <SortableHeader
-              field="section"
-              label="Section"
-              state={props.state}
-              session={props.session}
-            />
-            <SortableHeader
-              field="labels"
-              label="Labels"
-              state={props.state}
-              session={props.session}
-            />
-            <For each={definitions()}>
-              {(property) => (
-                <SortableHeader
-                  field={`prop:${property.id}`}
-                  label={property.name}
-                  property={property}
-                  state={props.state}
-                  session={props.session}
-                />
-              )}
-            </For>
-            <th>
-              <AddProperty session={props.session} />
-            </th>
-          </tr>
-        </thead>
+        <TableHead definitions={definitions} state={props.state} session={props.session} />
         <tbody>
           <For each={ids()}>
             {(id) => {
@@ -300,6 +289,8 @@ export function TableView(props: {
                       section={getSectionTitle(card(), elements())}
                       labels={labels()}
                       definitions={definitions()}
+                      editing={activeTableEdit()?.elementId === id}
+                      onEdit={openCardEditor}
                       onShow={() => show(id)}
                     />
                   )}
@@ -325,6 +316,16 @@ export function TableView(props: {
             <button onClick={() => props.state.setFilter([])}>Clear filter</button>
           </Show>
         </div>
+      </Show>
+      <Show when={activeTableEdit()}>
+        {(active) => (
+          <RichTextEditor
+            surface="table"
+            editing={active}
+            session={props.session}
+            anchorRect={anchorRect}
+          />
+        )}
       </Show>
     </div>
   );

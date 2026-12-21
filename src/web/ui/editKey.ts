@@ -24,7 +24,7 @@ export function isEditableEventTarget(target: unknown): boolean {
   return (
     typeof Element !== 'undefined' &&
     target instanceof Element &&
-    Boolean(target.closest('textarea,input,select,dialog,[contenteditable]'))
+    Boolean(target.closest('textarea,input,select,dialog,[contenteditable],[data-rich-editor]'))
   );
 }
 

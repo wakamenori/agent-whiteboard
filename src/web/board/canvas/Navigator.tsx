@@ -80,7 +80,6 @@ function createNavigation(props: CanvasProps) {
     if (next.id) show(elementBounds(elements(), next.id));
   }
 
-  /** The only path from search to the shared selection. */
   function choose() {
     const current = cursor();
     const target =
@@ -241,7 +240,6 @@ function Highlights(props: { view: View; nav: Navigation }) {
   );
 }
 
-/** Search (⌘/Ctrl F), the external-change notice, and the way back when nothing is in view. */
 export function Navigator(props: CanvasProps) {
   const nav = createNavigation(props);
   const inspecting = () => {
@@ -254,7 +252,6 @@ export function Navigator(props: CanvasProps) {
     const keyDown = (event: KeyboardEvent) => nav.keyDown(event, pointers.size > 0);
     const pointerDown = (event: PointerEvent) => {
       pointers.add(event.pointerId);
-      // Working on the canvas keeps the place the search or inspection led to.
       if (event.target instanceof Element && event.target.closest('.surface')) nav.close(false);
     };
     const pointerUp = (event: PointerEvent) => pointers.delete(event.pointerId);

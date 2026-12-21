@@ -52,6 +52,19 @@ const BOARD_SLICE_SHARED_TARGETS = new Set([
   BOARD_CARD_MODULE,
   'src/web/board/PropertyEditor.tsx',
   'src/web/board/LabelEditor.tsx',
+  'src/web/board/RichTextEditor.tsx',
+]);
+
+const RICH_TEXT_ADAPTER_FILE = 'src/web/board/richTextAdapter.ts';
+const PROSEMIRROR_PACKAGES = new Set([
+  'prosemirror-model',
+  'prosemirror-state',
+  'prosemirror-view',
+  'prosemirror-commands',
+  'prosemirror-keymap',
+  'prosemirror-history',
+  'prosemirror-schema-list',
+  'prosemirror-inputrules',
 ]);
 
 function isPureBoardStateFile(filePosix: string): boolean {
@@ -138,6 +151,8 @@ const DIRECT_BOARD_ROOT_FILES = new Set([
   'src/web/board/session.ts',
   'src/web/board/PropertyEditor.tsx',
   'src/web/board/LabelEditor.tsx',
+  'src/web/board/RichTextEditor.tsx',
+  RICH_TEXT_ADAPTER_FILE,
 ]);
 
 interface ImportRef {
@@ -704,8 +719,12 @@ function checkEdgeAllowed(
       }
       return null;
     }
-    if (pkg && !['solid-js', '@solidjs/web', 'nanoid', 'zod'].includes(pkg)) {
-      return `External package "${specifier}" is not allowed in src/web/** (allowed: solid-js, @solidjs/web, nanoid, zod).`;
+    if (
+      pkg &&
+      !['solid-js', '@solidjs/web', 'nanoid', 'zod'].includes(pkg) &&
+      !(fromPosix === RICH_TEXT_ADAPTER_FILE && PROSEMIRROR_PACKAGES.has(pkg))
+    ) {
+      return `External package "${specifier}" is not allowed in src/web/** (allowed: solid-js, @solidjs/web, nanoid, zod; prosemirror-* is restricted to ${RICH_TEXT_ADAPTER_FILE}).`;
     }
     if (isWebPureCoreFile(fromPosix) && pkg === 'nanoid') {
       return `Pure deterministic web module "${fromPosix}" cannot import "${specifier}"; keep pure logic deterministic and inject generated IDs from the I/O shell.`;
@@ -1667,6 +1686,20 @@ describe('architecture boundary & anti-loophole enforcement', () => {
         code: `export function createSession() {\n  let [a, b, c, d, e, f] = [1, 2, 3, 4, 5, 6];\n  return { a, b, c, d, e, f };\n}\n`,
         expectedPattern:
           /thin I\/O shell "src\/web\/board\/session\.ts" declares 6 mutable "let" variables/,
+      },
+      {
+        name: 'prosemirror package imported outside richTextAdapter.ts',
+        file: 'src/web/board/RichTextEditor.tsx',
+        code: `import { EditorState } from 'prosemirror-state';\nexport const x = EditorState;\n`,
+        expectedPattern:
+          /External package "prosemirror-state" is not allowed in src\/web\/\*\*.*richTextAdapter\.ts/,
+      },
+      {
+        name: 'prosemirror package imported inside pure board state editing.ts',
+        file: 'src/web/board/state/editing.ts',
+        code: `import { Schema } from 'prosemirror-model';\nexport const x = Schema;\n`,
+        expectedPattern:
+          /Pure board logic "src\/web\/board\/state\/editing\.ts" cannot import external\/UI package "prosemirror-model"/,
       },
     ];
 

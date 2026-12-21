@@ -51,7 +51,7 @@ const columns = [define('effort', 'number'), define('score', 'number'), define('
 
 describe('boards without properties', () => {
   const legacy = {
-    version: 1,
+    version: 2,
     id: 'board_legacy',
     title: 'Legacy',
     createdAt: T0,
@@ -250,7 +250,12 @@ describe('card values', () => {
     const inputs = [
       { type: 'text', id: 't', text: 't' },
       { type: 'section', id: 's', title: 's' },
-      { type: 'connector', id: 'c', fromId: 'a', toId: 'b' },
+      {
+        type: 'connector',
+        id: 'c',
+        start: { kind: 'box', id: 'a' },
+        end: { kind: 'box', id: 'b' },
+      },
     ] as const;
     const before = boardWith(...columns, sticky('a'), sticky('b'));
     const board = boardWith(

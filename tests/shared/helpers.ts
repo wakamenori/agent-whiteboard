@@ -81,5 +81,11 @@ export const connector = (
   extra: object = {},
 ): BoardOperation => ({
   op: 'upsert',
-  element: { type: 'connector', id, fromId, toId, ...extra },
+  element: {
+    type: 'connector',
+    id,
+    start: { kind: 'box', id: fromId },
+    end: { kind: 'box', id: toId },
+    ...extra,
+  },
 });

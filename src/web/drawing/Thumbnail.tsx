@@ -1,8 +1,25 @@
 import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
-import { BoardStateResponseSchema, type BoardDocument, type BoardSummary } from '../../shared';
+import {
+  BoardStateResponseSchema,
+  plainText,
+  type BoardDocument,
+  type BoardSummary,
+  type BoxElement,
+} from '../../shared';
 import { api } from '../ui/api';
-import { palette } from './palette';
-import { drawingBounds, dashPattern, bounds, connection } from './previewGeometry';
+import { palette, resolveBoxVisuals, resolveConnectorStroke } from './palette';
+import { connection, elementsWorldBounds } from './previewGeometry';
+
+function thumbnailLabel(item: BoxElement): string {
+  switch (item.type) {
+    case 'section':
+      return item.title;
+    case 'sticky':
+    case 'shape':
+    case 'text':
+      return plainText(item.text);
+  }
+}
 
 export function Thumbnail(props: { board: BoardSummary }) {
   let svg: SVGSVGElement | undefined;
@@ -23,10 +40,11 @@ export function Thumbnail(props: { board: BoardSummary }) {
     Object.values(board()?.elements ?? {}).sort((a, b) => a.zIndex - b.zIndex),
   );
   const view = () => {
-    const boxes = drawingBounds(board()?.elements ?? {});
-    if (!boxes.length) return '0 0 1 1';
-    const { x, y, width, height } = bounds(boxes);
-    return `${x} ${y} ${Math.max(1, width)} ${Math.max(1, height)}`;
+    const current = board();
+    if (!current) return '0 0 1 1';
+    const rect = elementsWorldBounds(current.elements, items());
+    if (!rect) return '0 0 1 1';
+    return `${rect.x} ${rect.y} ${Math.max(1, rect.width)} ${Math.max(1, rect.height)}`;
   };
   return (
     <svg
@@ -40,28 +58,43 @@ export function Thumbnail(props: { board: BoardSummary }) {
     >
       <For each={items()}>
         {(item) => {
-          const { fill, ink } = palette[item.color];
-          if (item.type === 'connector')
+          if (item.type === 'connector') {
+            const { ink } = palette[item.color];
+            const strokeSpec = resolveConnectorStroke(item, false);
             return (
               <path
                 d={connection(board()!.elements, item)?.path}
                 stroke={ink}
-                stroke-width={item.strokeWidth ?? 2}
-                stroke-dasharray={dashPattern(item)}
+                stroke-width={strokeSpec.width}
                 stroke-linecap="round"
+                stroke-dasharray={strokeSpec.dashArray}
                 fill="none"
               />
             );
+          }
+          const visuals = resolveBoxVisuals(item);
           const { x, y, width, height } = item;
           const shape = item.type === 'shape' && item.shape;
+          const fillOpacity =
+            item.type === 'section'
+              ? 0.5
+              : visuals.fillStyle === 'soft'
+                ? 0.32
+                : visuals.fillStyle === 'none'
+                  ? 0
+                  : 1;
+          const stroke = visuals.borderStyle === 'none' ? 'none' : visuals.border;
+          const dashArray = visuals.borderStyle === 'dashed' ? '6 4' : undefined;
           return (
             <g>
               <Show when={item.type !== 'text'}>
                 {shape === 'diamond' ? (
                   <polygon
                     points={`${x + width / 2},${y} ${x + width},${y + height / 2} ${x + width / 2},${y + height} ${x},${y + height / 2}`}
-                    fill={fill}
-                    stroke={ink}
+                    fill={visuals.fill}
+                    fill-opacity={fillOpacity}
+                    stroke={stroke}
+                    stroke-dasharray={dashArray}
                   />
                 ) : (
                   <rect
@@ -71,9 +104,10 @@ export function Thumbnail(props: { board: BoardSummary }) {
                     height={height}
                     rx={shape === 'ellipse' ? width / 2 : 5}
                     ry={shape === 'ellipse' ? height / 2 : 5}
-                    fill={fill}
-                    stroke={ink}
-                    opacity={item.type === 'section' ? 0.5 : 1}
+                    fill={visuals.fill}
+                    fill-opacity={fillOpacity}
+                    stroke={stroke}
+                    stroke-dasharray={dashArray}
                   />
                 )}
               </Show>
@@ -83,9 +117,9 @@ export function Thumbnail(props: { board: BoardSummary }) {
                 text-anchor="middle"
                 dominant-baseline="middle"
                 font-size={String(Math.min(16, width / 10))}
-                fill={item.type === 'text' ? ink : '#303140'}
+                fill={item.type === 'text' ? visuals.ink : visuals.text}
               >
-                {(item.type === 'section' ? item.title : item.text).slice(0, 16)}
+                {Array.from(thumbnailLabel(item)).slice(0, 16).join('')}
               </text>
             </g>
           );

@@ -4,6 +4,7 @@ import {
   ApplyOperationsInputSchema,
   BoardDocumentSchema,
   BoardOperationError,
+  findTextOverflows,
   getBoardLabels,
   isCard,
   type BoardDocument,
@@ -45,7 +46,7 @@ const labels = [define('bug', 'pink'), define('urgent', 'orange'), define('later
 
 describe('boards without labels', () => {
   const legacy = {
-    version: 1,
+    version: 2,
     id: 'board_legacy',
     title: 'Legacy',
     createdAt: T0,
@@ -137,6 +138,35 @@ describe('card labels', () => {
       ['d', ['urgent']],
     ]);
   });
+
+  it.each(['sticky', 'shape'] as const)(
+    'reserve vertical space for labels when creating a %s without an explicit height',
+    (type) => {
+      const text = '認証トークンを検証して後段へ転送する処理';
+      const board = apply(
+        boardWith(...labels),
+        { op: 'upsert', element: { id: 'plain', type, text, width: 180 } },
+        {
+          op: 'upsert',
+          element: {
+            id: 'labeled',
+            type,
+            text,
+            width: 180,
+            labelIds: ['bug', 'urgent', 'later'],
+          },
+        },
+      );
+      const plain = element(board, 'plain', type);
+      const labeled = element(board, 'labeled', type);
+      expect(labeled.height).toBeGreaterThan(plain.height);
+      expect(findTextOverflows(board)).toEqual([]);
+
+      const grown = apply(board, update('labeled', { text: `${text}\n${text}` }));
+      expect(element(grown, 'labeled', type).height).toBeGreaterThan(labeled.height);
+      expect(findTextOverflows(grown)).toEqual([]);
+    },
+  );
 
   it.each(['sticky', 'shape'] as const)('change on a %s without changing anything else', (type) => {
     // The text does not fit this size, so any refit would show up as a changed height.
@@ -264,7 +294,12 @@ describe('card labels', () => {
     const inputs = [
       { type: 'text', id: 't', text: 't' },
       { type: 'section', id: 's', title: 's' },
-      { type: 'connector', id: 'c', fromId: 'a', toId: 'b' },
+      {
+        type: 'connector',
+        id: 'c',
+        start: { kind: 'box', id: 'a' },
+        end: { kind: 'box', id: 'b' },
+      },
     ] as const;
     const before = boardWith(...labels, sticky('a'), sticky('b'));
     const board = apply(

@@ -536,10 +536,15 @@ dialog input {
 }
 
 /* Canvas content */
+.camera {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
 .layer {
   position: absolute;
-  inset: 0;
-  transform-origin: 0 0;
+  left: 0;
+  top: 0;
   isolation: isolate;
 }
 .box,
@@ -571,6 +576,30 @@ dialog input {
   max-height: var(--inset);
   padding: 16px;
 }
+.rich-text p {
+  margin: 0;
+}
+.rich-text ul,
+.rich-text ol {
+  margin: 0;
+  padding-left: 1.35em;
+  text-align: left;
+}
+.rich-text li p {
+  margin: 0;
+}
+.rich-text code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  padding: 0.08em 0.3em;
+  border-radius: 4px;
+}
+.rich-text a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .section {
   background: color-mix(in srgb, var(--fill) 42%, transparent);
   border-radius: 14px;
@@ -592,9 +621,26 @@ dialog input {
   text-overflow: ellipsis;
   font-weight: 600;
 }
-.section.editing .content {
-  width: calc(100% - var(--gutter));
-  height: 38px;
+.section-headers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.section-pill {
+  position: absolute;
+  transform: translateY(-100%);
+  width: fit-content;
+  box-shadow:
+    inset 0 0 0 1px #31274918,
+    0 1px 2px #2220400f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.section-pill.editing {
+  z-index: 2147483647;
+  outline: 2px solid var(--accent);
 }
 .sticky {
   background: linear-gradient(178deg, #ffffff18, transparent 86%, #44310908), var(--fill);
@@ -622,7 +668,19 @@ dialog input {
 }
 .shape:not(.diamond) {
   background: var(--fill);
-  box-shadow: inset 0 0 0 2px var(--ink);
+  border: 2px solid var(--border);
+}
+.shape.fill-soft:not(.diamond) {
+  background: color-mix(in srgb, var(--fill) 32%, transparent);
+}
+.shape.fill-none:not(.diamond) {
+  background: transparent;
+}
+.shape.border-dashed:not(.diamond) {
+  border-style: dashed;
+}
+.shape.border-none:not(.diamond) {
+  border: none;
 }
 .rounded {
   border-radius: 18px;
@@ -665,7 +723,7 @@ dialog input {
   padding: 6px 16px 12px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: safe center;
 }
 .sticky.has-labels .content {
   justify-content: flex-start;
@@ -689,8 +747,11 @@ dialog input {
 .text .content {
   padding: 4px;
 }
-.editing .content {
+.editing:not(.editing-rich) .content {
   height: var(--inset);
+}
+.box.editing-rich .content {
+  visibility: hidden;
 }
 .editing textarea {
   font: inherit;
@@ -1036,8 +1097,7 @@ dialog input {
 .property-input input[inputmode='decimal'] {
   font-variant-numeric: tabular-nums;
 }
-.property-input input::placeholder,
-.card-cell textarea::placeholder {
+.property-input input::placeholder {
   color: #a0a2b1;
 }
 .property-input input[aria-invalid='true'] {
@@ -1306,32 +1366,219 @@ dialog input {
   max-width: 240px;
   overflow-wrap: anywhere;
 }
-.card-cell textarea {
-  width: 100%;
+.card-text-trigger {
+  flex: 1;
+  min-width: 0;
   height: 34px;
-  padding: 7px 8px;
-  line-height: 18px;
+  padding: 0 8px;
+  justify-content: start;
+  text-align: left;
   border: 1px solid transparent;
   border-radius: 7px;
-  outline: none;
-  resize: none;
-  overflow: hidden;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 400;
 }
-.card-cell textarea:focus {
-  overflow: auto;
+.card-text-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-text-trigger.empty {
+  color: #a0a2b1;
+}
+.card-text-trigger:hover {
+  background: #ffffffa0;
+  border-color: #e4e5f0;
+}
+.card-text-trigger.active,
+.card-text-trigger:focus-visible {
+  background: white;
+  border-color: var(--accent);
   box-shadow: 0 0 0 3px #6946ea18;
 }
-.table-view td input:not(:focus, [aria-invalid='true']),
-.card-cell textarea:not(:focus) {
+
+/* Rich text WYSIWYG overlay, format bar & table popover */
+.rich-canvas-overlay {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.rich-editor-mount {
+  width: 100%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.rich-editor-mount .ProseMirror {
+  outline: none;
+  min-height: 1.5em;
+  user-select: text;
+  -webkit-user-select: text;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+.rich-floating-chrome {
+  position: fixed;
+  z-index: 30;
+  translate: -50% -100%;
+  --half: min(240px, 48vw);
+  left: clamp(var(--half), var(--anchor-x), 100vw - var(--half));
+  top: clamp(72px, var(--anchor-y), 100vh - 120px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.rich-format-bar {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.rich-format-bar.floating {
+  padding: 4px 6px;
+  border-radius: 12px;
+}
+.rich-format-bar.inline {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  background: #fafaff;
+}
+.rich-format-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.rich-format-bar button {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.rich-format-bar button[aria-pressed='true'] {
+  background: #ede9fe;
+  color: var(--accent);
+}
+.rich-link-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.rich-link-form input {
+  flex: 1;
+  min-width: 190px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.rich-link-form button {
+  height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.rich-link-error {
+  width: 100%;
+  color: #c81e4b;
+  font-size: 11px;
+}
+.rich-banner {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #fff7e6;
+  border: 1px solid #f0c36d;
+  color: #5b3b00;
+  font-size: 12px;
+  box-shadow: var(--panel-shadow);
+  max-width: min(460px, 92vw);
+}
+.rich-banner-text {
+  font-weight: 500;
+}
+.rich-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.rich-banner button {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.rich-editor-popover {
+  position: fixed;
+  z-index: 40;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+.rich-editor-popover .rich-banner {
+  max-width: none;
+  border-radius: 0;
+  border-width: 0 0 1px;
+  box-shadow: none;
+}
+.rich-editor-popover .popover-body {
+  padding: 12px 14px;
+  min-height: 92px;
+  max-height: 280px;
+  overflow: auto;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: left;
+  color: #1b1e2e;
+}
+.rich-popover-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  background: #fafaff;
+  font-size: 12px;
+}
+.rich-popover-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rich-popover-actions button {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.table-view td input:not(:focus, [aria-invalid='true']) {
   background: transparent;
   border-color: transparent;
 }
-.table-view td input:hover,
-.card-cell textarea:hover {
+.table-view td input:hover {
   background: #ffffffa0;
 }
-.table-view td input:focus,
-.card-cell textarea:focus {
+.table-view td input:focus {
   background: white;
   border-color: var(--accent);
 }
@@ -1667,7 +1914,6 @@ dialog input {
   }
 }
 
-/* Grid spacing and order handles, in screen coordinates above the canvas. */
 .tidy {
   --tidy: #e0398a;
   position: absolute;
@@ -1770,7 +2016,6 @@ dialog input {
   padding: 4px 6px;
   border-radius: 12px;
 }
-/* When both panels sit below the grid, stack the spacing fields above the toolbar. */
 .board:has(.tidy-panel) .properties.below,
 .properties.below ~ .tidy .tidy-panel {
   top: clamp(140px, calc(var(--selection-bottom) + 60px), 100vh - 140px);
@@ -1813,7 +2058,6 @@ dialog input {
   font-size: 12px;
 }
 
-/* Search results and external changes. Highlights live only in this tab. */
 .nav-highlights {
   position: absolute;
   inset: 0;
@@ -1927,7 +2171,6 @@ dialog input {
   background: #e6defe;
 }
 
-/* The dialog lives inside the selection toolbar, so reset what it would inherit from the board. */
 dialog.agent-request {
   width: min(560px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);

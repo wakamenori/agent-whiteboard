@@ -11,28 +11,21 @@ import {
   type ElementPatch,
   type Point,
 } from '../../../shared';
+import { connectorMovementPatch } from './actions';
 import { bounds, center, getBox, type Rect } from './geometry';
 
 export type TidyAxis = 'column' | 'row';
 
-/** Boxes that share a parent and sit where `layoutGrid` puts them. */
 export interface TidyGrid {
-  /** Box ids in reading order, which is the order `layoutGrid` fills the grid in. */
   readonly order: readonly string[];
   readonly columns: number;
-  /** Undefined when the grid has a single column. */
   readonly columnGap: number | undefined;
-  /** Undefined when the grid has a single row. */
   readonly rowGap: number | undefined;
 }
 
-/** Handle positions in world coordinates. */
 export interface TidyGuides {
-  /** The box at each position of the grid's order. */
   readonly cells: readonly Rect[];
-  /** The spaces between neighbouring columns, as tall as the grid. */
   readonly columnGaps: readonly Rect[];
-  /** The spaces between neighbouring rows, as wide as the grid. */
   readonly rowGaps: readonly Rect[];
   readonly frame: Rect;
 }
@@ -48,7 +41,6 @@ export type TidyChange =
 const GEOMETRY = ['x', 'y', 'width', 'height'] as const;
 type Span = { start: number; end: number };
 
-/** Groups boxes into rows by their vertical centers, each row sorted left to right. */
 function readingRows(boxes: BoxElement[]): BoxElement[][] {
   const sorted = [...boxes].sort((a, b) => a.y - b.y || a.x - b.x);
   const rows: { bottom: number; boxes: BoxElement[] }[] = [];
@@ -64,7 +56,6 @@ function readingRows(boxes: BoxElement[]): BoxElement[][] {
   return rows.map((row) => row.boxes.sort((a, b) => a.x - b.x));
 }
 
-/** The extent of each column or row of a row-major grid. */
 function spans(cells: readonly Rect[], columns: number, axis: TidyAxis): Span[] {
   const result: Span[] = [];
   cells.forEach((cell, index) => {
@@ -79,7 +70,6 @@ function spans(cells: readonly Rect[], columns: number, axis: TidyAxis): Span[] 
   return result;
 }
 
-/** The space between each pair of neighbouring lanes. Overlapping lanes give an inverted span. */
 function gapsBetween(cells: readonly Rect[], columns: number, axis: TidyAxis): Span[] {
   const lanes = spans(cells, columns, axis);
   return lanes.slice(1).flatMap((lane, index) => {
@@ -88,7 +78,6 @@ function gapsBetween(cells: readonly Rect[], columns: number, axis: TidyAxis): S
   });
 }
 
-/** Undefined for a single lane. Null when lanes overlap, so the boxes cannot be a grid. */
 function firstGap(
   cells: readonly Rect[],
   columns: number,
@@ -113,7 +102,6 @@ function isPlaced(elements: BoardElements, box: BoxElement): boolean {
   return !!placed && Math.abs(placed.x - box.x) < 1 && Math.abs(placed.y - box.y) < 1;
 }
 
-/** The selection as a grid, when its boxes already sit where `layoutGrid` would put them. */
 export function detectTidyGrid(
   doc: BoardDocument,
   selectedIds: readonly string[],
@@ -138,10 +126,6 @@ function geometryPatch(before: BoxElement, after: BoxElement): ElementPatch | un
   return Object.keys(patch).length ? patch : undefined;
 }
 
-/**
- * Moves the grid's boxes, everything inside them, and the sections around them, using `update`
- * so ids, attributes, and connectors stay as they are. Refuses to change a locked element.
- */
 export function tidyChange(
   doc: BoardDocument,
   grid: TidyGrid,
@@ -149,10 +133,16 @@ export function tidyChange(
 ): TidyChange {
   const preview: BoardElements = {};
   const operations: BoardOperation[] = [];
-  for (const after of Object.values(layoutTidy(doc, grid)).filter(isBox)) {
-    const before = getBox(doc.elements, after.id);
-    const patch = before && geometryPatch(before, after);
-    if (!patch) continue;
+  for (const after of Object.values(layoutTidy(doc, grid))) {
+    const before = getElement(doc.elements, after.id);
+    if (!before || before === after) continue;
+    const patch =
+      isBox(before) && isBox(after)
+        ? geometryPatch(before, after)
+        : before.type === 'connector' && after.type === 'connector'
+          ? connectorMovementPatch(before, after)
+          : undefined;
+    if (!patch || !Object.keys(patch).length) continue;
     if (locked.has(after.id)) return { kind: 'locked', id: after.id };
     preview[after.id] = after;
     operations.push({ op: 'update', id: after.id, patch });
@@ -173,7 +163,6 @@ export function tidyChange(
   return { kind: 'apply', preview, operations };
 }
 
-/** Whether a box of the grid moved, resized, changed parent, or disappeared between two states. */
 export function tidyTargetsChanged(
   before: BoardElements,
   after: BoardElements,
@@ -202,7 +191,6 @@ export function swapCells(grid: TidyGrid, from: number, to: number): TidyGrid {
   return { ...grid, order };
 }
 
-/** The cell an arrow key moves to from `index`, or undefined at the edge of the grid. */
 export function neighborCell(grid: TidyGrid, index: number, key: string): number | undefined {
   const steps: Record<string, number> = {
     ArrowLeft: -1,
@@ -252,15 +240,10 @@ function nearestCell(cells: readonly Rect[], point: Point): number {
   return best;
 }
 
-/** A spacing handle moves every gap on its axis. A cell's handle swaps it with another cell. */
 export type TidyHandle =
   | { readonly kind: 'gap'; readonly axis: TidyAxis }
   | { readonly kind: 'cell'; readonly index: number };
 
-/**
- * The grid after dragging a handle from `start` to `end`, both in world coordinates. A cell lands
- * on whichever of `cells`, the cells when the drag began, has its center nearest to `end`.
- */
 export function dragTidyGrid(
   base: TidyGrid,
   handle: TidyHandle,

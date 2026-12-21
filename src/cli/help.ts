@@ -1,9 +1,16 @@
 import { DEFAULT_PORT } from '../server/daemon';
 import {
+  AnchorSideSchema,
+  BorderStyleSchema,
   COLOR_TOKENS,
   ConnectorHeadSchema,
+  ConnectorRoutingSchema,
+  FillStyleSchema,
   FontSizeSchema,
   ShapeKindSchema,
+  StrokeStyleSchema,
+  StrokeWidthSchema,
+  TextAlignSchema,
 } from '../shared/index';
 
 const OPERATIONS_HELP = `Operations (JSON):
@@ -19,16 +26,12 @@ const OPERATIONS_HELP = `Operations (JSON):
   {"op":"deleteLabel","id":"bug"}                  also removes it from every card
 
 Elements for "upsert":
-  {"type":"sticky","text":"..."}
-  {"type":"shape","text":"...","shape":"${ShapeKindSchema.options.join('|')}"}
-  {"type":"text","text":"...","fontSize":"${FontSizeSchema.options.join('|')}"}
+  {"type":"sticky","text":"..."|[blocks],"fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
+  {"type":"shape","text":"..."|[blocks],"shape":"${ShapeKindSchema.options.join('|')}","fillStyle":"${FillStyleSchema.options.join('|')}","borderStyle":"${BorderStyleSchema.options.join('|')}","borderColor":"...|null","fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
+  {"type":"text","text":"..."|[blocks],"fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
   {"type":"section","title":"..."}
-  {"type":"connector","fromId":"a","toId":"b","label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
-  Connectors: fromAnchor/toAnchor {"side":"n|e|s|w","offset":0.5} pin a point on an edge.
-  Offset runs 0–1 from left to right or top to bottom. Omit for automatic routing.
-  A free end uses a null fromId or toId and an anchor {"x":120,"y":80} in board pixels.
-  Optional: waypoint {"x":40,"y":20}, lineStyle solid|dashed|dotted, strokeWidth 1–8.
-  Set optional connector fields to null to reset them. Update an endpoint id and anchor together.
+  {"type":"connector","start":{"kind":"box","id":"a","side":"${AnchorSideSchema.options.join('|')}","offset":0.5}|{"kind":"point","x":0,"y":0},"end":{...},"waypoint":{"x":100,"y":50},"routing":"${ConnectorRoutingSchema.options.join('|')}","strokeStyle":"${StrokeStyleSchema.options.join('|')}","strokeWidth":"${StrokeWidthSchema.options.join('|')}"|1..8,"label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
+  Box endpoints accept offset (0..1) only with side. Set waypoint to null to reset the bend.
   Optional on all:               id, color, sectionId, zIndex
   Optional on all but connector: x, y, width, height
   Optional on sticky and shape:  properties, labelIds
@@ -84,6 +87,22 @@ wb get --focused
   open: `wb open <boardId>
   Show a board in the browser.
   Prints {"url"}`,
+  screenshot: `wb screenshot <boardId> [options]
+wb screenshot --focused [options]
+  Render a board (or a region of it) in headless Chrome/Chromium and save a PNG.
+  Region flags (pick at most one; defaults to the whole board):
+    --section <id>       a section and its children
+    --ids <a,b,...>      specific element ids (connectors include their endpoints)
+    --rect <x,y,w,h>     an explicit world-coordinate rectangle
+    --selected           the user's current browser selection
+  Output flags:
+    --padding <n>        world-pixel margin around the region (default 40; 0 for --rect)
+    --width <n>          viewport width in CSS pixels (64-4096)
+    --height <n>         viewport height in CSS pixels (64-4096)
+    --scale <n>          device scale factor (0.5-3, default 2)
+    -o, --out <path>     output PNG path (defaults to a temp file)
+    --chrome-path <path> path to Chrome/Chromium (or set WB_CHROME_PATH)
+  Prints {"path","boardId","width","height","scale","region":{"x","y","width","height"}}`,
 };
 
 const GLOBAL_HELP = `Every command but "serve" starts a background server if none is running. It logs to
@@ -92,6 +111,7 @@ const GLOBAL_HELP = `Every command but "serve" starts a background server if non
   WB_PORT         server port (default ${DEFAULT_PORT}; falls back to a free port when unset)
   WB_DATA_DIR     where boards are stored (default ~/.agent-whiteboard)
   WB_SERVER_URL   use the server at this URL and never start one
+  WB_CHROME_PATH  Chrome/Chromium executable used by "wb screenshot"
 
 Results are JSON on stdout. Errors are {"error":"..."} on stderr with exit code 1, or 2 for wrong usage.`;
 
@@ -112,7 +132,7 @@ Example:
   [
     {"op":"upsert","element":{"type":"shape","id":"form","text":"Login form"}},
     {"op":"upsert","element":{"type":"shape","id":"ok","shape":"diamond","text":"Valid?"}},
-    {"op":"upsert","element":{"type":"connector","fromId":"form","toId":"ok","label":"submit"}},
+    {"op":"upsert","element":{"type":"connector","start":{"kind":"box","id":"form"},"end":{"kind":"box","id":"ok"},"label":"submit"}},
     {"op":"layout","mode":"flow","direction":"LR"}
   ]
   JSON`;

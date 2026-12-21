@@ -6,7 +6,6 @@ export interface ExternalTouch {
   readonly exists: boolean;
 }
 
-/** `undefined` while the WS stream is not a trustworthy baseline (before resync). */
 export type ExternalChanges = ReadonlyMap<string, ExternalTouch> | undefined;
 
 export interface ExternalChangeSummary {

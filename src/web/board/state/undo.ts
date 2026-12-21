@@ -1,5 +1,6 @@
 import {
   applyOperations,
+  connectorBoxIds,
   getBoardLabels,
   getBoardProperties,
   getElement,
@@ -129,8 +130,7 @@ function isTypeChangeBlockedByThirdParty(
   return Object.values(workingElements).some((other) => {
     if (other.id === id || uncontestedPureDeleteIds.has(other.id)) return false;
     if (getElement(toElements, other.id)) return false;
-    const dependsAsConnector =
-      other.type === 'connector' && (other.fromId === id || other.toId === id);
+    const dependsAsConnector = other.type === 'connector' && connectorBoxIds(other).includes(id);
     const dependsAsChild = fromEl.type === 'section' && other.sectionId === id;
     return dependsAsConnector || dependsAsChild;
   });
@@ -256,12 +256,10 @@ function pruneRetainedDeleteDependencies(
   let changed = false;
   for (const element of Object.values(workingElements)) {
     if (candidateDeleteIds.has(element.id)) continue;
-    if (element.type === 'connector') {
-      if (element.fromId && candidateDeleteIds.delete(element.fromId)) changed = true;
-      if (element.toId && candidateDeleteIds.delete(element.toId)) changed = true;
-    }
-    if (element.sectionId && candidateDeleteIds.delete(element.sectionId)) {
-      changed = true;
+    const deps = element.type === 'connector' ? connectorBoxIds(element) : [];
+    if (element.sectionId) deps.push(element.sectionId);
+    for (const depId of deps) {
+      if (candidateDeleteIds.delete(depId)) changed = true;
     }
   }
   return changed;

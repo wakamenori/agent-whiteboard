@@ -1,4 +1,5 @@
 import {
+  plainText,
   applyBoardMetaPatch,
   applyOperations,
   getBoardRevision,
@@ -40,16 +41,28 @@ export interface PendingTravelItem {
 
 export type PendingItem = PendingCommitItem | PendingTravelItem;
 
-/** Recover only authored text. Undo and echoed writes already have a server copy. */
-export function unsavedText(item?: PendingItem): string[] {
-  if (item?.kind !== 'commit' || item.echoed || !Array.isArray(item.change)) return [];
-  return item.change.flatMap((operation) => {
-    if (operation.op === 'update') {
-      const { text, title, label } = operation.patch;
-      return (text ?? title ?? label) || [];
+export function unsavedText({
+  pending,
+  editingCommitEntryId,
+}: {
+  pending: readonly PendingItem[];
+  editingCommitEntryId?: string;
+}): string[] {
+  const item = pending[0];
+  if (
+    item?.kind !== 'commit' ||
+    item.echoed ||
+    !Array.isArray(item.change) ||
+    (item.entryId && item.entryId === editingCommitEntryId)
+  )
+    return [];
+  return item.change.flatMap((op) => {
+    if (op.op === 'update') {
+      const { text, title, label } = op.patch;
+      return (text !== undefined ? plainText(text) : (title ?? label)) || [];
     }
-    if (operation.op === 'upsert' && 'text' in operation.element)
-      return operation.element.text || [];
+    if (op.op === 'upsert' && 'text' in op.element && op.element.text)
+      return plainText(op.element.text) || [];
     return [];
   });
 }

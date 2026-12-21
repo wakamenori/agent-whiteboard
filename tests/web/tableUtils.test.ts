@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { applyOperations, createBoardDocument, getBoardProperties, isCard } from '../../src/shared';
 import { parsePropertyInput } from '../../src/web/board/state/card';
 import type { PropertyDefinition } from '../../src/shared';
-import { createTableState, pruneTableState } from '../../src/web/board/table/TableView';
+import { createTableState, pruneTableState } from '../../src/web/board/table/tableState';
 import {
   anchorRowIndex,
   filterCardsByLabels,
@@ -76,7 +76,15 @@ describe('sortCards', () => {
         properties: { size: 0.5, tag: 'Alpha' },
       },
     },
-    { op: 'upsert', element: { type: 'connector', id: 'link', fromId: 'b', toId: 'c' } },
+    {
+      op: 'upsert',
+      element: {
+        type: 'connector',
+        id: 'link',
+        start: { kind: 'box', id: 'b' },
+        end: { kind: 'box', id: 'c' },
+      },
+    },
   ]);
   const cards = Object.values(board.elements).filter(isCard);
   const definitions = getBoardProperties(board);

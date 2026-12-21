@@ -1,5 +1,6 @@
 import {
   getSectionTitle,
+  plainText,
   propertyValue,
   type BoardElements,
   type CardElement,
@@ -38,7 +39,7 @@ export function sortCards(
     }
   }
   const value = (card: CardElement) => {
-    if (key === 'text') return card.text;
+    if (key === 'text') return plainText(card.text);
     if (key === 'section') return getSectionTitle(card, elements);
     if (key === 'labels') return labelNames.get(card.id);
     return property && propertyValue(card, property.id);
@@ -79,10 +80,8 @@ export function pruneSort(sort: CardSort | null, definitions: PropertyDefinition
   return definitions.some((property) => 'prop:' + property.id === sort.key) ? sort : null;
 }
 
-/** The top visible row, by card id so reordered or duplicate-named rows restore to the same card. */
 export type ScrollAnchor = { id: string; index: number; offset: number; left: number };
 
-/** The anchored card's row while it is listed, otherwise the row now at its index; -1 when empty. */
 export function anchorRowIndex(anchor: ScrollAnchor, ids: readonly string[]) {
   const index = ids.indexOf(anchor.id);
   return index >= 0 ? index : Math.min(anchor.index, ids.length - 1);

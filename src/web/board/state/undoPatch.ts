@@ -8,12 +8,12 @@ import {
   type BoardElements,
   type CardElement,
   type CardPropertiesPatch,
+  type ConnectorEndpoint,
   type ElementPatch,
   type LabelDefinition,
   type PropertyDefinition,
 } from '../../../shared';
 import {
-  canRestoreField,
   deepEqual,
   isValidConnectorEndpoint,
   normalizeScalarField,
@@ -93,13 +93,38 @@ function applyCardLabelsPatch(
   if (removed.length > 0) patch.removeLabelIds = removed;
 }
 
-function canRestoreReference(element: BoardElement, field: string, elements: BoardElements) {
-  if (element.type !== 'connector') return true;
-  if (field === 'fromId' || field === 'fromAnchor')
-    return isValidConnectorEndpoint(elements, element.fromId);
-  if (field === 'toId' || field === 'toAnchor')
-    return isValidConnectorEndpoint(elements, element.toId);
-  return true;
+const SKIPPED_SCALAR_FIELDS = new Set(['id', 'type', 'properties', 'labelIds']);
+
+function assignScalarPatchField(
+  patch: ElementPatch,
+  field: string,
+  toVal: unknown,
+  elementId: string,
+  liveWorking: BoardElement,
+  toElements: BoardElements,
+  workingElements: BoardElements,
+): void {
+  if (field === 'sectionId') {
+    const desiredSectionId = resolveSurvivingSectionId(
+      (toVal as string | null) ?? null,
+      toElements,
+      workingElements,
+      elementId,
+    );
+    if (!deepEqual(normalizeScalarField(liveWorking, 'sectionId'), desiredSectionId)) {
+      patch.sectionId = desiredSectionId;
+    }
+    return;
+  }
+  if (field === 'start' || field === 'end') {
+    if (isValidConnectorEndpoint(workingElements, toVal as ConnectorEndpoint)) {
+      Object.assign(patch, { [field]: toVal });
+    }
+    return;
+  }
+  if (toVal !== undefined || field === 'borderColor') {
+    Object.assign(patch, { [field]: toVal });
+  }
 }
 
 function applyScalarFieldDiffs(
@@ -113,30 +138,29 @@ function applyScalarFieldDiffs(
   workingElements: BoardElements,
 ): void {
   for (const field of new Set([...Object.keys(old), ...Object.keys(element)])) {
-    if (field === 'id' || field === 'type' || field === 'properties' || field === 'labelIds') {
-      continue;
-    }
+    if (SKIPPED_SCALAR_FIELDS.has(field)) continue;
     const oldVal = normalizeScalarField(old, field);
     const toVal = normalizeScalarField(element, field);
     if (deepEqual(oldVal, toVal) || deepEqual(normalizeScalarField(liveWorking, field), toVal)) {
       continue;
     }
-    if (!canRestoreField(field, liveBeforeBatch, projectedOld)) {
+    if (
+      !deepEqual(
+        normalizeScalarField(liveBeforeBatch, field),
+        normalizeScalarField(projectedOld, field),
+      )
+    ) {
       continue;
     }
-    if (field === 'sectionId') {
-      const desiredSectionId = resolveSurvivingSectionId(
-        (toVal as string | null) ?? null,
-        toElements,
-        workingElements,
-        element.id,
-      );
-      if (!deepEqual(normalizeScalarField(liveWorking, 'sectionId'), desiredSectionId)) {
-        patch.sectionId = desiredSectionId;
-      }
-    } else if (canRestoreReference(element, field, workingElements)) {
-      Object.assign(patch, { [field]: toVal });
-    }
+    assignScalarPatchField(
+      patch,
+      field,
+      toVal,
+      element.id,
+      liveWorking,
+      toElements,
+      workingElements,
+    );
   }
 }
 
@@ -165,6 +189,26 @@ function pinBoxContentSize(
     patch.width = deepEqual(liveBeforeBatch.width, projectedOld.width)
       ? element.width
       : liveWorking.width;
+  }
+}
+
+function protectConflictedTextSize(
+  patch: ElementPatch,
+  old: BoardElement,
+  element: BoardElement,
+  liveWorking: BoardElement,
+): void {
+  if (!isBox(liveWorking) || patch.text !== undefined) return;
+  const actionChangedText = !deepEqual(
+    normalizeScalarField(old, 'text'),
+    normalizeScalarField(element, 'text'),
+  );
+  if (!actionChangedText) return;
+  if (typeof patch.height === 'number' && patch.height < liveWorking.height) {
+    delete patch.height;
+  }
+  if (typeof patch.width === 'number' && patch.width < liveWorking.width) {
+    delete patch.width;
   }
 }
 
@@ -239,6 +283,7 @@ export function buildSurvivingElementPatch(
     ctx.to.elements,
     working.elements,
   );
+  protectConflictedTextSize(patch, old, element, liveWorking);
   pinRestoredGeometry(patch, element, liveBeforeBatch, liveWorking, projectedOld);
   return patch;
 }

@@ -1,14 +1,28 @@
 import { createEffect, createSignal, onSettled, Show } from 'solid-js';
-import { getElement, isCard, type ColorToken, type BoardDocument } from '../../shared';
+import { getElement, isCard, type BoardDocument, type ColorToken, type Rect } from '../../shared';
 import { navigate } from '../ui/api';
 import { BoardForm } from '../ui/BoardForm';
 import { matchHistoryShortcut } from '../ui/editKey';
 import { Icon } from '../ui/icons';
+import { createLazyView } from '../ui/LazyMount';
 import { Canvas } from './canvas/Canvas';
 import { CardInspector } from './canvas/CardInspector';
-import { createViewport, type Viewport } from './canvas/viewport';
+import { createViewport, parseCaptureRect, type Viewport } from './canvas/viewport';
 import { createSession, type Session } from './session';
-import { createTableState, TableView } from './table/TableView';
+import { createTableState } from './table/tableState';
+
+const TableView = createLazyView(() => import('./table/TableView').then((m) => m.TableView));
+
+function scheduleCaptureReady(isActive: () => boolean): void {
+  const ready = document.fonts ? document.fonts.ready : Promise.resolve();
+  void ready.then(() => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (isActive()) document.documentElement.dataset.wbCapture = 'ready';
+      });
+    });
+  });
+}
 
 function BoardTopbar(props: {
   doc: () => BoardDocument;
@@ -141,18 +155,13 @@ function createLocks(session: Session) {
   }
   return { locked, toggleLock };
 }
-export function Board(props: { id: string }) {
-  const [stickyColor, setStickyColor] = createSignal<ColorToken>('yellow');
-  const viewport = createViewport();
-  const tableState = createTableState();
-  const [recovery, setRecovery] = createSignal<string[]>([]);
-  const recover = (value: string) => setRecovery((rows) => [...rows, value]);
-  const session = createSession(props.id, recover);
-  const { locked, toggleLock } = createLocks(session);
-  const [table, setTable] = createSignal(false);
-  const [renaming, setRenaming] = createSignal(false);
-  const [copied, setCopied] = createSignal(false);
-  let timer: number;
+
+function followBoard(
+  session: Session,
+  viewport: Viewport,
+  captureRect: Rect | undefined,
+  alive: () => boolean,
+) {
   let initial = true;
   createEffect(
     () => session.board(),
@@ -160,12 +169,76 @@ export function Board(props: { id: string }) {
       if (!doc) return;
       document.title =
         (doc.project ? '[' + doc.project + '] ' : '') + doc.title + ' - agent-whiteboard';
+      if (captureRect) {
+        viewport.fitRect(captureRect);
+        if (initial) {
+          initial = false;
+          scheduleCaptureReady(alive);
+        }
+        return;
+      }
       if (initial) {
         viewport.fit(doc.elements);
         initial = false;
       }
     },
   );
+  createEffect(
+    () => session.error(),
+    (err) => {
+      if (!captureRect || !err) return;
+      document.documentElement.dataset.wbCapture = 'error';
+      document.documentElement.dataset.wbCaptureError = err;
+    },
+  );
+}
+
+function BoardNotices(props: {
+  session: Session;
+  recovery: () => string[];
+  clearRecovery: () => void;
+}) {
+  return (
+    <>
+      <Show when={props.recovery().length}>
+        <div class="panel recovered" role="alert">
+          <strong>Couldn’t save this edit. Copy your text before closing.</strong>
+          <textarea
+            readonly
+            aria-label="Unsaved text"
+            value={props.recovery().join('\n\n')}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <button onClick={() => props.clearRecovery()}>Dismiss</button>
+        </div>
+      </Show>
+      <Show when={props.session.error()}>
+        <div role="alert" class="panel toast">
+          {props.session.error()}
+          <button aria-label="Dismiss" onClick={() => props.session.setError('')}>
+            <Icon name="close" />
+          </button>
+        </div>
+      </Show>
+    </>
+  );
+}
+
+export function Board(props: { id: string }) {
+  const captureRect = parseCaptureRect(location.search);
+  const [stickyColor, setStickyColor] = createSignal<ColorToken>('yellow');
+  const viewport = createViewport();
+  const tableState = createTableState();
+  const [recovery, setRecovery] = createSignal<string[]>([]);
+  const recover = (value: string) => setRecovery((rows) => [...rows, value]);
+  const session = createSession(props.id, { live: !captureRect, recover });
+  const { locked, toggleLock } = createLocks(session);
+  const [table, setTable] = createSignal(false);
+  const [renaming, setRenaming] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
+  let timer: number;
+  let alive = true;
+  followBoard(session, viewport, captureRect, () => alive);
   function showOnCanvas(id: string) {
     const item = getElement(session.board()?.elements ?? {}, id);
     if (!item || !isCard(item)) {
@@ -188,16 +261,26 @@ export function Board(props: { id: string }) {
   }
   onSettled(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (!session.board()) return;
+      if (captureRect || !session.board()) return;
       const matched = matchHistoryShortcut(event);
       if (!matched) return;
       event.preventDefault();
       session.travel(matched.redo);
     }
+    function onResize() {
+      if (captureRect) viewport.fitRect(captureRect);
+    }
     window.addEventListener('keydown', onKeyDown);
+    if (captureRect) window.addEventListener('resize', onResize);
     return () => {
+      alive = false;
       window.clearTimeout(timer);
       window.removeEventListener('keydown', onKeyDown);
+      if (captureRect) {
+        window.removeEventListener('resize', onResize);
+        delete document.documentElement.dataset.wbCapture;
+        delete document.documentElement.dataset.wbCaptureError;
+      }
     };
   });
 
@@ -206,13 +289,15 @@ export function Board(props: { id: string }) {
       <Show
         when={session.board()}
         fallback={
-          <div class="empty">
-            <button onClick={() => navigate('/')}>
-              <Icon name="back" />
-              Boards
-            </button>
-            {!session.error() && 'Loading board…'}
-          </div>
+          <Show when={!captureRect}>
+            <div class="empty">
+              <button onClick={() => navigate('/')}>
+                <Icon name="back" />
+                Boards
+              </button>
+              {!session.error() && 'Loading board…'}
+            </div>
+          </Show>
         }
       >
         {(doc) => (
@@ -237,49 +322,37 @@ export function Board(props: { id: string }) {
                 viewport={viewport}
                 locked={locked}
                 toggleLock={toggleLock}
+                capture={Boolean(captureRect)}
               />
-              <CardInspector board={doc} session={session} />
+              <Show when={!captureRect}>
+                <CardInspector board={doc} session={session} />
+              </Show>
             </Show>
-            <BoardTopbar
-              doc={doc}
-              session={session}
-              viewport={viewport}
-              table={table}
-              setTable={setTable}
-              copied={copied}
-              onRename={() => setRenaming(true)}
-              onCopy={copy}
-            />
-            <Show when={renaming()}>
-              <BoardForm
-                title={doc().title}
-                project={doc().project}
-                onClose={() => setRenaming(false)}
-                onSave={async (title, project) => session.rename(title, project)}
+            <Show when={!captureRect}>
+              <BoardTopbar
+                doc={doc}
+                session={session}
+                viewport={viewport}
+                table={table}
+                setTable={setTable}
+                copied={copied}
+                onRename={() => setRenaming(true)}
+                onCopy={copy}
               />
+              <Show when={renaming()}>
+                <BoardForm
+                  title={doc().title}
+                  project={doc().project}
+                  onClose={() => setRenaming(false)}
+                  onSave={async (title, project) => session.rename(title, project)}
+                />
+              </Show>
             </Show>
           </>
         )}
       </Show>
-      <Show when={recovery().length}>
-        <div class="panel recovered" role="alert">
-          <strong>Couldn’t save this edit. Copy your text before closing.</strong>
-          <textarea
-            readonly
-            aria-label="Unsaved text"
-            value={recovery().join('\n\n')}
-            onFocus={(e) => e.currentTarget.select()}
-          />
-          <button onClick={() => setRecovery([])}>Dismiss</button>
-        </div>
-      </Show>
-      <Show when={session.error()}>
-        <div role="alert" class="panel toast">
-          {session.error()}
-          <button aria-label="Dismiss" onClick={() => session.setError('')}>
-            <Icon name="close" />
-          </button>
-        </div>
+      <Show when={!captureRect}>
+        <BoardNotices session={session} recovery={recovery} clearRecovery={() => setRecovery([])} />
       </Show>
     </main>
   );

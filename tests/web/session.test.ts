@@ -11,6 +11,7 @@ import {
   getBoardRevision,
   isCard,
   propertyValue,
+  richTextEqual,
   type BoardDocument,
   type BoardElement,
   type BoardOperation,
@@ -21,17 +22,42 @@ import { metadataDiff, restore } from '../../src/web/board/state/undo';
 import { editKey, matchHistoryShortcut } from '../../src/web/ui/editKey';
 import { runSeededSteps, stepSeedArb } from '../shared/propertyGenerators';
 
+import { unsavedText } from '../../src/web/board/state/sync';
+
+it('recovers text from failed creations and labels but leaves rich edit recovery to the editor', () => {
+  const change: BoardOperation[] = [
+    {
+      op: 'upsert',
+      element: {
+        type: 'sticky',
+        text: [{ runs: [{ text: 'Draft', bold: true }] }],
+      },
+    },
+    { op: 'update', id: 'edge', patch: { label: 'link' } },
+  ];
+  const first = { kind: 'commit' as const, change, entryId: 'write' };
+  expect(unsavedText({ pending: [first] })).toEqual(['Draft', 'link']);
+  expect(unsavedText({ pending: [first], editingCommitEntryId: 'write' })).toEqual([]);
+  expect(unsavedText({ pending: [{ ...first, echoed: true }] })).toEqual([]);
+});
+
 function normalizeElementsForComparison(
   elements: BoardDocument['elements'],
 ): Record<string, BoardElement> {
   const normalized: Record<string, BoardElement> = {};
   for (const [id, el] of Object.entries(elements)) {
-    if (el.type === 'connector' && el.label === '') {
-      const { label: _empty, ...rest } = el;
-      normalized[id] = { ...rest, sectionId: el.sectionId ?? null };
-    } else {
-      normalized[id] = { ...el, sectionId: el.sectionId ?? null };
+    const copy: Record<string, unknown> = { ...el, sectionId: el.sectionId ?? null };
+    if (el.type === 'connector' && !el.label) delete copy.label;
+    if (el.type === 'shape') {
+      if (el.fillStyle === 'solid') delete copy.fillStyle;
+      if (el.borderStyle === 'solid') delete copy.borderStyle;
     }
+    if (el.type === 'sticky' || el.type === 'shape') {
+      if (el.textAlign === 'center') delete copy.textAlign;
+      if (el.fontSize === 'md') delete copy.fontSize;
+    }
+    if (el.type === 'text' && el.textAlign === 'left') delete copy.textAlign;
+    normalized[id] = copy as BoardElement;
   }
   return normalized;
 }
@@ -46,6 +72,37 @@ describe('property undo and redo', () => {
     },
     { op: 'upsert', element: { id: 'b', type: 'shape', properties: { size: -1.5 } } },
   ]);
+
+  it('undoes and redoes a bend and port change independently of concurrent edits', () => {
+    const original = applyOperations(board, [
+      {
+        op: 'upsert',
+        element: {
+          id: 'edge',
+          type: 'connector',
+          start: { kind: 'box', id: 'a', side: 'right' },
+          end: { kind: 'box', id: 'b' },
+        },
+      },
+    ]).board;
+    const bend = { x: 5, y: 300 };
+    const start = { kind: 'box' as const, id: 'a', side: 'right' as const, offset: 0.7 };
+    const edited = applyOperations(original, [
+      { op: 'update', id: 'edge', patch: { waypoint: bend, start } },
+    ]).board;
+    const remote = applyOperations(edited, [
+      { op: 'update', id: 'edge', patch: { label: 'external' } },
+    ]).board;
+    const undone = applyOperations(remote, restore(edited, original, remote)).board;
+    expect(undone.elements.edge).toEqual({ ...original.elements.edge, label: 'external' });
+    const redone = applyOperations(undone, restore(original, edited, undone)).board;
+    expect(redone.elements.edge).toEqual(remote.elements.edge);
+    const newer = applyOperations(remote, [
+      { op: 'update', id: 'edge', patch: { waypoint: { x: 1, y: 2 } } },
+    ]).board;
+    const kept = applyOperations(newer, restore(edited, original, newer)).board;
+    expect(kept.elements.edge).toMatchObject({ waypoint: { x: 1, y: 2 }, label: 'external' });
+  });
 
   it('restores a deleted definition before its values and can redo the deletion', () => {
     const deleted = applyOperations(board, [{ op: 'deleteProperty', id: 'size' }]).board;
@@ -184,6 +241,73 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
     });
   });
 
+  it('does not shrink box height or width when text restoration is skipped due to concurrent remote text edit', () => {
+    const before = applyOperations(createBoardDocument({ title: 'NoClip' }), [
+      {
+        op: 'upsert',
+        element: { id: 'card', type: 'sticky', text: 'Short', x: 0, y: 0, width: 160, height: 120 },
+      },
+      {
+        op: 'upsert',
+        element: { id: 'lbl', type: 'text', text: 'Hi', x: 0, y: 200, width: 80, height: 32 },
+      },
+    ]).board;
+
+    // User expands text (auto-grows sticky height and text width/height)
+    const after = applyOperations(before, [
+      {
+        op: 'update',
+        id: 'card',
+        patch: {
+          text: 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8',
+        },
+      },
+      {
+        op: 'update',
+        id: 'lbl',
+        patch: {
+          text: 'A much wider text label that expands the standalone text width',
+        },
+      },
+    ]).board;
+    const afterCard = after.elements.card!;
+    const afterLbl = after.elements.lbl!;
+    expect('height' in afterCard && afterCard.height).toBeGreaterThan(120);
+    expect('width' in afterLbl && afterLbl.width).toBeGreaterThan(80);
+
+    // Remote actor edits text to another long string of the exact same box size
+    const live = applyOperations(after, [
+      {
+        op: 'update',
+        id: 'card',
+        patch: {
+          text: 'Agent 1\nAgent 2\nAgent 3\nAgent 4\nAgent 5\nAgent 6\nAgent 7\nAgent 8',
+          height: 'height' in afterCard ? afterCard.height : 240,
+        },
+      },
+      {
+        op: 'update',
+        id: 'lbl',
+        patch: {
+          text: 'Agent replacement label keeping the expanded standalone text width',
+          width: 'width' in afterLbl ? afterLbl.width : 300,
+          height: 'height' in afterLbl ? afterLbl.height : 32,
+        },
+      },
+    ]).board;
+
+    const ops = BoardOperationSchema.array().parse(restore(after, before, live));
+    const merged = applyOperations(live, ops).board;
+    expect(merged.elements.card).toMatchObject({
+      text: 'Agent 1\nAgent 2\nAgent 3\nAgent 4\nAgent 5\nAgent 6\nAgent 7\nAgent 8',
+      height: 'height' in afterCard ? afterCard.height : 240,
+    });
+    expect(merged.elements.lbl).toMatchObject({
+      text: 'Agent replacement label keeping the expanded standalone text width',
+      width: 'width' in afterLbl ? afterLbl.width : 300,
+    });
+  });
+
   it('does not delete a user-created node if an agent concurrently edited it or attached a connector', () => {
     const before = applyOperations(createBoardDocument({ title: 'Board' }), [
       { op: 'upsert', element: { id: 'anchor', type: 'shape', text: 'Anchor' } },
@@ -192,7 +316,15 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
       { op: 'upsert', element: { id: 'n1', type: 'sticky', text: 'Draft' } },
     ]).board;
     const liveWithConnector = applyOperations(after, [
-      { op: 'upsert', element: { id: 'c_agent', type: 'connector', fromId: 'anchor', toId: 'n1' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'c_agent',
+          type: 'connector',
+          start: { kind: 'box', id: 'anchor' },
+          end: { kind: 'box', id: 'n1' },
+        },
+      },
     ]).board;
 
     const merged = applyOperations(
@@ -268,16 +400,27 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
     const before = applyOperations(createBoardDocument({ title: 'Repoint' }), [
       { op: 'upsert', element: { id: 'a', type: 'shape', text: 'A' } },
       { op: 'upsert', element: { id: 'b', type: 'shape', text: 'B' } },
-      { op: 'upsert', element: { id: 'c', type: 'connector', fromId: 'a', toId: 'b' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'c',
+          type: 'connector',
+          start: { kind: 'box', id: 'a' },
+          end: { kind: 'box', id: 'b' },
+        },
+      },
     ]).board;
     const after = applyOperations(before, [
       { op: 'upsert', element: { id: 'n1', type: 'sticky', text: 'New target' } },
-      { op: 'update', id: 'c', patch: { toId: 'n1' } },
+      { op: 'update', id: 'c', patch: { end: { kind: 'box', id: 'n1' } } },
     ]).board;
 
     const undone = applyOperations(after, restore(after, before, after)).board;
     expect(undone.elements.n1).toBeUndefined();
-    expect(undone.elements.c).toMatchObject({ fromId: 'a', toId: 'b' });
+    expect(undone.elements.c).toMatchObject({
+      start: { kind: 'box', id: 'a' },
+      end: { kind: 'box', id: 'b' },
+    });
   });
 
   it('restores same-ID type replacements and property type redefinitions in a single batch', () => {
@@ -288,7 +431,15 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
         element: { id: 'e1', type: 'shape', text: 'Box', properties: { p1: 42 } },
       },
       { op: 'upsert', element: { id: 'e2', type: 'sticky', text: 'Peer' } },
-      { op: 'upsert', element: { id: 'c1', type: 'connector', fromId: 'e1', toId: 'e2' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'c1',
+          type: 'connector',
+          start: { kind: 'box', id: 'e1' },
+          end: { kind: 'box', id: 'e2' },
+        },
+      },
     ]).board;
 
     const after = applyOperations(before, [
@@ -323,7 +474,15 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
       { op: 'delete', id: 'x' },
       { op: 'delete', id: 'y' },
       { op: 'upsert', element: { id: 'y', type: 'shape', text: 'Replaced Y' } },
-      { op: 'upsert', element: { id: 'x', type: 'connector', fromId: 'y', toId: 'z' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'x',
+          type: 'connector',
+          start: { kind: 'box', id: 'y' },
+          end: { kind: 'box', id: 'z' },
+        },
+      },
     ]).board;
     const swapUndone = applyOperations(
       swapAfter,
@@ -537,8 +696,8 @@ describe('3-way non-destructive concurrent undo (restore & metadataDiff)', () =>
             'text' in currentEl &&
             'text' in afterEl &&
             'text' in mergedEl &&
-            currentEl.text !== afterEl.text &&
-            mergedEl.text !== currentEl.text
+            !richTextEqual(currentEl.text, afterEl.text) &&
+            !richTextEqual(mergedEl.text, currentEl.text)
           ) {
             violations.push(`text overwritten on ${id}`);
           }
@@ -1208,11 +1367,10 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
       return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
     });
 
-    const recovered: string[] = [];
     let dispose!: () => void;
     const session = createRoot((d) => {
       dispose = d;
-      return createSession(serverBoard.id, (value) => recovered.push(value));
+      return createSession(serverBoard.id);
     });
     onTestFinished(() => dispose());
     flush();
@@ -1229,7 +1387,6 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     for (let i = 0; i < 80 && !session.error(); i++) await sleep(10);
     await sleep(30);
 
-    expect(recovered).toEqual(['Will fail']);
     expect(serverBoard.project).toBe('b');
     expect(session.board()?.project).toBe('b');
     dispose();
@@ -2242,6 +2399,90 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(bootSession.board()?.title).toBe('Synced Before Subscribe');
     expect(bootSession.error()).toBe('');
     disposeBoot();
+  });
+
+  it('tracks board editing session through WS remote conflict, HTTP save failure recovery, and successful commit', async () => {
+    let serverBoard: BoardDocument = applyOperations(
+      createBoardDocument({ title: 'Edit Session' }),
+      [{ op: 'upsert', element: { id: 's1', type: 'sticky', text: 'Original', color: 'yellow' } }],
+    ).board;
+    let failNextPost = false;
+
+    const { sockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'POST') {
+        if (failNextPost) {
+          failNextPost = false;
+          return new Response(JSON.stringify({ error: 'Temporary write failure' }), {
+            status: 500,
+          });
+        }
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as { operations: BoardOperation[] };
+        const applied = applyOperations(serverBoard, body.operations);
+        serverBoard = applied.board;
+        return new Response(JSON.stringify(applied), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
+    });
+
+    let dispose!: () => void;
+    const session = createRoot((d) => {
+      dispose = d;
+      return createSession(serverBoard.id);
+    });
+    onTestFinished(() => dispose());
+    flush();
+
+    for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+    sockets[0]?.onopen?.();
+
+    expect(session.startEdit('s1', 'canvas')).toBe(true);
+    session.updateEditDraft([{ runs: [{ text: 'Local rich draft', bold: true }] }]);
+
+    // Remote non-text color update does not mark conflict
+    serverBoard = applyOperations(serverBoard, [
+      { op: 'update', id: 's1', patch: { color: 'blue' } },
+    ]).board;
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: serverBoard }),
+    });
+    expect(session.editing()).toMatchObject({
+      status: 'active',
+      draftText: [{ runs: [{ text: 'Local rich draft', bold: true }] }],
+    });
+    expect(session.editing()).not.toHaveProperty('remoteConflictText');
+
+    // Remote text update flags conflict while preserving local draft
+    serverBoard = applyOperations(serverBoard, [
+      { op: 'update', id: 's1', patch: { text: 'CLI edit' } },
+    ]).board;
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({ type: 'board:updated', board: serverBoard }),
+    });
+    expect(session.editing()).toMatchObject({
+      status: 'active',
+      remoteConflictText: 'CLI edit',
+      draftText: [{ runs: [{ text: 'Local rich draft', bold: true }] }],
+    });
+
+    // Failed commit restores active draft with saveError
+    failNextPost = true;
+    expect(session.commitEdit()).toBe(true);
+    for (let i = 0; i < 50 && session.editing().status === 'committing'; i++) await sleep(10);
+    expect(session.editing()).toMatchObject({
+      status: 'active',
+      draftText: [{ runs: [{ text: 'Local rich draft', bold: true }] }],
+      remoteConflictText: 'CLI edit',
+      saveError: 'Temporary write failure',
+    });
+
+    // Retry succeeds and settles to idle
+    expect(session.commitEdit()).toBe(true);
+    for (let i = 0; i < 50 && session.editing().status !== 'idle'; i++) await sleep(10);
+    expect(session.editing()).toEqual({ status: 'idle' });
+    expect(serverBoard.elements.s1).toMatchObject({
+      text: [{ runs: [{ text: 'Local rich draft', bold: true }] }],
+    });
   });
 
   it('exposes external changes without own echoes, dismisses them, and discards them on disconnect', async () => {

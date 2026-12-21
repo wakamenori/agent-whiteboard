@@ -57,11 +57,15 @@ function commit(doc: BoardDocument, next: TidyGrid, locked = NONE): BoardDocumen
   return apply(doc, change.operations);
 }
 
-// Six cards laid out by the existing Grid button, one with a connector to keep.
 const tidied = apply(
   board(...ids.map((id, index) => sticky(id, { x: 300 + index * 37, y: 200 - index * 11 })), {
     op: 'upsert',
-    element: { type: 'connector', id: 'ae', fromId: 'a', toId: 'e' },
+    element: {
+      type: 'connector',
+      id: 'ae',
+      start: { kind: 'box', id: 'a' },
+      end: { kind: 'box', id: 'e' },
+    },
   }),
   [{ op: 'layout', mode: 'grid', elementIds: ids }],
 );
@@ -142,6 +146,40 @@ describe('tidyChange', () => {
     const undoSwap = apply(swapped, restore(swapped, wider, swapped));
     const undoGap = apply(undoSwap, restore(wider, tidied, undoSwap));
     expect(undoGap.elements).toEqual(tidied.elements);
+  });
+
+  it('keeps free ends and the bend aligned when swapping a frame with another cell', () => {
+    const nested = apply(
+      board(
+        { op: 'upsert', element: { type: 'section', id: 'frame', title: 'Frame', x: 0, y: 0 } },
+        sticky('a'),
+        {
+          op: 'upsert',
+          element: {
+            id: 'line',
+            type: 'connector',
+            sectionId: 'frame',
+            start: { kind: 'point', x: 20, y: 10 },
+            end: { kind: 'point', x: 100, y: 80 },
+            waypoint: { x: 48, y: 60 },
+          },
+        },
+      ),
+      [{ op: 'layout', mode: 'grid', elementIds: ['frame', 'a'], gap: 24 }],
+    );
+    const before = grid(nested, ['frame', 'a']);
+    const change = tidyChange(nested, swapCells(before, 0, 1), NONE);
+    if (change.kind !== 'apply') throw new Error('blocked');
+    const after = apply(nested, change.operations);
+    expect(boxOf(after, 'frame').x).not.toBe(boxOf(nested, 'frame').x);
+    expect(after.elements.line).toEqual(change.preview.line);
+    const x = boxOf(after, 'frame').x;
+    expect(after.elements.line).toMatchObject({
+      start: { x: x + 20 },
+      end: { x: x + 100 },
+      waypoint: { x: x + 48 },
+    });
+    expect(apply(after, restore(after, nested, after)).elements.line).toEqual(nested.elements.line);
   });
 
   it('moves children with their section and grows the section around the grid', () => {

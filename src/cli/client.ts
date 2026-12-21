@@ -4,7 +4,12 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { z } from 'zod';
-import { ApiErrorResponseSchema, HealthResponseSchema } from '../shared/index';
+import {
+  ApiErrorResponseSchema,
+  BOARD_SCHEMA_VERSION,
+  HealthResponseSchema,
+  SCHEMA_VERSION_HEADER,
+} from '../shared/index';
 import {
   isProcessAlive,
   readServerInfo,
@@ -21,7 +26,11 @@ const START_TIMEOUT_MS = 5000;
 const POLL_INTERVAL_MS = 100;
 const HEALTH_TIMEOUT_MS = 2000;
 
-type ProbeStatus = 'whiteboard' | 'other' | 'down';
+type ProbeStatus =
+  | { kind: 'whiteboard' }
+  | { kind: 'incompatible'; schemaVersion?: unknown }
+  | { kind: 'other' }
+  | { kind: 'down' };
 
 export class ApiClient {
   private constructor(readonly baseUrl: string) {}
@@ -83,9 +92,16 @@ export class ApiClient {
     schema: S,
     body?: unknown,
   ): Promise<z.output<S>> {
+    const headers: Record<string, string> = {};
+    if (method !== 'GET' && method !== 'HEAD') {
+      headers[SCHEMA_VERSION_HEADER] = String(BOARD_SCHEMA_VERSION);
+    }
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+    }
     const response = await fetch(`${this.baseUrl}${pathname}`, {
       method,
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await response.text();
@@ -124,6 +140,22 @@ function describeRequest(method: string, pathname: string): string {
   return `${method} ${pathname}`;
 }
 
+function isMismatchedWhiteboardHealth(
+  value: unknown,
+): value is { ok: true; version: string; focusedBoardId: unknown; schemaVersion?: unknown } {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return record.ok === true && typeof record.version === 'string' && 'focusedBoardId' in record;
+}
+
+function incompatibleServerError(baseUrl: string, found: unknown): CliError {
+  const foundLabel =
+    typeof found === 'number' || typeof found === 'string' ? String(found) : '1 (legacy)';
+  return new CliError(
+    `incompatible whiteboard server at ${baseUrl} (expected schemaVersion ${BOARD_SCHEMA_VERSION}, got ${foundLabel}); restart the server with the matching wb version`,
+  );
+}
+
 async function probeServer(baseUrl: string): Promise<ProbeStatus> {
   let response: Response;
   try {
@@ -131,17 +163,24 @@ async function probeServer(baseUrl: string): Promise<ProbeStatus> {
       signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
     });
   } catch {
-    return 'down';
+    return { kind: 'down' };
   }
   const health: unknown = await response.json().catch(() => null);
-  return HealthResponseSchema.safeParse(health).success ? 'whiteboard' : 'other';
+  if (HealthResponseSchema.safeParse(health).success) return { kind: 'whiteboard' };
+  if (isMismatchedWhiteboardHealth(health)) {
+    return { kind: 'incompatible', schemaVersion: health.schemaVersion };
+  }
+  return { kind: 'other' };
 }
 
-/** Throws if something other than a whiteboard server answers, because starting one there cannot work. */
+/** Throws if something other than a compatible whiteboard server answers. */
 async function isFixedServerUp(baseUrl: string): Promise<boolean> {
   const status = await probeServer(baseUrl);
-  if (status === 'whiteboard') return true;
-  if (status === 'other') {
+  if (status.kind === 'whiteboard') return true;
+  if (status.kind === 'incompatible') {
+    throw incompatibleServerError(baseUrl, status.schemaVersion);
+  }
+  if (status.kind === 'other') {
     throw new CliError(`${baseUrl} is in use by something else; choose another port with WB_PORT`);
   }
   return false;
@@ -151,7 +190,12 @@ async function discoverRunningServer(dataDir: string): Promise<string | null> {
   const info = await readServerInfo(dataDir);
   if (!info || !isProcessAlive(info.pid)) return null;
   const baseUrl = info.url.replace(/\/+$/, '');
-  return (await probeServer(baseUrl)) === 'whiteboard' ? baseUrl : null;
+  const status = await probeServer(baseUrl);
+  if (status.kind === 'whiteboard') return baseUrl;
+  if (status.kind === 'incompatible') {
+    throw incompatibleServerError(baseUrl, status.schemaVersion);
+  }
+  return null;
 }
 
 async function startServer(

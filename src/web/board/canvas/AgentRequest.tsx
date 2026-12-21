@@ -156,10 +156,6 @@ export function AgentRequest(props: { boardId: string; ids: string[] }) {
         aria-haspopup="dialog"
         disabled={!count()}
         onClick={open}
-        onKeyDown={(event) => {
-          // Canvas shortcuts listen on window, where Enter edits the card and Space starts panning.
-          if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
-        }}
       >
         Ask agent
       </button>

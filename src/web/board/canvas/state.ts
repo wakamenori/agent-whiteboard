@@ -1,38 +1,42 @@
+import { currentWire, sameBox, snapPort, nearestPort, type Snap } from './connector';
+import { createQuickEditor } from './editor';
+import { planQuick, type QuickRequest } from './quick';
+import { touchesLockedFrame, wrapSelection } from './organize';
 import { createMemo, createSignal } from 'solid-js';
 import { nanoid } from 'nanoid';
 import {
   getElement,
-  isBox,
-  isCard,
+  connectorBoxIds,
   type BoardOperation,
   type ColorToken,
+  isBox,
+  isRichTextElement,
   type BoardDocument,
   type BoardElement,
   type BoardElements,
   type BoxElement,
+  type ConnectorEndpoint,
   type ElementPatch,
   type Point,
-  type Anchor,
   type ShapeKind,
 } from '../../../shared';
 import type { Session } from '../session';
-import { arrange, type Layout } from './actions';
-import { createEditor, quickRequest } from './editor';
-import { planQuick, type QuickRequest } from './quick';
-import { touchesLockedFrame, wrapSelection } from './organize';
-import { sameBox, currentWire, nearestPort, type Snap } from './connector';
-import { curve, getBox, resolveEdgeLabelPositions, type Rect } from './geometry';
 import {
   buildInsertedBoxOps,
-  linkIntent,
-  computeSelectionWorldBounds,
-  type Gesture,
-} from './gestures';
+  content,
+  arrange,
+  type Layout,
+  editableTextField,
+  resolveConnectorSectionId,
+} from './actions';
+import { getBox, resolveEdgeLabelPositions, routeConnectorEndpoints, type Rect } from './geometry';
+import { computeSelectionWorldBounds, type Gesture } from './gestures';
 import type { Tool } from './shortcuts';
 import type { Viewport } from './viewport';
 
 export interface CanvasProps {
   board: () => BoardDocument;
+  capture?: boolean;
   session: Session;
   viewport: Viewport;
   locked: () => ReadonlySet<string>;
@@ -75,9 +79,7 @@ function createCanvasSelection(props: CanvasProps, visible: () => BoardElements)
     const items = selected();
     const sections = new Set(items.filter((e) => e.type === 'section').map((e) => e.id));
     const count = Object.values(props.board().elements).filter(
-      (e) =>
-        e.type === 'connector' &&
-        ((e.fromId && sections.has(e.fromId)) || (e.toId && sections.has(e.toId))),
+      (e) => e.type === 'connector' && connectorBoxIds(e).some((id) => sections.has(id)),
     ).length;
     if (
       count &&
@@ -90,11 +92,7 @@ function createCanvasSelection(props: CanvasProps, visible: () => BoardElements)
   };
   const update = (patch: ElementPatch) => {
     const sticky = single()?.type === 'sticky';
-    if (
-      props.session.commit(selected().map((e) => ({ op: 'update', id: e.id, patch }))) &&
-      sticky &&
-      patch.color
-    )
+    if (commit(selected().map((e) => ({ op: 'update', id: e.id, patch }))) && sticky && patch.color)
       props.setStickyColor(patch.color);
   };
 
@@ -107,95 +105,73 @@ function createCanvasSelection(props: CanvasProps, visible: () => BoardElements)
   return { selected, single, selectionRect, remove, update, commit, layout };
 }
 
-function createLinkInput(
-  viewport: Viewport,
-  visible: () => BoardElements,
-  gesture: () => Gesture | undefined,
-) {
-  const [source, writeSource] = createSignal<string | null>();
-  const [origin, setOrigin] = createSignal<Anchor>();
+function createConnectorPreview(props: CanvasProps, gesture: () => Gesture | undefined) {
+  const viewport = props.viewport;
+  const elements = () => props.board().elements;
+  const [source, writeSource] = createSignal<ConnectorEndpoint>();
   const [cursor, writeCursor] = createSignal<Point>();
-  const [intent, setIntent] = createSignal<ReturnType<typeof linkIntent>>();
-  function setSource(id?: string | null, at?: Point, action?: Gesture) {
-    writeSource(id);
-    setIntent(undefined);
-    const box = getBox(visible(), id);
-    const side = action?.type === 'link' ? action.side : undefined;
-    setOrigin(
-      side ? { side, offset: 0.5 } : box && at ? nearestPort(box, at, viewport.view().zoom) : at,
+  const [candidate, setCandidate] = createSignal<Snap>();
+  const [dragged, setDragged] = createSignal(false);
+  function setSource(ep?: ConnectorEndpoint, at?: Point) {
+    const box = ep?.kind === 'box' ? getBox(elements(), ep.id) : undefined;
+    writeSource(
+      ep?.kind === 'box' && box && !ep.side && at
+        ? { ...ep, ...nearestPort(box, at, viewport.view().zoom) }
+        : ep,
     );
+    setCandidate(undefined);
+    setDragged(false);
     writeCursor(at);
   }
-  function setCursor(at?: Point) {
-    writeCursor(at);
-    const id = source();
-    if (id !== undefined && at)
-      setIntent(
-        linkIntent(
-          visible(),
-          id,
-          at,
-          viewport.screen(at),
-          viewport.view().zoom,
-          gesture(),
-          intent()?.snap,
-        ),
-      );
-  }
-  return { source, setSource, origin, cursor, setCursor, intent };
-}
-function createConnectorPreview(
-  viewport: Viewport,
-  visible: () => BoardElements,
-  gesture: () => Gesture | undefined,
-) {
-  const input = createLinkInput(viewport, visible, gesture);
-  const { source, cursor, intent, origin } = input;
-  const snap = createMemo((): Snap | undefined => {
-    const action = gesture();
-    if (action?.type === 'wire') {
-      const target = action.draft?.snap;
-      return target && sameBox(visible(), target.box) && getElement(visible(), action.line.id)
-        ? target
-        : undefined;
+  function setCursor(p?: Point) {
+    writeCursor(p);
+    const ep = source();
+    if (!ep || !p) return;
+    const g = gesture();
+    if (g?.type === 'link' && !dragged()) {
+      const current = viewport.screen(p);
+      if (Math.hypot(g.start.x - current.x, g.start.y - current.y) < 8) return;
+      setDragged(true);
     }
-    return intent()?.snap;
+    setCandidate(
+      snapPort(elements(), ep.kind === 'box' ? ep.id : null, p, viewport.view().zoom, candidate()),
+    );
+  }
+  const snap = createMemo(() => {
+    const g = gesture();
+    if (g?.type === 'wire') return currentWire(elements(), g) ? g.draft?.snap : undefined;
+    return candidate();
   });
   const snappedTarget = () => snap()?.box;
   const wire = createMemo(() => {
-    const start = origin();
-    const from =
-      start && 'x' in start ? { ...start, width: 0, height: 0 } : getBox(visible(), source());
-    const end = cursor();
-    if (!from || !end) return undefined;
-    const action = gesture();
-    if (action?.type === 'link' && action.side && !intent()?.dragged) return undefined;
-    const target = snappedTarget();
-    const to = target ?? { ...end, width: 0, height: 0 };
-    return curve(from, to, { fromAnchor: origin(), toAnchor: snap()?.port ?? end });
+    const from = source(),
+      end = cursor(),
+      target = snap();
+    if (!from || !end || (gesture()?.type === 'link' && !dragged())) return;
+    const to: ConnectorEndpoint = target
+      ? { kind: 'box', id: target.box.id, ...target.port }
+      : { kind: 'point', x: end.x, y: end.y };
+    return routeConnectorEndpoints(
+      elements(),
+      from,
+      to,
+      from.kind === 'point' && to.kind === 'point' ? 'straight' : 'curved',
+    );
   });
   const snapRect = createMemo(() => toScreenRect(viewport, snappedTarget()));
-
-  return {
-    ...input,
-    snap,
-    snappedTarget,
-    wire,
-    snapRect,
-  };
+  return { source, setSource, cursor, setCursor, snap, dragged, snappedTarget, wire, snapRect };
 }
 
 function createCanvasTools(
   props: CanvasProps,
-  visible: () => BoardElements,
-  setEditing: (element: BoardElement | undefined) => void,
-  selection: ReturnType<typeof createCanvasSelection>,
   gesture: () => Gesture | undefined,
+  selection: ReturnType<typeof createCanvasSelection>,
+  startEditing: (element: BoardElement | undefined) => void,
 ) {
   const elements = () => props.board().elements;
   const [tool, setTool] = createSignal<Tool>('select');
   const [kind, setKind] = createSignal<ShapeKind>('rounded');
-  const link = createConnectorPreview(props.viewport, visible, gesture);
+  const link = createConnectorPreview(props, gesture);
 
   function choose(next: Tool) {
     link.setSource(undefined);
@@ -210,34 +186,30 @@ function createCanvasTools(
     ) {
       choose('select');
       props.session.select([id]);
-      setEditing(getElement(elements(), id));
+      startEditing(getElement(elements(), id));
     }
   }
 
-  function connect(toId: string | null, at?: Point) {
-    const fromId = link.source();
-    if (fromId === undefined) return;
-    const box = getBox(elements(), toId);
+  function connect(start: ConnectorEndpoint, dest: ConnectorEndpoint) {
     const snap = link.snap();
-    if ((snap && !sameBox(elements(), snap.box)) || (fromId && !getBox(elements(), fromId))) {
-      props.session.setError('Target changed. Try again.');
+    if (
+      (snap && !sameBox(elements(), snap.box)) ||
+      (start.kind === 'box' && !getBox(elements(), start.id))
+    ) {
+      props.session.setError('Connection changed. Try again.');
       choose('select');
       return;
     }
-    const toAnchor =
-      snap?.port ?? (box && at ? nearestPort(box, at, props.viewport.view().zoom) : at);
-    if (fromId !== toId || fromId === null) {
+    const end = snap ? { kind: 'box' as const, id: snap.box.id, ...snap.port } : dest;
+
+    const self = start.kind === 'box' && end.kind === 'box' && start.id === end.id;
+    if (!self) {
       const id = 'connector_' + nanoid(10);
-      if (
-        props.session.commit([
-          {
-            op: 'upsert',
-            element: { id, type: 'connector', fromId, toId, fromAnchor: link.origin(), toAnchor },
-          },
-        ])
-      ) {
-        props.session.select([id]);
-      }
+      const sectionId = resolveConnectorSectionId(elements(), start, end);
+      const routing =
+        start.kind === 'point' && end.kind === 'point' ? ('straight' as const) : undefined;
+      const element = { id, type: 'connector' as const, start, end, sectionId, routing };
+      if (selection.commit([{ op: 'upsert', element }])) props.session.select([id]);
     }
     choose('select');
   }
@@ -245,10 +217,59 @@ function createCanvasTools(
   return { ...link, tool, kind, setKind, choose, insert, connect };
 }
 
+function createCanvasEditing(props: CanvasProps) {
+  const elements = () => props.board().elements;
+  const [plainEditing, setPlainEditing] = createSignal<BoardElement>();
+  const [richPreviewHeight, setRichPreviewHeight] = createSignal<number>();
+
+  const activeRichEdit = createMemo(() => {
+    const current = props.session.editing();
+    return current.status === 'active' && current.surface === 'canvas' ? current : undefined;
+  });
+  const editingId = () => activeRichEdit()?.elementId ?? plainEditing()?.id;
+  const isEditing = () => Boolean(activeRichEdit() || plainEditing());
+
+  function startEditing(element: BoardElement | undefined) {
+    if (!element) return;
+    if (isRichTextElement(element)) {
+      setPlainEditing(undefined);
+      props.session.startEdit(element.id, 'canvas');
+      return;
+    }
+    setPlainEditing(element);
+  }
+
+  function finish(value?: string) {
+    const draft = plainEditing();
+    if (!draft) return;
+    setPlainEditing(undefined);
+    if (value === undefined || content(draft) === value) return;
+    const live = getElement(elements(), draft.id);
+    if (!live || content(live) !== content(draft)) {
+      props.recover(value);
+      return;
+    }
+    const field = editableTextField(draft);
+    if (!field) return;
+    props.session.commit([{ op: 'update', id: draft.id, patch: { [field]: value } }]);
+  }
+
+  return {
+    plainEditing,
+    activeRichEdit,
+    editingId,
+    isEditing,
+    startEditing,
+    richPreviewHeight,
+    setRichPreviewHeight,
+    finish,
+  };
+}
+
 function createWrap(
   props: CanvasProps,
   selection: ReturnType<typeof createCanvasSelection>,
-  editor: ReturnType<typeof createEditor>,
+  editor: ReturnType<typeof createCanvasEditing>,
 ) {
   const elements = () => props.board().elements;
   const [wrapId, setWrapId] = createSignal<string>();
@@ -269,27 +290,37 @@ function createWrap(
     setWrapId(undefined);
     if (!plan || !selection.commit(plan.operations)) return;
     props.session.select([plan.frame.id]);
-    editor.setEditing(getElement(elements(), plan.frame.id));
+    editor.startEditing(getElement(elements(), plan.frame.id));
   }
 
   return { wrap, startWrap, confirmWrap, setWrapId };
 }
-function createDisplay(elements: () => BoardElements, editor: ReturnType<typeof createEditor>) {
+
+function createDisplay(props: CanvasProps, edit: ReturnType<typeof createCanvasEditing>) {
+  const elements = () => props.board().elements;
   const [hoveredWire, setHoveredWire] = createSignal<string>();
   const [gesture, setGesture] = createSignal<Gesture>();
   const [preview, setPreview] = createSignal<BoardElements>();
   const [marquee, setMarquee] = createSignal<Rect>();
-
   const visible = createMemo(() => {
-    const draft = editor.draft();
-    if (draft?.type === 'existing') return { ...elements(), [draft.item.id]: draft.item };
+    const base = elements();
     const action = gesture();
     if (action?.type === 'wire' && action.draft) {
-      const live = currentWire(elements(), action);
-      if (live) return { ...elements(), [live.id]: { ...live, ...action.draft.patch } };
+      const live = currentWire(base, action);
+      if (live) return { ...base, [live.id]: { ...live, ...action.draft.patch } };
     }
     const activePreview = preview();
-    return activePreview ? { ...elements(), ...activePreview } : elements();
+    const merged = activePreview ? { ...base, ...activePreview } : base;
+    const rich = edit.activeRichEdit();
+    const previewH = edit.richPreviewHeight();
+    if (rich && previewH !== undefined) {
+      const target = getElement(merged, rich.elementId);
+      if (target && isBox(target) && previewH > target.height) {
+        return { ...merged, [target.id]: { ...target, height: previewH } };
+      }
+    }
+    const plain = edit.plainEditing();
+    return plain && !getElement(merged, plain.id) ? { ...merged, [plain.id]: plain } : merged;
   });
   const keys = createMemo(() => Object.keys(visible()));
   const labelPositions = createMemo(() => resolveEdgeLabelPositions(visible()));
@@ -311,52 +342,43 @@ function createDisplay(elements: () => BoardElements, editor: ReturnType<typeof 
 export function createCanvasState(props: CanvasProps) {
   const elements = () => props.board().elements;
   const [space, setSpace] = createSignal(false);
-  const editor = createEditor(props);
+  const edit = createCanvasEditing(props);
+  const quick = createQuickEditor(props);
   const [hover, setHover] = createSignal<QuickRequest>();
-
-  const display = createDisplay(elements, editor);
+  const display = createDisplay(props, edit);
   const { visible, gesture } = display;
   const selection = createCanvasSelection(props, visible);
-  const tools = createCanvasTools(props, visible, editor.setEditing, selection, gesture);
+  const tools = createCanvasTools(props, gesture, selection, edit.startEditing);
   const previewIds = { id: nanoid(12), lineId: nanoid(12) };
+  const isEditing = () => edit.isEditing() || !!quick.quickEditing();
   const candidate = createMemo(() => {
-    const drag = gesture();
-    if (
-      drag?.type === 'link' &&
-      drag.side &&
-      drag.box &&
-      isCard(drag.box) &&
-      !tools.snappedTarget()
-    ) {
-      const at = tools.intent()?.dragged ? tools.cursor() : undefined;
-      return planQuick(
-        elements(),
-        { ...previewIds, originId: drag.box.id, side: drag.side, at },
-        '',
-      );
+    const g = gesture();
+    if (g?.type === 'link' && g.quick && !tools.snappedTarget()) {
+      const at = tools.dragged() ? tools.cursor() : undefined;
+      return planQuick(elements(), { ...previewIds, ...g.quick, at }, '');
     }
     const req = hover();
-    return !drag && req && req.originId === selection.single()?.id && !editor.editing()
+    return !g && req && req.originId === selection.single()?.id && !isEditing()
       ? planQuick(elements(), req, '')
-      : editor.next();
+      : quick.next();
   });
-
   return {
     ...selection,
     ...display,
-    stickyColor: props.stickyColor,
+    ...edit,
+    ...quick,
     ...tools,
-    ...editor,
-    ...createWrap(props, selection, editor),
+    ...createWrap(props, selection, edit),
+    isEditing,
     candidate,
     setHover,
-    addNext() {
-      const box = selection.single();
-      if (box && isCard(box)) editor.beginQuick(quickRequest(box, 'e'));
-    },
     space,
     setSpace,
+    stickyColor: props.stickyColor,
+    addNext() {
+      const item = selection.single();
+      if (item) quick.continueFrom(item.id);
+    },
   };
 }
-
 export type CanvasState = ReturnType<typeof createCanvasState>;

@@ -1,21 +1,24 @@
+import { QuickPreview } from './QuickPreview';
 import { For, Show, createMemo } from 'solid-js';
 import { sides, startWire, stepHandle, bendPosition } from './connector';
-import { getElement, type Point, type Port, isCard, ShapeKindSchema } from '../../../shared';
+import {
+  portPoint,
+  getElement,
+  type Point,
+  type AnchorSide,
+  isCard,
+  ShapeKindSchema,
+} from '../../../shared';
 import { palette } from '../../drawing/palette';
 import { Icon } from '../../ui/icons';
 import type { Labels } from '../LabelEditor';
 import { Box, position, GhostWire } from './Elements';
-import { curve, connection, getBox, portPoint } from './geometry';
-import { defaultInsertedBoxSize } from './gestures';
+import { routeConnectorEndpoints, connection, getBox } from './geometry';
+import { defaultInsertedBoxSize } from './actions';
 import type { CanvasProps, CanvasState } from './state';
 
-export function CreationPreview(props: { state: CanvasState; labels: Labels; zoom: number }) {
+export function CreationPreview(props: { state: CanvasState; labels: Labels }) {
   const state = props.state;
-  const quick = () => {
-    const draft = state.draft();
-    return draft?.type === 'next' ? draft : undefined;
-  };
-  const pending = () => state.next()?.box ?? quick()?.item;
   const previewLine = createMemo(() => {
     const plan = state.candidate();
     if (!plan) return;
@@ -23,8 +26,12 @@ export function CreationPreview(props: { state: CanvasState; labels: Labels; zoo
       (op) => op.op === 'upsert' && op.element.type === 'connector',
     );
     if (line?.op !== 'upsert' || line.element.type !== 'connector') return;
-    const source = getBox(state.visible(), line.element.fromId);
-    return source ? curve(source, plan.box, line.element) : undefined;
+    return routeConnectorEndpoints(
+      { ...state.visible(), [plan.box.id]: plan.box },
+      line.element.start,
+      line.element.end,
+      line.element.routing,
+    );
   });
   const toolBox = createMemo(() => {
     const tool = state.tool();
@@ -51,11 +58,9 @@ export function CreationPreview(props: { state: CanvasState; labels: Labels; zoo
         {(box) => <div class="growth" style={position(box)} />}
       </For>
       <Show when={previewLine() ?? state.wire()}>
-        {(line) => (
-          <GhostWire zoom={props.zoom} line={line} snapped={() => !!state.snappedTarget()} />
-        )}
+        {(line) => <GhostWire line={line} snapped={() => !!state.snappedTarget()} />}
       </Show>
-      <Show when={!quick() && state.candidate()}>
+      <Show when={!state.quickEditing() && state.candidate()}>
         {(plan) => (
           <div class="prospect">
             <Box
@@ -68,24 +73,7 @@ export function CreationPreview(props: { state: CanvasState; labels: Labels; zoo
           </div>
         )}
       </Show>
-      <Show when={pending()?.id} keyed>
-        {(_id) => (
-          <div
-            class="pending-card"
-            onInput={(e) => {
-              if (e.target instanceof HTMLTextAreaElement) state.setPendingText(e.target.value);
-            }}
-          >
-            <Box
-              element={pending()!}
-              labels={props.labels}
-              selected={false}
-              editing={true}
-              finish={state.finish}
-            />
-          </div>
-        )}
-      </Show>
+      <QuickPreview state={state} labels={props.labels} />
       <Show when={state.wrap()}>
         {(plan) => (
           <>
@@ -106,18 +94,27 @@ export function CreationPreview(props: { state: CanvasState; labels: Labels; zoo
 
 export function EditTools(props: { state: CanvasState }) {
   const s = props.state;
+  const isEditingCard = () => {
+    const box = s.single();
+    return box && isCard(box);
+  };
   const shape = () => {
     const box = s.next()?.box;
     return box?.type === 'shape' ? box.shape : undefined;
   };
   return (
     <>
-      <Show when={s.hint() && s.editing() && isCard(s.editing()!)}>
-        <div class="panel linking hint-next">⌘ / Ctrl + Enter for the next {s.editing()?.type}</div>
+      <Show when={s.activeRichEdit() && isEditingCard()}>
+        <div class="panel linking hint-next">⌘ / Ctrl + Enter for the next {s.single()?.type}</div>
       </Show>
       <Show when={shape()}>
         {(kind) => (
-          <div class="panel linking next-shape" role="group" aria-label="Next shape">
+          <div
+            data-rich-editor=""
+            class="panel linking next-shape"
+            role="group"
+            aria-label="Next shape"
+          >
             <For each={ShapeKindSchema.options}>
               {(option) => (
                 <button
@@ -160,7 +157,7 @@ export function SnapPorts(props: WireProps) {
   return (
     <Show when={snap()}>
       {(target) => {
-        const pos = (port: Port) =>
+        const pos = (port: { side: AnchorSide; offset: number }) =>
           handlePosition(props.viewport.screen(portPoint(target().box, port)));
         return (
           <>
@@ -187,7 +184,12 @@ function handleKey(event: KeyboardEvent, props: WireProps) {
   const elements = props.state.visible();
   const edit = startWire(elements, wire, endpoint);
   if (!edit) return;
-  const direction = { ArrowLeft: 'w', ArrowRight: 'e', ArrowDown: 's', ArrowUp: 'n' } as const;
+  const direction = {
+    ArrowLeft: 'left',
+    ArrowRight: 'right',
+    ArrowDown: 'bottom',
+    ArrowUp: 'top',
+  } as const;
   const key = event.key;
   if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'ArrowUp' && key !== 'ArrowDown')
     return;
@@ -219,7 +221,7 @@ export function Endpoints(props: WireProps) {
         const bend = () => bendPosition(line().item, line().route);
         return (
           <>
-            <For each={['fromId', 'toId'] as const}>
+            <For each={['start', 'end'] as const}>
               {(field) => (
                 <button
                   class="endpoint"
@@ -227,8 +229,8 @@ export function Endpoints(props: WireProps) {
                   data-wire={line().item.id}
                   data-endpoint={field}
                   title="Drag to reconnect or release in empty space. Arrow keys change sides."
-                  aria-label={field === 'fromId' ? 'Move start' : 'Move end'}
-                  style={pos(field === 'fromId' ? line().route.start : line().route.end)}
+                  aria-label={field === 'start' ? 'Move start' : 'Move end'}
+                  style={pos(field === 'start' ? line().route.start : line().route.end)}
                 />
               )}
             </For>

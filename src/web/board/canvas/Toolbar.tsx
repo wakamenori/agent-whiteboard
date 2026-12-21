@@ -4,13 +4,15 @@ import {
   type Point,
   isBox,
   type ColorToken,
-  FontSizeSchema,
+  isRichTextElement,
+  type ConnectorElement,
+  type ShapeElement,
   ShapeKindSchema,
   type BoardElement,
   type ElementPatch,
   type ShapeKind,
 } from '../../../shared';
-import { LineTools } from './LineTools';
+import { LineTools, ShapeControls, TextStyleControls } from './StyleControls';
 import { AgentRequest } from './AgentRequest';
 import { palette } from '../../drawing/palette';
 import { Icon } from '../../ui/icons';
@@ -159,6 +161,14 @@ export function Toolbar(props: {
   );
 }
 
+function isConnector(item: BoardElement): item is ConnectorElement {
+  return item.type === 'connector';
+}
+
+function isShape(item: BoardElement): item is ShapeElement {
+  return item.type === 'shape';
+}
+
 export function Properties(props: {
   items: BoardElement[];
   panel?: Point;
@@ -179,9 +189,19 @@ export function Properties(props: {
       ? props.items[0]?.color
       : undefined;
   const single = () => (props.items.length === 1 ? props.items[0] : undefined);
-  const line = () => {
-    const item = single();
-    return item?.type === 'connector' ? item : undefined;
+  const connectorSample = () => {
+    const first = props.items[0];
+    return first && isConnector(first) && props.items.every(isConnector) ? first : undefined;
+  };
+  const shapeSample = () => {
+    const first = props.items[0];
+    return first && isShape(first) && props.items.every(isShape) ? first : undefined;
+  };
+  const textStyleSample = () => {
+    const first = props.items[0];
+    return first && isRichTextElement(first) && props.items.every(isRichTextElement)
+      ? first
+      : undefined;
   };
   const section = () => single()?.type === 'section';
   return (
@@ -230,54 +250,20 @@ export function Properties(props: {
           )}
         </For>
       </div>
-      <Show when={line()}>
-        {(item) => <LineTools line={item()} update={props.update} editLabel={props.editLabel} />}
+      <Show when={connectorSample()}>
+        {(sample) => (
+          <LineTools
+            editLabel={props.items.length === 1 ? props.editLabel : undefined}
+            line={sample()}
+            update={props.update}
+          />
+        )}
       </Show>
-      <Show when={single()}>
-        {(item) => {
-          const shape = () => {
-            const e = item();
-            return e.type === 'shape' && e.shape;
-          };
-          const size = () => {
-            const e = item();
-            return e.type === 'text' && e.fontSize;
-          };
-          return (
-            <>
-              <Show when={shape()}>
-                {(kind) => (
-                  <select
-                    aria-label="Shape kind"
-                    value={kind()}
-                    onChange={(event) =>
-                      props.update({ shape: ShapeKindSchema.parse(event.currentTarget.value) })
-                    }
-                  >
-                    <For each={ShapeKindSchema.options}>
-                      {(option) => <option value={option}>{option}</option>}
-                    </For>
-                  </select>
-                )}
-              </Show>
-              <Show when={size()}>
-                {(font) => (
-                  <select
-                    aria-label="Font size"
-                    value={font()}
-                    onChange={(event) =>
-                      props.update({ fontSize: FontSizeSchema.parse(event.currentTarget.value) })
-                    }
-                  >
-                    <For each={FontSizeSchema.options}>
-                      {(option) => <option value={option}>{option.toUpperCase()}</option>}
-                    </For>
-                  </select>
-                )}
-              </Show>
-            </>
-          );
-        }}
+      <Show when={shapeSample()}>
+        {(sample) => <ShapeControls sample={sample()} update={props.update} />}
+      </Show>
+      <Show when={textStyleSample()}>
+        {(sample) => <TextStyleControls sample={sample()} update={props.update} />}
       </Show>
       <Show when={section() || props.items.filter(isBox).length >= 2}>
         <Organize

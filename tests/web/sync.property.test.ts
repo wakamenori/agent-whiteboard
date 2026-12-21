@@ -464,7 +464,6 @@ describe('pure sync state machine model checking (fast-check)', () => {
         const external = Object.keys(sim.serverBoard.elements).filter((id) => id.startsWith('r_'));
         const reported = Sync.summarizeExternalChanges(sim.state)?.ids ?? [];
         const missed = external.filter((id) => !reported.includes(id));
-        // A write failure discards the notice by design, so only failure-free runs must be complete.
         const exact = sim.writeFailures === 0;
         exactRuns += exact ? 1 : 0;
         expect(reported.filter((id) => !external.includes(id))).toEqual([]);

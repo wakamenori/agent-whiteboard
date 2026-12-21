@@ -61,7 +61,7 @@ function dispatchCanvasKeyIntent(
     if (intent.trackArrowKey) heldArrows.add(intent.trackArrowKey);
     runCanvasShortcut(intent.shortcut, props, state, nudge);
   } else if (intent.kind === 'editSingle') {
-    state.setEditing(intent.element);
+    state.startEditing(intent.element);
   } else if (intent.kind === 'deleteSelection') {
     state.remove();
   } else if (intent.kind === 'holdSpace') {

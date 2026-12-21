@@ -1,7 +1,6 @@
 export const AGENT_REQUEST_MODES = ['summary', 'classify', 'extend'] as const;
 export type AgentRequestMode = (typeof AGENT_REQUEST_MODES)[number];
 
-/** Heading in skills/agent-whiteboard/SKILL.md that tells agents how to run a copied request. */
 export const AGENT_REQUEST_GUIDE = 'Requests copied from the browser';
 
 export interface AgentRequestTarget {
@@ -45,7 +44,6 @@ export function describeCount(count: number): string {
   return `${count} ${count === 1 ? 'element' : 'elements'}`;
 }
 
-/** Freezes the board and selection a request is about. Returns undefined when nothing is selected. */
 export function createAgentRequestTarget(
   boardId: string,
   ids: readonly string[],
@@ -81,7 +79,6 @@ export function isDraftEdited(target: AgentRequestTarget, draft: AgentRequestDra
   return draft.text !== buildAgentRequest(target, draft.mode);
 }
 
-/** Switching the task rewrites the text only while it still matches its template, so edits survive. */
 export function chooseMode(
   target: AgentRequestTarget,
   draft: AgentRequestDraft,
@@ -90,7 +87,6 @@ export function chooseMode(
   return isDraftEdited(target, draft) ? { ...draft, mode } : templateDraft(target, mode);
 }
 
-/** Feedback for the last copy attempt, shown only while the text is unchanged since that attempt. */
 export function copyFeedback(result: CopyResult | undefined, text: string): string {
   if (!result || result.text !== text) return '';
   return result.copied

@@ -1,26 +1,98 @@
 import {
+  estimateElementSize,
   getAncestorSectionIds,
   getDescendantIds,
   getElement,
   inCreationOrder,
   isBox,
+  plainText,
   type BoardElement,
+  type ColorToken,
   type BoardElements,
   type BoardOperation,
   type BoxElement,
-  type Point,
+  type ConnectorElement,
+  type ConnectorEndpoint,
   type ElementPatch,
+  type Point,
+  type ShapeKind,
+  type Size,
+  type UpsertElementInput,
 } from '../../../shared';
 import { center, sectionAt, type Rect } from './geometry';
 
 export type Layout = 'LR' | 'TB' | 'grid';
 
-export function content(element: BoardElement) {
-  return element.type === 'section'
-    ? element.title
-    : element.type === 'connector'
-      ? (element.label ?? '')
-      : element.text;
+export function content(element: BoardElement): string {
+  switch (element.type) {
+    case 'section':
+      return element.title;
+    case 'connector':
+      return element.label ?? '';
+    case 'sticky':
+    case 'shape':
+    case 'text':
+      return plainText(element.text);
+  }
+}
+
+export function editableTextField(element: BoardElement): 'title' | 'label' | 'text' | null {
+  switch (element.type) {
+    case 'section':
+      return 'title';
+    case 'connector':
+      return 'label';
+    case 'sticky':
+    case 'shape':
+    case 'text':
+      return 'text';
+  }
+}
+
+export function hasPointEndpoint(element: BoardElement): element is ConnectorElement {
+  return (
+    element.type === 'connector' && (element.start.kind === 'point' || element.end.kind === 'point')
+  );
+}
+
+export function connectorFreePoints(start: ConnectorEndpoint, end: ConnectorEndpoint): Point[] {
+  const points: Point[] = [];
+  if (start.kind === 'point') points.push({ x: start.x, y: start.y });
+  if (end.kind === 'point') points.push({ x: end.x, y: end.y });
+  return points;
+}
+
+function pointInArea(point: Point, area: Rect): boolean {
+  return (
+    point.x >= area.x &&
+    point.x <= area.x + area.width &&
+    point.y >= area.y &&
+    point.y <= area.y + area.height
+  );
+}
+
+/** Deepest section enclosing every free point of a connector, or `null` when both endpoints are boxes. */
+export function resolveConnectorSectionId(
+  elements: BoardElements,
+  start: ConnectorEndpoint,
+  end: ConnectorEndpoint,
+  exclude = new Set<string>(),
+): string | null {
+  const points = connectorFreePoints(start, end);
+  if (points.length === 0) return null;
+  const sections = Object.values(elements)
+    .filter(
+      (e): e is BoxElement =>
+        e.type === 'section' && !exclude.has(e.id) && points.every((p) => pointInArea(p, e)),
+    )
+    .sort(
+      (a, b) =>
+        getAncestorSectionIds(elements, b.id).length -
+          getAncestorSectionIds(elements, a.id).length ||
+        a.width * a.height - b.width * b.height ||
+        b.zIndex - a.zIndex,
+    );
+  return sections[0]?.id ?? null;
 }
 
 export function expanded(elements: BoardElements, items: BoardElement[]) {
@@ -51,16 +123,15 @@ export function outerParent(elements: BoardElements, section: Area): string | nu
   return id;
 }
 
-/** Boxes fully inside a section that share its parent. Contents of inner sections stay with those sections. */
-function enclosed(elements: BoardElements, section: Area) {
-  return Object.values(elements)
-    .filter(isBox)
-    .filter(
-      (e) =>
-        e.id !== section.id &&
-        (e.sectionId ?? null) === (section.sectionId ?? null) &&
-        encloses(section, e),
-    );
+/** Elements fully inside a section that share its parent. Contents of inner sections stay with those sections. */
+function enclosed(elements: BoardElements, section: Area): BoardElement[] {
+  const parent = section.sectionId ?? null;
+  return Object.values(elements).filter((e) => {
+    if (e.id === section.id || (e.sectionId ?? null) !== parent) return false;
+    if (isBox(e)) return encloses(section, e);
+    if (!hasPointEndpoint(e)) return false;
+    return connectorFreePoints(e.start, e.end).every((p) => pointInArea(p, section));
+  });
 }
 
 /** Treats everything the given sections enclose as their contents, even if it was never assigned to them. */
@@ -83,18 +154,12 @@ export function adopt(elements: BoardElements, items: BoardElement[]): BoardElem
 
 /** Updates what belongs to a section after its area was created or changed. */
 export function membershipOperations(elements: BoardElements, section: Area): BoardOperation[] {
-  const left = Object.values(elements)
-    .filter(isBox)
-    .filter((e) => {
-      const { x, y } = center(e);
-      return (
-        e.sectionId === section.id &&
-        (x < section.x ||
-          y < section.y ||
-          x > section.x + section.width ||
-          y > section.y + section.height)
-      );
-    });
+  const left = Object.values(elements).filter((e) => {
+    if (e.sectionId !== section.id) return false;
+    if (isBox(e)) return !pointInArea(center(e), section);
+    if (!hasPointEndpoint(e)) return false;
+    return connectorFreePoints(e.start, e.end).some((p) => !pointInArea(p, section));
+  });
   return [
     ...enclosed(elements, section).map((e): BoardOperation => ({
       op: 'update',
@@ -122,29 +187,36 @@ function allocateCopyId(prefix: string, used: Set<string>, nextId?: () => string
   return id;
 }
 
-function offsetPoints(line: Extract<BoardElement, { type: 'connector' }>) {
-  const patch: ElementPatch = {};
-  for (const field of ['fromAnchor', 'toAnchor', 'waypoint'] as const) {
-    const p = line[field];
-    if (p && 'x' in p) patch[field] = { x: p.x + 28, y: p.y + 28 };
+function duplicateEndpoint(
+  endpoint: ConnectorEndpoint,
+  copies: ReadonlyMap<string, string>,
+  offset: number,
+): ConnectorEndpoint {
+  if (endpoint.kind === 'point') {
+    return { kind: 'point', x: endpoint.x + offset, y: endpoint.y + offset };
   }
-  return patch;
+  return { ...endpoint, id: copies.get(endpoint.id) ?? endpoint.id };
 }
 
+export function connectsWithin(
+  edge: BoardElement,
+  ids: { has(id: string): boolean },
+): edge is ConnectorElement {
+  return (
+    edge.type === 'connector' &&
+    edge.start.kind === 'box' &&
+    edge.end.kind === 'box' &&
+    ids.has(edge.start.id) &&
+    ids.has(edge.end.id)
+  );
+}
 export function duplicate(elements: BoardElements, items: BoardElement[], nextId?: () => string) {
   const adopted = adopt(elements, items);
   const originals = expanded(adopted, items);
   const used = new Set(Object.keys(adopted));
   const copies = new Map(originals.map((e) => [e.id, allocateCopyId(e.type, used, nextId)]));
   for (const e of Object.values(adopted)) {
-    if (
-      e.type === 'connector' &&
-      e.fromId &&
-      copies.has(e.fromId) &&
-      e.toId &&
-      copies.has(e.toId) &&
-      !copies.has(e.id)
-    ) {
+    if (connectsWithin(e, copies) && !copies.has(e.id)) {
       originals.push(e);
       copies.set(e.id, allocateCopyId('connector', used, nextId));
     }
@@ -162,9 +234,9 @@ export function duplicate(elements: BoardElements, items: BoardElement[], nextId
             ? {
                 ...e,
                 ...common,
-                ...offsetPoints(e),
-                fromId: e.fromId && (copies.get(e.fromId) ?? e.fromId),
-                toId: e.toId && (copies.get(e.toId) ?? e.toId),
+                start: duplicateEndpoint(e.start, copies, 28),
+                ...(e.waypoint ? { waypoint: { x: e.waypoint.x + 28, y: e.waypoint.y + 28 } } : {}),
+                end: duplicateEndpoint(e.end, copies, 28),
               }
             : { ...e, ...common, x: e.x + 28, y: e.y + 28 },
       },
@@ -220,6 +292,50 @@ export function resize(box: BoxElement, handle: string, delta: Point): BoxElemen
   };
 }
 
+export function connectorMovementPatch(
+  before: ConnectorElement,
+  after: ConnectorElement,
+): ElementPatch {
+  const patch: ElementPatch = {};
+  for (const field of ['start', 'end'] as const) {
+    const from = before[field],
+      to = after[field];
+    if (from.kind === 'point' && to.kind === 'point' && (from.x !== to.x || from.y !== to.y))
+      patch[field] = to;
+  }
+  if (
+    before.waypoint &&
+    after.waypoint &&
+    (before.waypoint.x !== after.waypoint.x || before.waypoint.y !== after.waypoint.y)
+  )
+    patch.waypoint = after.waypoint;
+  return patch;
+}
+
+function movedConnectorOperations(
+  elements: BoardElements,
+  moved: BoardElements,
+  moving: Set<string>,
+): BoardOperation[] {
+  const operations: BoardOperation[] = [];
+  for (const e of Object.values(moved)) {
+    if (e.type !== 'connector') continue;
+    const current = getElement(elements, e.id);
+    if (!current || current.type !== 'connector') continue;
+    const patch = connectorMovementPatch(current, e);
+    const movesWithParent = !!e.sectionId && moving.has(e.sectionId);
+    const nextSectionId =
+      movesWithParent || !hasPointEndpoint(e)
+        ? (e.sectionId ?? null)
+        : resolveConnectorSectionId(elements, e.start, e.end, moving);
+    if (nextSectionId !== (current.sectionId ?? null)) patch.sectionId = nextSectionId;
+    if (Object.keys(patch).length) {
+      operations.push({ op: 'update', id: e.id, patch });
+    }
+  }
+  return operations;
+}
+
 export function moveOperations(
   elements: BoardElements,
   moved: BoardElements,
@@ -251,5 +367,45 @@ export function moveOperations(
       operations.push(...membershipOperations(others, { ...e, sectionId }));
     }
   }
+  operations.push(...movedConnectorOperations(elements, moved, moving));
   return operations;
+}
+
+export function defaultInsertedBoxSize(type: BoxElement['type'], kind: ShapeKind): Size {
+  if (type === 'section') return estimateElementSize('section', '');
+  if (type === 'sticky') return { width: 192, height: 176 };
+  if (type === 'shape') return { width: 180, height: kind === 'diamond' ? 140 : 104 };
+  return { width: 180, height: 36 };
+}
+
+export function buildInsertedBoxOps(
+  elements: BoardElements,
+  id: string,
+  type: BoxElement['type'],
+  kind: ShapeKind,
+  at: Point,
+  stickyColor?: ColorToken,
+): BoardOperation[] {
+  const size = defaultInsertedBoxSize(type, kind);
+  const common = {
+    id,
+    ...size,
+    x: Math.round(at.x - size.width / 2),
+    y: Math.round(at.y - size.height / 2),
+    sectionId: sectionAt(elements, at),
+  };
+  if (type === 'section') common.sectionId = outerParent(elements, common);
+  const element: UpsertElementInput =
+    type === 'section'
+      ? { ...common, type, title: 'Section' }
+      : type === 'shape'
+        ? { ...common, type, text: '', shape: kind }
+        : {
+            ...common,
+            type,
+            text: '',
+            ...(type === 'sticky' && stickyColor ? { color: stickyColor } : {}),
+          };
+  const contents = type === 'section' ? membershipOperations(elements, common) : [];
+  return [{ op: 'upsert', element }, ...contents];
 }

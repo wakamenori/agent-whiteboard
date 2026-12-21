@@ -15,7 +15,15 @@ function seedBoard(): BoardDocument {
   return applyOperations(createBoardDocument({ title: 'Ext' }, AT, 'board_ext'), [
     { op: 'upsert', element: { id: 'a', type: 'sticky', text: 'A', x: 0, y: 0 } },
     { op: 'upsert', element: { id: 'b', type: 'shape', text: 'B', x: 400, y: 0 } },
-    { op: 'upsert', element: { id: 'c_ab', type: 'connector', fromId: 'a', toId: 'b' } },
+    {
+      op: 'upsert',
+      element: {
+        id: 'c_ab',
+        type: 'connector',
+        start: { kind: 'box', id: 'a' },
+        end: { kind: 'box', id: 'b' },
+      },
+    },
   ]).board;
 }
 
@@ -65,7 +73,6 @@ describe('external change notice', () => {
       { op: 'delete', id: 'b' },
     ]);
     st = frame(frame(st, { board: v3 }), { board: v4 });
-    // `b` and its cascaded connector existed before; `tmp` appeared and vanished within the window.
     expect(Sync.summarizeExternalChanges(st)).toEqual({ ids: ['a', 'far'], deleted: 2 });
 
     st = Sync.discardExternal(st);
@@ -159,7 +166,15 @@ describe('external change notice', () => {
     st = frame(st, { board: v2, mutationId: 'm1', previousBoard: v1 });
 
     const v3 = serverApply(v2, [
-      { op: 'upsert', element: { id: 'c_agent', type: 'connector', fromId: 'b', toId: 'n1' } },
+      {
+        op: 'upsert',
+        element: {
+          id: 'c_agent',
+          type: 'connector',
+          start: { kind: 'box', id: 'b' },
+          end: { kind: 'box', id: 'n1' },
+        },
+      },
       { op: 'update', id: 'b', patch: { text: 'B by agent' } },
     ]);
     st = frame(st, { board: v3 });
@@ -169,7 +184,6 @@ describe('external change notice', () => {
     expect(st.displayed?.elements.n1).toBeDefined();
     expect(st.displayed?.elements.c_agent).toBeDefined();
     expect(Sync.summarizeExternalChanges(st)).toEqual({ ids: ['b', 'c_agent'], deleted: 0 });
-    // Deleting `b` locally cascades to `c_agent`; neither is an external deletion.
     st = commit(st, [{ op: 'delete', id: 'b' }], 'e_delete');
     expect(st.displayed?.elements.c_agent).toBeUndefined();
     expect(Sync.summarizeExternalChanges(st)).toBeUndefined();

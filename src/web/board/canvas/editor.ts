@@ -1,23 +1,31 @@
-import { createMemo, createSignal, flush } from 'solid-js';
+import { createMemo, createSignal } from 'solid-js';
 import { nanoid } from 'nanoid';
 import {
   getElement,
   isCard,
-  type BoardElement,
+  plainText,
+  richTextEqual,
+  type AnchorSide,
+  type BoardDocument,
   type BoardOperation,
   type CardElement,
   type Point,
+  type RichText,
   type ShapeKind,
 } from '../../../shared';
-import { content } from './actions';
-import { planQuick, shouldCommitQuick, type QuickRequest, type Side } from './quick';
-import type { CanvasProps } from './state';
+import { planQuick, shouldCommitQuick, type QuickRequest } from './quick';
+import type { Viewport } from './viewport';
 
-type Draft =
-  | { type: 'existing'; item: BoardElement }
-  | { type: 'next'; item: CardElement; request: QuickRequest };
+export interface QuickEditorProps {
+  board: () => BoardDocument;
+  session: { commit(operations: BoardOperation[]): boolean; select(ids: string[]): void };
+  viewport: Pick<Viewport, 'view' | 'reveal'>;
+  recover: (value: string) => void;
+}
 
-export function quickRequest(origin: CardElement, side: Side, at?: Point): QuickRequest {
+type Draft = { request: QuickRequest; item: CardElement; text: RichText };
+
+export function quickRequest(origin: CardElement, side: AnchorSide, at?: Point): QuickRequest {
   return {
     originId: origin.id,
     side,
@@ -27,71 +35,59 @@ export function quickRequest(origin: CardElement, side: Side, at?: Point): Quick
   };
 }
 
-function existingChange(
-  item: BoardElement,
-  live: BoardElement | undefined,
-  value: string,
-): BoardOperation[] | undefined {
-  if (!live || live.type !== item.type) return;
-  if (content(item) === value || content(live) === value) return [];
-  if (content(live) !== content(item)) return;
-  const field = item.type === 'section' ? 'title' : item.type === 'connector' ? 'label' : 'text';
-  return [{ op: 'update', id: item.id, patch: { [field]: value } }];
-}
-
-export function createEditor(props: CanvasProps) {
-  const [draft, setDraft] = createSignal<Draft>();
-  const [pendingText, setPendingText] = createSignal('');
-  const [hint, setHint] = createSignal(true);
+export function createQuickEditor(props: QuickEditorProps) {
   const elements = () => props.board().elements;
-  const editing = () => draft()?.item;
-  function setEditing(item?: BoardElement) {
-    setDraft(item ? { type: 'existing', item } : undefined);
-  }
+  const [draft, setDraft] = createSignal<Draft>();
   const next = createMemo(() => {
     const active = draft();
-    if (active?.type === 'next') return planQuick(elements(), active.request, pendingText());
-    return;
+    return active && planQuick(elements(), active.request, active.text);
   });
+
   function beginQuick(request: QuickRequest) {
     const plan = planQuick(elements(), request, '');
     if (!plan) return;
-    setHint(false);
-    setPendingText('');
-    setDraft({ type: 'next', item: plan.box, request });
+    setDraft({ request, item: plan.box, text: '' });
     props.viewport.reveal(plan.box);
   }
-  function pickShape(shape: ShapeKind) {
+
+  function finishQuick(advance = false): boolean {
     const active = draft();
-    if (active?.type === 'next') setDraft({ ...active, request: { ...active.request, shape } });
-  }
-  function editOperations(active: Draft, value: string) {
-    return active.type === 'next'
-      ? planQuick(elements(), active.request, value)?.operations
-      : existingChange(active.item, getElement(elements(), active.item.id), value);
-  }
-  function finish(value?: string, advance = false) {
-    const active = draft();
-    if (!active) return;
-    const { item } = active;
-    if (
-      value === undefined ||
-      (active.type === 'next' && !shouldCommitQuick(active.request, value))
-    ) {
+    if (!active) return false;
+    if (!shouldCommitQuick(active.request, active.text)) {
       if (!advance) setDraft(undefined);
-      return;
+      return false;
     }
-    const ops = editOperations(active, value);
     setDraft(undefined);
-    setHint(false);
-    flush();
-    if (!ops || (ops.length && !props.session.commit(ops))) {
-      props.recover(value);
-      return;
+    const plan = planQuick(elements(), active.request, active.text);
+    if (!plan || !props.session.commit(plan.operations)) {
+      const value = plainText(active.text);
+      if (value.trim()) props.recover(value);
+      return false;
     }
-    if (active.type === 'next') props.session.select([item.id]);
-    const saved = getElement(elements(), item.id);
-    if (advance && saved && isCard(saved)) beginQuick(quickRequest(saved, 'e'));
+    props.session.select([plan.box.id]);
+    return true;
   }
-  return { editing, setEditing, draft, hint, next, setPendingText, beginQuick, pickShape, finish };
+
+  return {
+    beginQuick,
+    finishQuick,
+    next,
+    quickEditing: () => next()?.box ?? draft()?.item,
+    quickView: props.viewport.view,
+    setQuickText(text: RichText) {
+      setDraft((active) =>
+        active && !richTextEqual(active.text, text) ? { ...active, text } : active,
+      );
+    },
+    cancelQuick: () => setDraft(undefined),
+    pickShape(shape: ShapeKind) {
+      setDraft((active) => active && { ...active, request: { ...active.request, shape } });
+    },
+    continueFrom(id: string) {
+      const origin = getElement(elements(), id);
+      if (origin && isCard(origin)) beginQuick(quickRequest(origin, 'right'));
+    },
+  };
 }
+
+export type QuickEditor = ReturnType<typeof createQuickEditor>;

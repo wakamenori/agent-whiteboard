@@ -1,6 +1,24 @@
-import type { BoardDocument, UpdateBoardMetaInput } from '../../../shared';
+import {
+  getElement,
+  isRichTextElement,
+  type BoardDocument,
+  type RichText,
+  type UpdateBoardMetaInput,
+} from '../../../shared';
+import {
+  acceptRemoteEditingText,
+  beginEditing,
+  cancelEditing,
+  hasEditingRecoveryNotice,
+  prepareEditingCommit,
+  settleEditingCommitFailure,
+  settleEditingCommitSuccess,
+  updateEditingDraft,
+  type EditingSurface,
+} from './editing';
 import {
   applyChangeToDoc,
+  unsavedText,
   assignChangeIds,
   ensureDeterministicChangeIds,
   isEmptyChange,
@@ -47,8 +65,6 @@ import {
 } from './syncRemote';
 import { metadataDiff } from './undo';
 
-export { unsavedText } from './syncChange';
-
 export {
   applyChangeToDoc,
   applyRefreshState,
@@ -57,6 +73,7 @@ export {
   applyWsDisconnect,
   applyWsOpen,
   applyWsRawFrame,
+  unsavedText,
   assignChangeIds,
   beginRefresh,
   closeSync,
@@ -257,12 +274,16 @@ export function applyWriteSuccess(
     ...working.completedMutations.slice(-(MAX_COMPLETED_MUTATIONS - 1)),
     mutationId,
   ];
+  const isEditingCommit = Boolean(head.entryId && head.entryId === working.editingCommitEntryId);
   const shifted = pruneEntries({
     ...working,
     server,
     completedMutations,
     pending: working.pending.slice(1),
     generation: working.generation + 1,
+    ...(isEditingCommit
+      ? { editing: settleEditingCommitSuccess(working.editing), editingCommitEntryId: undefined }
+      : {}),
   });
   const targetDoc = shifted.server
     ? shifted.pending.length > 0
@@ -272,12 +293,14 @@ export function applyWriteSuccess(
   return withDisplayed(shifted, targetDoc);
 }
 
-export function applyWriteFailure(state: SyncState): SyncState {
+export function applyWriteFailure(state: SyncState, errorMessage = 'Save failed'): SyncState {
+  const head = state.pending[0];
   const remaining = state.pending.slice(1);
   const keepIds = new Set<string>();
   for (const item of remaining) {
     if (item.kind === 'commit' && item.entryId) keepIds.add(item.entryId);
   }
+  const isEditingCommit = Boolean(head?.entryId && head.entryId === state.editingCommitEntryId);
   return suspendExternal(
     pruneEntries({
       ...state,
@@ -286,6 +309,93 @@ export function applyWriteFailure(state: SyncState): SyncState {
       future: [],
       needsResync: true,
       generation: state.generation + 1,
+      ...(isEditingCommit
+        ? {
+            editing: settleEditingCommitFailure(
+              state.editing,
+              state.server ?? state.displayed,
+              errorMessage,
+            ),
+            editingCommitEntryId: undefined,
+          }
+        : {}),
     }),
   );
+}
+
+export function commitEditingInSync(
+  state: SyncState,
+  entryId: string,
+): { ok: boolean; state: SyncState; prunedSelection?: string[]; error?: string; wrote: boolean } {
+  const prepared = prepareEditingCommit(state.editing);
+  if (!prepared.operation) {
+    return {
+      ok: prepared.state.status === 'idle',
+      state: { ...state, editing: prepared.state },
+      wrote: false,
+    };
+  }
+  const committingState: SyncState = {
+    ...state,
+    editing: prepared.state,
+    editingCommitEntryId: entryId,
+  };
+  const out = enqueueCommit(committingState, [prepared.operation], entryId);
+  if (!out.ok) {
+    const recovered = settleEditingCommitFailure(prepared.state, state.displayed, out.error);
+    return {
+      ok: false,
+      state: { ...state, editing: recovered, editingCommitEntryId: undefined },
+      error: out.error,
+      wrote: false,
+    };
+  }
+  return { ok: true, state: out.state, prunedSelection: out.prunedSelection, wrote: true };
+}
+
+export function startEditingInSync(
+  state: SyncState,
+  elementId: string,
+  surface: EditingSurface,
+  entryId: string,
+): { ok: boolean; state: SyncState; prunedSelection?: string[]; error?: string; wrote: boolean } {
+  if (state.editing.status === 'committing') return { ok: false, state, wrote: false };
+  let working = state;
+  let prunedSelection: string[] | undefined;
+  let wrote = false;
+  if (working.editing.status === 'active') {
+    if (working.editing.elementId === elementId && working.editing.surface === surface) {
+      return { ok: true, state, wrote: false };
+    }
+    if (hasEditingRecoveryNotice(working.editing)) return { ok: false, state, wrote: false };
+    const committed = commitEditingInSync(working, entryId);
+    if (!committed.ok || committed.state.editing.status !== 'idle') return committed;
+    working = committed.state;
+    prunedSelection = committed.prunedSelection;
+    wrote = committed.wrote;
+  }
+  const element = working.displayed ? getElement(working.displayed.elements, elementId) : undefined;
+  if (!element || !isRichTextElement(element)) {
+    return { ok: false, state: working, prunedSelection, wrote };
+  }
+  return {
+    ok: true,
+    state: { ...working, editing: beginEditing(elementId, surface, element.text) },
+    prunedSelection,
+    wrote,
+  };
+}
+
+export function updateEditingDraftInSync(state: SyncState, draftText: RichText): SyncState {
+  const editing = updateEditingDraft(state.editing, draftText);
+  return editing === state.editing ? state : { ...state, editing };
+}
+
+export function acceptRemoteEditingInSync(state: SyncState): SyncState {
+  const editing = acceptRemoteEditingText(state.editing);
+  return editing === state.editing ? state : { ...state, editing };
+}
+
+export function cancelEditingInSync(state: SyncState): SyncState {
+  return state.editing.status === 'committing' ? state : { ...state, editing: cancelEditing() };
 }

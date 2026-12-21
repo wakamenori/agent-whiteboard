@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { text } from 'node:stream/consumers';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
@@ -8,10 +9,19 @@ import {
   BoardStateResponseSchema,
   CreateBoardResponseSchema,
   DeleteBoardResponseSchema,
+  findTextOverflows,
   ListBoardsResponseSchema,
   type BoardSummary,
 } from '../shared/index';
 import { runServer, type RunServerFlags } from '../server/run';
+import { capturePageScreenshot } from './browser';
+import {
+  buildCaptureUrl,
+  computeCaptureViewport,
+  parseCaptureOptions,
+  resolveCaptureRegion,
+  type CaptureOptions,
+} from './captureRegion';
 import { ApiClient } from './client';
 import { CliError, UsageError } from './errors';
 import { commandHelp, mainHelp } from './help';
@@ -21,14 +31,12 @@ type OptionValues = Record<string, string | boolean | undefined>;
 interface CommandContext {
   client: ApiClient;
   values: OptionValues;
-  /** The `<boardId>` argument. Empty for commands that do not take one. */
   boardId: string;
 }
 
 interface Command {
   options: NonNullable<ParseArgsConfig['options']>;
   takesBoardId?: (values: OptionValues) => boolean;
-  /** Reports wrong usage and reads local input before a server is contacted. The result is passed to `run`. */
   prepare?: (values: OptionValues) => Promise<unknown>;
   run: (context: CommandContext, input: unknown) => Promise<void>;
 }
@@ -107,7 +115,8 @@ const commands: Record<string, Command> = {
         ApplyOperationsResponseSchema,
         input,
       );
-      print({ board, createdIds, deletedIds });
+      const warnings = findTextOverflows(board, collectTouchedIds(input, createdIds, deletedIds));
+      print({ board, createdIds, deletedIds, ...(warnings.length > 0 ? { warnings } : {}) });
     },
   },
   layout: {
@@ -149,6 +158,58 @@ const commands: Record<string, Command> = {
       const url = client.boardUrl(boardId);
       await openInBrowser(url);
       print({ url });
+    },
+  },
+  screenshot: {
+    options: {
+      focused: { type: 'boolean' },
+      section: { type: 'string' },
+      ids: { type: 'string' },
+      rect: { type: 'string' },
+      selected: { type: 'boolean' },
+      padding: { type: 'string' },
+      width: { type: 'string' },
+      height: { type: 'string' },
+      scale: { type: 'string' },
+      out: { type: 'string', short: 'o' },
+      'chrome-path': { type: 'string' },
+    },
+    takesBoardId: ({ focused }) => !focused,
+    async prepare(values) {
+      return parseCaptureOptions(values);
+    },
+    async run({ client, values, boardId }, input) {
+      const options = input as CaptureOptions;
+      const state = await client.request(
+        'GET',
+        values.focused ? '/api/boards/focused' : boardPath(boardId),
+        BoardStateResponseSchema,
+      );
+      const region = resolveCaptureRegion(
+        state.board,
+        state.selectedIds,
+        options.target,
+        options.padding,
+      );
+      const viewport = computeCaptureViewport(region, options.width, options.height);
+      const outPath = resolveScreenshotOutPath(state.board.id, options.outPath);
+      const url = buildCaptureUrl(client.boardUrl(state.board.id), region);
+      await capturePageScreenshot({
+        url,
+        width: viewport.width,
+        height: viewport.height,
+        scale: options.scale,
+        outPath,
+        chromePath: options.chromePath,
+      });
+      print({
+        path: outPath,
+        boardId: state.board.id,
+        width: Math.round(viewport.width * options.scale),
+        height: Math.round(viewport.height * options.scale),
+        scale: options.scale,
+        region,
+      });
     },
   },
 };
@@ -233,8 +294,40 @@ function parseJson(source: string): unknown {
   }
 }
 
+function collectTouchedIds(
+  input: unknown,
+  createdIds: readonly string[],
+  deletedIds: readonly string[],
+): Set<string> {
+  const deleted = new Set(deletedIds);
+  const touched = new Set<string>();
+  const add = (id: unknown) => {
+    if (typeof id === 'string' && !deleted.has(id)) touched.add(id);
+  };
+  for (const id of createdIds) add(id);
+  const operations =
+    typeof input === 'object' && input !== null && 'operations' in input
+      ? (input as { operations?: unknown }).operations
+      : undefined;
+  if (Array.isArray(operations)) {
+    for (const op of operations) {
+      if (typeof op !== 'object' || op === null || !('op' in op)) continue;
+      const record = op as { op?: unknown; id?: unknown; element?: { id?: unknown } };
+      if (record.op === 'upsert') add(record.element?.id);
+      else if (record.op === 'update') add(record.id);
+    }
+  }
+  return touched;
+}
+
 function boardPath(boardId: string): string {
   return `/api/boards/${encodeURIComponent(boardId)}`;
+}
+
+function resolveScreenshotOutPath(boardId: string, explicitPath?: string): string {
+  if (explicitPath !== undefined) return path.resolve(explicitPath);
+  const safeId = boardId.replace(/[^A-Za-z0-9_-]/g, '_');
+  return path.join(os.tmpdir(), 'agent-whiteboard', 'screenshots', `${safeId}-${Date.now()}.png`);
 }
 
 function detectCurrentProject(cwd = process.cwd()): string | undefined {

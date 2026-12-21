@@ -1,20 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardElements, ConnectorElement } from '../../src/shared';
-import { linkIntent } from '../../src/web/board/canvas/gestures';
+import type { BoardElements, ConnectorElement, ShapeElement } from '../../src/shared';
 import { resize } from '../../src/web/board/canvas/actions';
 import {
   connection,
   resolveEdgeLabelPositions,
   snapTarget,
 } from '../../src/web/board/canvas/geometry';
+import { resolvePointerDownPlan } from '../../src/web/board/canvas/gestures';
+import {
+  DARK_CONTRAST_TEXT,
+  palette,
+  resolveBoxVisuals,
+  resolveConnectorStroke,
+} from '../../src/web/drawing/palette';
 
 describe('resolveEdgeLabelPositions', () => {
   it('keeps an unobstructed connector label at the curve midpoint', () => {
     const c1: ConnectorElement = {
       id: 'c1',
       type: 'connector',
-      fromId: 'a',
-      toId: 'b',
+      start: { kind: 'box', id: 'a' },
+      end: { kind: 'box', id: 'b' },
+      routing: 'curved',
+      strokeStyle: 'solid',
+      strokeWidth: 'thin',
       label: '通常ラベル',
       startHead: 'none',
       endHead: 'arrow',
@@ -121,8 +130,11 @@ describe('resolveEdgeLabelPositions', () => {
       c1: {
         id: 'c1',
         type: 'connector',
-        fromId: 'tl',
-        toId: 'br',
+        start: { kind: 'box', id: 'tl' },
+        end: { kind: 'box', id: 'br' },
+        routing: 'curved',
+        strokeStyle: 'solid',
+        strokeWidth: 'thin',
         label: '確認時間を圧縮',
         startHead: 'none',
         endHead: 'arrow',
@@ -133,8 +145,11 @@ describe('resolveEdgeLabelPositions', () => {
       c2: {
         id: 'c2',
         type: 'connector',
-        fromId: 'bl',
-        toId: 'tr',
+        start: { kind: 'box', id: 'bl' },
+        end: { kind: 'box', id: 'tr' },
+        routing: 'curved',
+        strokeStyle: 'solid',
+        strokeWidth: 'thin',
         label: '素通り63.4%も保護',
         startHead: 'none',
         endHead: 'arrow',
@@ -193,8 +208,11 @@ describe('resolveEdgeLabelPositions', () => {
       c1: {
         id: 'c1',
         type: 'connector',
-        fromId: 'a',
-        toId: 'b',
+        start: { kind: 'box', id: 'a' },
+        end: { kind: 'box', id: 'b' },
+        routing: 'curved',
+        strokeStyle: 'solid',
+        strokeWidth: 'thin',
         label: 'リクエスト',
         startHead: 'none',
         endHead: 'arrow',
@@ -205,8 +223,11 @@ describe('resolveEdgeLabelPositions', () => {
       c2: {
         id: 'c2',
         type: 'connector',
-        fromId: 'b',
-        toId: 'a',
+        start: { kind: 'box', id: 'b' },
+        end: { kind: 'box', id: 'a' },
+        routing: 'curved',
+        strokeStyle: 'solid',
+        strokeWidth: 'thin',
         label: 'レスポンス',
         startHead: 'none',
         endHead: 'arrow',
@@ -231,6 +252,138 @@ describe('resolveEdgeLabelPositions', () => {
         },
       }
     `);
+  });
+
+  it('moves a connector label clear of a section header pill', () => {
+    const c1: ConnectorElement = {
+      id: 'c1',
+      type: 'connector',
+      start: { kind: 'box', id: 'a' },
+      end: { kind: 'box', id: 'b' },
+      routing: 'curved',
+      strokeStyle: 'solid',
+      strokeWidth: 'thin',
+      label: '遷移',
+      startHead: 'none',
+      endHead: 'arrow',
+      color: 'gray',
+      sectionId: null,
+      zIndex: 3,
+    };
+    const elements: BoardElements = {
+      sec: {
+        id: 'sec',
+        type: 'section',
+        title: '承認フロー',
+        x: 160,
+        y: 0,
+        width: 320,
+        height: 240,
+        color: 'blue',
+        sectionId: null,
+        zIndex: -999,
+      },
+      a: {
+        id: 'a',
+        type: 'shape',
+        shape: 'rounded',
+        x: 0,
+        y: 0,
+        width: 120,
+        height: 56,
+        text: 'A',
+        color: 'white',
+        sectionId: null,
+        zIndex: 1,
+      },
+      b: {
+        id: 'b',
+        type: 'shape',
+        shape: 'rounded',
+        x: 400,
+        y: 0,
+        width: 120,
+        height: 56,
+        text: 'B',
+        color: 'white',
+        sectionId: null,
+        zIndex: 2,
+      },
+      c1,
+    };
+    const route = connection(elements, c1)!;
+    const pos = resolveEdgeLabelPositions(elements).c1!;
+    expect(pos).not.toEqual(route.mid);
+    // Section header pill occupies y: 11..45 starting at x: 172; label should move out of it.
+    const overlapsPillBand = pos.x >= 172 && pos.x <= 290 && pos.y >= 11 && pos.y <= 45;
+    expect(overlapsPillBand).toBe(false);
+  });
+
+  it('places labels cleanly along elbow and straight polyline routes', () => {
+    const elbowEdge: ConnectorElement = {
+      id: 'elbow',
+      type: 'connector',
+      start: { kind: 'box', id: 'a', side: 'top' },
+      end: { kind: 'box', id: 'b', side: 'top' },
+      routing: 'elbow',
+      strokeStyle: 'dashed',
+      strokeWidth: 'thin',
+      label: 'リトライ',
+      startHead: 'none',
+      endHead: 'arrow',
+      color: 'orange',
+      sectionId: null,
+      zIndex: 3,
+    };
+    const straightEdge: ConnectorElement = {
+      id: 'straight',
+      type: 'connector',
+      start: { kind: 'point', x: 0, y: 200 },
+      end: { kind: 'point', x: 400, y: 200 },
+      routing: 'straight',
+      strokeStyle: 'solid',
+      strokeWidth: 'thick',
+      label: '時間軸',
+      startHead: 'none',
+      endHead: 'arrow',
+      color: 'gray',
+      sectionId: null,
+      zIndex: 4,
+    };
+    const elements: BoardElements = {
+      a: {
+        id: 'a',
+        type: 'shape',
+        shape: 'rounded',
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 60,
+        text: 'A',
+        color: 'white',
+        sectionId: null,
+        zIndex: 1,
+      },
+      b: {
+        id: 'b',
+        type: 'shape',
+        shape: 'rounded',
+        x: 300,
+        y: 0,
+        width: 100,
+        height: 60,
+        text: 'B',
+        color: 'white',
+        sectionId: null,
+        zIndex: 2,
+      },
+      elbow: elbowEdge,
+      straight: straightEdge,
+    };
+    const positions = resolveEdgeLabelPositions(elements);
+    expect(positions.elbow).toEqual(connection(elements, elbowEdge)!.mid);
+    expect(positions.elbow!.y).toBe(-24);
+    expect(positions.straight).toEqual({ x: 200, y: 200 });
   });
 });
 
@@ -277,28 +430,14 @@ describe('snapTarget', () => {
 
   it('snaps magnetically to a nearby card within radius and excludes the source', () => {
     expect(snapTarget(elements, { x: 245, y: 100 }, 'a', 32)?.id).toBe('b');
-    expect(snapTarget(elements, { x: 100, y: 90 }, 'a', 32)?.id).toBe('sec');
+    expect(snapTarget(elements, { x: 100, y: 90 }, 'a', 32)).toBeUndefined();
   });
 
-  it('keeps a click on the same side despite small pointer motion at any zoom', () => {
-    const a = elements.a;
-    if (!a || a.type !== 'shape') throw Error('missing fixture');
-    const start = { x: 30, y: 30 };
-    const action = { type: 'link', side: 'e', start, pointer: 1, box: a } as const;
-    for (const zoom of [0.25, 1, 2]) {
-      const near = { x: 270, y: 80 };
-      expect(linkIntent(elements, 'a', near, { x: 36, y: 32 }, zoom, action)).toEqual({
-        dragged: false,
-        target: undefined,
-      });
-      expect(linkIntent(elements, 'a', near, { x: 38, y: 30 }, zoom, action).target?.id).toBe('b');
-    }
-  });
-
-  it('leaves the section interior free for new cards while snapping to its perimeter', () => {
-    expect(snapTarget(elements, { x: 180, y: 200 }, 'a', 32, true)).toBeUndefined();
-    expect(snapTarget(elements, { x: 2, y: 200 }, 'a', 32, true)?.id).toBe('sec');
-    expect(snapTarget(elements, { x: 270, y: 80 }, 'a', 32, true)?.id).toBe('b');
+  it('does not snap inside a section interior, but snaps near its border perimeter', () => {
+    expect(snapTarget(elements, { x: 250, y: 220 }, undefined, 32)).toBeUndefined();
+    expect(snapTarget(elements, { x: 12, y: 200 }, undefined, 32)?.id).toBe('sec');
+    expect(snapTarget(elements, { x: -12, y: 200 }, undefined, 32)?.id).toBe('sec');
+    expect(snapTarget(elements, { x: 250, y: 290 }, undefined, 32)?.id).toBe('sec');
   });
 
   it('prefers a card over its enclosing section', () => {
@@ -307,6 +446,135 @@ describe('snapTarget', () => {
 
   it('returns undefined when outside snap radius of all boxes', () => {
     expect(snapTarget(elements, { x: 900, y: 900 }, 'a', 32)).toBeUndefined();
+  });
+});
+
+describe('connector gestures and visual derivation', () => {
+  it('records explicit anchor side when dragging from a link handle and starts free points inside section interiors', () => {
+    const card: ShapeElement = {
+      id: 'card',
+      type: 'shape',
+      shape: 'rounded',
+      x: 100,
+      y: 100,
+      width: 160,
+      height: 80,
+      text: 'Card',
+      color: 'blue-bold',
+      sectionId: 'sec',
+      zIndex: 1,
+    };
+    const elements: BoardElements = {
+      sec: {
+        id: 'sec',
+        type: 'section',
+        title: 'Zone',
+        x: 0,
+        y: 0,
+        width: 600,
+        height: 400,
+        color: 'blue',
+        sectionId: null,
+        zIndex: -999,
+      },
+      card,
+    };
+
+    const handlePlan = resolvePointerDownPlan({
+      pointerId: 1,
+      button: 0,
+      shiftKey: false,
+      start: { x: 180, y: 80 },
+      at: { x: 180, y: 80 },
+      view: { x: 0, y: 0, zoom: 1 },
+      tool: 'select',
+      space: false,
+      source: undefined,
+      hitElementId: undefined,
+      handle: 'link',
+      handleSide: 'top',
+      singleBox: card,
+      snappedTarget: undefined,
+      elements,
+      selection: ['card'],
+    });
+    expect(handlePlan).toMatchObject({
+      kind: 'startLink',
+      source: { kind: 'box', id: 'card', side: 'top' },
+    });
+
+    const interiorPlan = resolvePointerDownPlan({
+      pointerId: 2,
+      button: 0,
+      shiftKey: false,
+      start: { x: 400, y: 250 },
+      at: { x: 400, y: 250 },
+      view: { x: 0, y: 0, zoom: 1 },
+      tool: 'connector',
+      space: false,
+      source: undefined,
+      hitElementId: 'sec',
+      handle: undefined,
+      handleSide: undefined,
+      singleBox: undefined,
+      snappedTarget: undefined,
+      elements,
+      selection: [],
+    });
+    expect(interiorPlan).toMatchObject({
+      kind: 'startLink',
+      source: { kind: 'point', x: 400, y: 250 },
+      selectBox: false,
+    });
+  });
+
+  it('derives dark contrast text for bold shapes with soft or none fills and resolves border/stroke tokens', () => {
+    const base: ShapeElement = {
+      id: 's',
+      type: 'shape',
+      shape: 'rectangle',
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 60,
+      text: 'Zone',
+      color: 'blue-bold',
+      sectionId: null,
+      zIndex: 1,
+    };
+    expect(resolveBoxVisuals(base)).toMatchObject({
+      text: '#ffffff',
+      border: palette['blue-bold'].ink,
+      fillStyle: 'solid',
+      borderStyle: 'solid',
+      textAlign: 'center',
+    });
+    expect(
+      resolveBoxVisuals({
+        ...base,
+        fillStyle: 'soft',
+        borderStyle: 'dashed',
+        borderColor: 'red-bold',
+        textAlign: 'left',
+      }),
+    ).toMatchObject({
+      text: DARK_CONTRAST_TEXT,
+      border: palette['red-bold'].ink,
+      fillStyle: 'soft',
+      borderStyle: 'dashed',
+      textAlign: 'left',
+    });
+    expect(resolveBoxVisuals({ ...base, color: 'black', fillStyle: 'none' }).text).toBe(
+      DARK_CONTRAST_TEXT,
+    );
+    expect(resolveConnectorStroke({ strokeStyle: 'dashed', strokeWidth: 'thin' }, false)).toEqual({
+      width: 2,
+      dashArray: '8 6',
+    });
+    expect(resolveConnectorStroke({ strokeStyle: 'dashed', strokeWidth: 'thick' }, true)).toEqual({
+      width: 5,
+      dashArray: '11 8',
+    });
   });
 });
 

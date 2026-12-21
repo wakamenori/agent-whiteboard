@@ -37,13 +37,10 @@ export interface TidyControlsProps {
 interface Drag {
   readonly handle: TidyHandle;
   readonly pointer: number;
-  /** Screen coordinates. */
   readonly start: Point;
   readonly at: Point;
   readonly base: TidyGrid;
-  /** World cells when the drag began, which a dragged cell lands on. */
   readonly cells: readonly Rect[];
-  /** Board elements when the drag began, to notice concurrent changes to the grid. */
   readonly snapshot: BoardElements;
   readonly grid: TidyGrid;
   readonly preview: BoardElements;
@@ -178,7 +175,6 @@ function createTidy(props: TidyControlsProps) {
     if (active?.pointer === event.pointerId) release();
   }
 
-  /** Arrow keys swap the cell with its neighbour. Returns whether the grid changed. */
   function cellKey(event: KeyboardEvent, id: string): boolean {
     if (event.key === 'Escape' && active) {
       event.preventDefault();
@@ -188,7 +184,6 @@ function createTidy(props: TidyControlsProps) {
     if (!event.key.startsWith('Arrow') || event.altKey || event.ctrlKey || event.metaKey) {
       return false;
     }
-    // The canvas would otherwise nudge the whole selection.
     event.preventDefault();
     const current = detected();
     if (!current || active) return false;
@@ -212,7 +207,6 @@ function createTidy(props: TidyControlsProps) {
 
 type Tidy = ReturnType<typeof createTidy>;
 
-/** Pointer handlers for a handle whose meaning is read when the drag starts. */
 function handlers(tidy: Tidy, handle: () => TidyHandle) {
   return {
     onPointerDown: (event: PointerEvent) => tidy.pointer.begin(event, handle()),
@@ -331,10 +325,6 @@ function TidyPanel(props: { tidy: Tidy; anchor: Point }) {
   );
 }
 
-/**
- * Spacing and order handles for a selection that already forms a grid, such as one the Grid
- * layout made. Mount it while the select tool can manage a selection of two or more elements.
- */
 export function TidyControls(props: TidyControlsProps) {
   const tidy = createTidy(props);
   const screen = (rect: Rect): Rect => {

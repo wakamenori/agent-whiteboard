@@ -1,42 +1,40 @@
-import { dashPattern } from '../../drawing/previewGeometry';
 import { createMemo, createUniqueId, For, onSettled, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
   BODY_FONT_PX,
   LABEL_FONT_PX,
   LINE_HEIGHT,
+  resolveFontPx,
   SECTION_HEADER_HEIGHT,
   SECTION_PADDING,
   SHAPE_INSCRIBE_FACTOR,
-  TEXT_FONT_PX,
   getElement,
   isBox,
   isCard,
+  isRichTextElement,
   type BoardElement,
   type BoardElements,
   type BoxElement,
   type ConnectorElement,
+  type ConnectorHead,
   type Point,
 } from '../../../shared';
-import { palette } from '../../drawing/palette';
+import { palette, resolveBoxVisuals, resolveConnectorStroke } from '../../drawing/palette';
+import { RichTextView } from '../../drawing/RichText';
 import { LabelPill, type Labels } from '../LabelEditor';
-import type { Side } from './quick';
 import { content } from './actions';
 import { connection, type Rect } from './geometry';
 
 export function position(rect: Rect): JSX.CSSProperties {
   return {
-    left: rect.x + 'px',
-    top: rect.y + 'px',
-    width: rect.width + 'px',
-    height: rect.height + 'px',
+    left: `${rect.x}px`,
+    top: `${rect.y}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
   };
 }
 
-function InlineEditor(props: {
-  element: BoardElement;
-  finish: (text?: string, advance?: boolean) => void;
-}) {
+export function InlineEditor(props: { element: BoardElement; finish: (text?: string) => void }) {
   let composing = false;
   let input!: HTMLTextAreaElement;
   onSettled(() => {
@@ -51,25 +49,11 @@ function InlineEditor(props: {
       }}
       aria-label={props.element.type === 'section' ? 'Section title' : 'Edit ' + props.element.type}
       placeholder={props.element.type === 'connector' ? 'Label' : 'Type here…'}
-      onCompositionStart={() => {
-        composing = true;
-      }}
-      onCompositionEnd={() => {
-        composing = false;
-      }}
+      onCompositionStart={() => (composing = true)}
+      onCompositionEnd={() => (composing = false)}
       onBlur={(event) => props.finish(event.currentTarget.value)}
       onKeyDown={(event) => {
         if (event.isComposing || composing || event.keyCode === 229) return;
-        if (
-          event.key === 'Enter' &&
-          (event.metaKey || event.ctrlKey) &&
-          !event.shiftKey &&
-          isCard(props.element)
-        ) {
-          event.preventDefault();
-          if (!event.repeat) props.finish(event.currentTarget.value, true);
-          return;
-        }
         if (event.key === 'Escape') {
           event.preventDefault();
           props.finish();
@@ -85,11 +69,18 @@ function InlineEditor(props: {
 function InlineText(props: {
   element: BoardElement;
   editing: boolean;
-  finish: (text?: string, advance?: boolean) => void;
+  finish: (text?: string) => void;
 }) {
   return (
-    <Show when={props.editing} fallback={content(props.element)}>
-      <InlineEditor element={props.element} finish={props.finish} />
+    <Show
+      when={isRichTextElement(props.element)}
+      fallback={
+        <Show when={props.editing} fallback={content(props.element)}>
+          <InlineEditor element={props.element} finish={props.finish} />
+        </Show>
+      }
+    >
+      <RichTextView value={isRichTextElement(props.element) ? props.element.text : ''} />
     </Show>
   );
 }
@@ -97,31 +88,33 @@ function InlineText(props: {
 interface ItemProps {
   selected: boolean;
   editing: boolean;
-  finish: (text?: string, advance?: boolean) => void;
+  finish: (text?: string) => void;
 }
 
-export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) {
+const DIAMOND_FILL_OPACITY = { solid: 1, soft: 0.32, none: 0 } as const;
+
+export function Box(props: ItemProps & { element: BoxElement; labels: Labels; capture?: boolean }) {
   const item = () => props.element;
   const cardLabels = createMemo(() => {
     const e = item();
     return isCard(e) && e.labelIds ? e.labelIds.flatMap((id) => props.labels.get(id) ?? []) : [];
   });
-  const shape = () => {
-    const e = item();
-    return e.type === 'shape' ? e.shape : '';
-  };
+  const shape = () => (props.element.type === 'shape' ? props.element.shape : '');
+  const visuals = createMemo(() => resolveBoxVisuals(item()));
   const style = createMemo((): JSX.CSSProperties => {
     const e = item();
-    const { fill, ink, text } = palette[e.color];
+    const v = visuals();
     const factor = e.type === 'shape' ? SHAPE_INSCRIBE_FACTOR[e.shape] : 1;
     return {
       ...position(e),
       'z-index': props.editing ? 2147483647 : e.zIndex,
-      'font-size': (e.type === 'text' ? TEXT_FONT_PX[e.fontSize] : BODY_FONT_PX) + 'px',
+      'font-size': (e.type === 'section' ? BODY_FONT_PX : resolveFontPx(e.type, e.fontSize)) + 'px',
       'line-height': LINE_HEIGHT,
-      '--fill': fill,
-      '--ink': ink,
-      '--text': text,
+      'text-align': e.type === 'section' ? undefined : v.textAlign,
+      '--fill': v.fill,
+      '--ink': v.ink,
+      '--border': v.border,
+      '--text': v.text,
       '--inset': 100 / factor + '%',
       '--header': SECTION_HEADER_HEIGHT + 'px',
       '--gutter': SECTION_PADDING + 'px',
@@ -135,7 +128,16 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
         'box',
         item().type,
         shape() || false,
-        { selected: props.selected, editing: props.editing, 'has-labels': !!cardLabels().length },
+        {
+          selected: props.selected,
+          editing: props.editing,
+          'editing-rich': props.editing && isRichTextElement(item()),
+          'has-labels': !!cardLabels().length,
+          'fill-soft': visuals().fillStyle === 'soft',
+          'fill-none': visuals().fillStyle === 'none',
+          'border-dashed': visuals().borderStyle === 'dashed',
+          'border-none': visuals().borderStyle === 'none',
+        },
       ]}
     >
       <Show when={shape() === 'diamond'}>
@@ -143,7 +145,9 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
           <polygon
             points="50,0 100,50 50,100 0,50"
             fill="var(--fill)"
-            stroke="var(--ink)"
+            fill-opacity={DIAMOND_FILL_OPACITY[visuals().fillStyle]}
+            stroke={visuals().borderStyle === 'none' ? 'none' : 'var(--border)'}
+            stroke-dasharray={visuals().borderStyle === 'dashed' ? '6 4' : undefined}
             vector-effect="non-scaling-stroke"
             stroke-width="2"
           />
@@ -154,27 +158,72 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels }) 
           <For each={cardLabels()}>{(label) => <LabelPill label={label} />}</For>
         </div>
       </Show>
-      <div class="content">
-        <InlineText element={item()} editing={props.editing} finish={props.finish} />
-        <Show when={item().type === 'section' && !content(item()) && !props.editing}>Section</Show>
-      </div>
+      <Show when={item().type !== 'section' || props.capture}>
+        <div class={['content', { 'rich-text': isRichTextElement(item()) }]}>
+          <InlineText element={item()} editing={props.editing} finish={props.finish} />
+          <Show when={item().type === 'section' && !content(item()) && !props.editing}>
+            Section
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }
 
+type VisibleHead = Exclude<ConnectorHead, 'none'>;
+
+const MARKER_SPECS: Record<
+  VisibleHead,
+  { viewBox: string; refX: number; refY: number; thin: [number, number]; thick: [number, number] }
+> = {
+  arrow: { viewBox: '0 0 10 10', refX: 9, refY: 5, thin: [10, 10], thick: [14, 14] },
+  dot: { viewBox: '0 0 10 10', refX: 5, refY: 5, thin: [9, 9], thick: [12, 12] },
+  diamond: { viewBox: '0 0 12 10', refX: 11, refY: 5, thin: [12, 10], thick: [16, 13] },
+};
+
+function ConnectorMarker(props: { id: string; kind: VisibleHead; color: string; thick: boolean }) {
+  const spec = () => MARKER_SPECS[props.kind];
+  const size = () => (props.thick ? spec().thick : spec().thin);
+  return (
+    <marker
+      id={props.id}
+      viewBox={spec().viewBox}
+      markerWidth={size()[0]}
+      markerHeight={size()[1]}
+      refX={spec().refX}
+      refY={spec().refY}
+      orient="auto-start-reverse"
+      markerUnits="userSpaceOnUse"
+    >
+      {props.kind === 'dot' ? (
+        <circle cx="5" cy="5" r="4.5" fill={props.color} />
+      ) : (
+        <path
+          d={props.kind === 'diamond' ? 'M1 5 6 1 11 5 6 9Z' : 'M0 0 10 5 0 10 2 5Z'}
+          fill={props.color}
+        />
+      )}
+    </marker>
+  );
+}
+
 export function Edge(
-  props: ItemProps & {
-    element: ConnectorElement;
-    zoom: number;
-    elements: BoardElements;
-    labelPos?: Point;
-  },
+  props: ItemProps & { element: ConnectorElement; elements: BoardElements; labelPos?: Point },
 ) {
   const edge = () => props.element;
   const route = createMemo(() => connection(props.elements, edge()));
-  const markerId = 'arrow-' + createUniqueId();
-  const marker = 'url(#' + markerId + ')';
+  const markerPrefix = 'head-' + createUniqueId();
   const stroke = () => palette[edge().color].ink;
+  const strokeSpec = createMemo(() => resolveConnectorStroke(edge()));
+  const usedHeads = createMemo((): VisibleHead[] => {
+    const heads = new Set<VisibleHead>();
+    const { startHead, endHead } = edge();
+    if (startHead !== 'none') heads.add(startHead);
+    if (endHead !== 'none') heads.add(endHead);
+    return [...heads];
+  });
+  const markerUrl = (head: ConnectorHead) =>
+    head === 'none' ? undefined : `url(#${markerPrefix}-${head})`;
   return (
     <Show when={route()}>
       {(line) => (
@@ -184,28 +233,28 @@ export function Edge(
             class={['wire', { selected: props.selected }]}
             style={{ 'z-index': edge().zIndex }}
           >
-            <defs>
-              <marker
-                id={markerId}
-                viewBox="0 0 10 10"
-                markerWidth={10 / Math.min(1, props.zoom)}
-                markerHeight={10 / Math.min(1, props.zoom)}
-                refX="10"
-                refY="5"
-                orient="auto-start-reverse"
-                markerUnits="userSpaceOnUse"
-              >
-                <path d="M0 0 10 5 0 10 2 5Z" fill={stroke()} />
-              </marker>
-            </defs>
+            <Show when={usedHeads().length}>
+              <defs>
+                <For each={usedHeads()}>
+                  {(head) => (
+                    <ConnectorMarker
+                      id={`${markerPrefix}-${head}`}
+                      kind={head}
+                      color={stroke()}
+                      thick={strokeSpec().width >= 4}
+                    />
+                  )}
+                </For>
+              </defs>
+            </Show>
             <path
               d={line().path}
               stroke={stroke()}
-              stroke-width={edge().strokeWidth ?? 2}
-              stroke-dasharray={dashPattern(edge())}
+              stroke-width={strokeSpec().width}
               stroke-linecap="round"
-              marker-start={edge().startHead === 'arrow' ? marker : undefined}
-              marker-end={edge().endHead === 'arrow' ? marker : undefined}
+              stroke-dasharray={strokeSpec().dashArray}
+              marker-start={markerUrl(edge().startHead)}
+              marker-end={markerUrl(edge().endHead)}
             />
             <path
               class="hit"
@@ -237,24 +286,26 @@ export function Edge(
 }
 
 export function CanvasItem(props: {
-  zoom: number;
   id: string;
   visible: () => BoardElements;
   labels: () => Labels;
   selection: () => string[];
   editingId: () => string | undefined;
   labelPositions: () => Record<string, Point>;
-  finish: (value?: string, advance?: boolean) => void;
+  capture?: boolean;
+  finish: (value?: string) => void;
 }) {
   const element = createMemo(() => getElement(props.visible(), props.id));
   const box = () => {
-    const item = element();
-    return item && isBox(item) ? item : undefined;
+    const el = element();
+    return el && isBox(el) ? el : undefined;
   };
   const edge = () => {
-    const item = element();
-    return item?.type === 'connector' ? item : undefined;
+    const el = element();
+    return el?.type === 'connector' ? el : undefined;
   };
+  const selected = () => props.selection().includes(props.id);
+  const editing = () => props.editingId() === props.id;
   return (
     <>
       <Show when={box()}>
@@ -262,8 +313,9 @@ export function CanvasItem(props: {
           <Box
             element={item()}
             labels={props.labels()}
-            selected={props.selection().includes(props.id)}
-            editing={props.editingId() === props.id}
+            selected={selected()}
+            editing={editing()}
+            capture={props.capture}
             finish={props.finish}
           />
         )}
@@ -271,12 +323,11 @@ export function CanvasItem(props: {
       <Show when={edge()}>
         {(item) => (
           <Edge
-            zoom={props.zoom}
             element={item()}
             elements={props.visible()}
             labelPos={props.labelPositions()[props.id]}
-            selected={props.selection().includes(props.id)}
-            editing={props.editingId() === props.id}
+            selected={selected()}
+            editing={editing()}
             finish={props.finish}
           />
         )}
@@ -286,7 +337,6 @@ export function CanvasItem(props: {
 }
 
 export function GhostWire(props: {
-  zoom: number;
   line: () => { path: string; end: Point };
   snapped: () => boolean;
 }) {
@@ -295,10 +345,9 @@ export function GhostWire(props: {
       <defs>
         <marker
           id="ghost-arrow"
-          viewBox="0 0 10 10"
-          markerWidth={10 / Math.min(1, props.zoom)}
-          markerHeight={10 / Math.min(1, props.zoom)}
-          refX="10"
+          markerWidth="10"
+          markerHeight="10"
+          refX="9"
           refY="5"
           orient="auto"
           markerUnits="userSpaceOnUse"
@@ -314,72 +363,5 @@ export function GhostWire(props: {
         marker-end="url(#ghost-arrow)"
       />
     </svg>
-  );
-}
-
-export function SelectionHandles(props: {
-  rect: () => Rect;
-  suggest: (side?: Side) => void;
-  add?: (side: Side) => void;
-}) {
-  return (
-    <div class="handles" style={position(props.rect())}>
-      <For each={['n', 'e', 's', 'w']}>
-        {(edge) => <span class={`edge edge-${edge}`} data-handle={edge} />}
-      </For>
-      <For each={['nw', 'ne', 'se', 'sw']}>
-        {(corner) => <span class={corner} data-handle={corner} />}
-      </For>
-      <For each={['n', 'e', 's', 'w'] as const}>
-        {(side) => (
-          <button
-            type="button"
-            class={'link-' + side}
-            data-side={side}
-            data-handle="link"
-            title={props.add ? 'Click to add · Drag to connect' : 'Drag to connect'}
-            aria-label={
-              (props.add ? 'Add ' : 'Connect ') +
-              { n: 'above', e: 'right', s: 'below', w: 'left' }[side]
-            }
-            onPointerEnter={() => props.suggest(side)}
-            onPointerLeave={() => props.suggest()}
-            onFocus={() => props.suggest(side)}
-            onBlur={() => props.suggest()}
-            onClick={(e) => {
-              if (e.detail === 0) props.add?.(side);
-            }}
-          />
-        )}
-      </For>
-    </div>
-  );
-}
-
-export function CanvasOverlays(props: {
-  snapRect: () => Rect | undefined;
-  handleRect: () => Rect | undefined;
-  marquee: () => Rect | undefined;
-  suggest: (side?: Side) => void;
-  add?: (side: Side) => void;
-  showEmptyHint: () => boolean;
-}) {
-  return (
-    <>
-      <Show when={props.snapRect()}>
-        {(rect) => <div class="snap-ring" style={position(rect())} />}
-      </Show>
-      <Show when={props.handleRect()}>
-        {(rect) => <SelectionHandles rect={rect} suggest={props.suggest} add={props.add} />}
-      </Show>
-      <Show when={props.marquee()}>
-        {(rect) => <div class="marquee" style={position(rect())} />}
-      </Show>
-      <Show when={props.showEmptyHint()}>
-        <div class="canvas-hint">
-          Choose a tool below or press <kbd>S</kbd> to add a sticky note
-        </div>
-      </Show>
-    </>
   );
 }

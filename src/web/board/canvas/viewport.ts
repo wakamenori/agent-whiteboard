@@ -1,10 +1,37 @@
-import { createSignal } from 'solid-js';
-import { type BoardElements, type Point } from '../../../shared';
 import { revealDelta } from './organize';
-import { drawingBounds, bounds, center, type Rect } from './geometry';
+import { createSignal } from 'solid-js';
+import { elementsWorldBounds, type BoardElements, type Point } from '../../../shared';
+import { center, type Rect } from './geometry';
 
 const limit = (zoom: number) => Math.min(5, Math.max(0.02, zoom));
 const screenCenter = () => ({ x: innerWidth / 2, y: innerHeight / 2 });
+
+function parseFiniteParam(params: URLSearchParams, key: string): number | undefined {
+  const raw = params.get(key);
+  if (raw === null || raw.trim() === '') return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+export function parseCaptureRect(search: string): Rect | undefined {
+  const params = new URLSearchParams(search);
+  if (params.get('capture') !== '1') return undefined;
+  const x = parseFiniteParam(params, 'x');
+  const y = parseFiniteParam(params, 'y');
+  const width = parseFiniteParam(params, 'w');
+  const height = parseFiniteParam(params, 'h');
+  if (
+    x === undefined ||
+    y === undefined ||
+    width === undefined ||
+    height === undefined ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return undefined;
+  }
+  return { x, y, width, height };
+}
 
 export function createViewport() {
   const [view, setView] = createSignal({ ...screenCenter(), zoom: 1 });
@@ -23,20 +50,26 @@ export function createViewport() {
     setView({ x: at.x - origin.x * zoom, y: at.y - origin.y * zoom, zoom });
   }
 
-  function fit(elements: BoardElements, maxZoom = 1) {
-    const boxes = drawingBounds(elements);
+  function fitRect(rect: Rect) {
     const middle = screenCenter();
-    if (!boxes.length) {
+    const origin = center(rect);
+    const zoom = limit(Math.min(innerWidth / rect.width, innerHeight / rect.height));
+    setView({ x: middle.x - origin.x * zoom, y: middle.y - origin.y * zoom, zoom });
+  }
+
+  function fit(elements: BoardElements, maxZoom = 1) {
+    const rect = elementsWorldBounds(elements, Object.values(elements));
+    const middle = screenCenter();
+    if (!rect) {
       setView({ ...middle, zoom: 1 });
       return;
     }
-    const rect = bounds(boxes);
     const origin = center(rect);
     const zoom = limit(
       Math.min(
         maxZoom,
-        Math.max(80, innerWidth - 130) / rect.width,
-        Math.max(80, innerHeight - 230) / rect.height,
+        Math.max(80, innerWidth - 130) / Math.max(1, rect.width),
+        Math.max(80, innerHeight - 230) / Math.max(1, rect.height),
       ),
     );
     setView({ x: middle.x - origin.x * zoom, y: middle.y - origin.y * zoom, zoom });
@@ -54,7 +87,7 @@ export function createViewport() {
     );
     if (x || y) setView((v) => ({ ...v, x: v.x + x, y: v.y + y }));
   }
-  return { view, setView, world, screen, zoomBy, fit, reveal };
+  return { view, setView, world, screen, zoomBy, fit, fitRect, reveal };
 }
 
 export type Viewport = ReturnType<typeof createViewport>;
