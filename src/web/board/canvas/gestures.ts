@@ -1,7 +1,11 @@
+import type { WireEdit } from './connector';
+import type { QuickRequest } from './quick';
 import {
   connectorBoxIds,
   getElement,
   isBox,
+  isCard,
+  routeBounds,
   translateConnectorPoints,
   type AnchorSide,
   type BoardElement,
@@ -11,7 +15,7 @@ import {
   type ConnectorEndpoint,
   type Point,
 } from '../../../shared';
-import { adopt, expanded, hasPointEndpoint, resize } from './actions';
+import { connectsWithin, adopt, expanded, hasPointEndpoint, resize } from './actions';
 import { bounds, connection, getBox, snapTarget, type Rect } from './geometry';
 import { resolveShortcut, type Shortcut, type ShortcutKeyEvent, type Tool } from './shortcuts';
 
@@ -23,7 +27,8 @@ export type Gesture = GestureStart &
     | { type: 'move'; boxes: BoxElement[]; connectors: ConnectorElement[] }
     | { type: 'resize'; box: BoxElement; corner: string }
     | { type: 'marquee'; keep: string[] }
-    | { type: 'link'; source: ConnectorEndpoint }
+    | WireEdit
+    | { type: 'link'; source: ConnectorEndpoint; quick?: Pick<QuickRequest, 'originId' | 'side'> }
   );
 
 export function computePinch(
@@ -47,7 +52,13 @@ export interface NudgeSession {
 
 function collectMovableSelection(elements: BoardElements, selected: BoardElement[]) {
   const all = expanded(adopt(elements, selected), selected);
-  return { boxes: all.filter(isBox), connectors: all.filter(hasPointEndpoint) };
+  const boxes = all.filter(isBox);
+  const ids = new Set(boxes.map((b) => b.id));
+  const connectors = all.filter(hasPointEndpoint);
+  for (const edge of Object.values(elements)) {
+    if (connectsWithin(edge, ids) && edge.waypoint) connectors.push(edge);
+  }
+  return { boxes, connectors };
 }
 
 function buildMovedPreview(
@@ -101,7 +112,7 @@ export function computeSelectionWorldBounds(
       rects.push(e);
     } else {
       const line = connection(visible, e);
-      if (line) rects.push({ ...line.mid, width: 0, height: 0 });
+      if (line) rects.push(routeBounds(line));
     }
   }
   return rects.length > 0 ? bounds(rects) : undefined;
@@ -133,6 +144,8 @@ export interface PointerDownContext {
   tool: Tool;
   space: boolean;
   source: ConnectorEndpoint | undefined;
+  locked?: ReadonlySet<string>;
+  background?: boolean;
   hitElementId: string | undefined;
   handle: string | undefined;
   handleSide: AnchorSide | undefined;
@@ -175,8 +188,15 @@ function startLinkPlan(
   at: Point,
   selectBox: boolean,
   base: GestureStart,
+  quick?: Pick<QuickRequest, 'originId' | 'side'>,
 ): PointerDownPlan {
-  return { kind: 'startLink', source, at, selectBox, gesture: { ...base, type: 'link', source } };
+  return {
+    kind: 'startLink',
+    source,
+    at,
+    selectBox,
+    gesture: { ...base, type: 'link', source, ...(quick ? { quick } : {}) },
+  };
 }
 
 function resolveConnectorPointerDown(ctx: PointerDownContext, base: GestureStart): PointerDownPlan {
@@ -207,7 +227,11 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
       const source: ConnectorEndpoint = ctx.handleSide
         ? { kind: 'box', id: ctx.singleBox.id, side: ctx.handleSide }
         : { kind: 'box', id: ctx.singleBox.id };
-      return startLinkPlan(source, ctx.at, false, base);
+      const quick =
+        ctx.handleSide && isCard(ctx.singleBox)
+          ? { originId: ctx.singleBox.id, side: ctx.handleSide }
+          : undefined;
+      return startLinkPlan(source, ctx.at, false, base, quick);
     }
     return {
       kind: 'resize',
@@ -215,7 +239,7 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
     };
   }
   const item = ctx.hitElementId ? getElement(ctx.elements, ctx.hitElementId) : undefined;
-  if (!item) {
+  if (!item || (ctx.background && ctx.locked?.has(item.id))) {
     const keep = ctx.shiftKey ? ctx.selection : [];
     return {
       kind: 'marquee',
@@ -223,6 +247,13 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
       gesture: { ...base, type: 'marquee', keep },
     };
   }
+  return selectItem(ctx, base, item);
+}
+function selectItem(
+  ctx: PointerDownContext,
+  base: GestureStart,
+  item: BoardElement,
+): PointerDownPlan {
   if (ctx.shiftKey) {
     const nextSelection = ctx.selection.includes(item.id)
       ? ctx.selection.filter((key) => key !== item.id)
@@ -230,7 +261,8 @@ function resolveSelectPointerDown(ctx: PointerDownContext, base: GestureStart): 
     return { kind: 'selectionOnly', nextSelection };
   }
   const nextSelection = ctx.selection.includes(item.id) ? undefined : [item.id];
-  if (!isBox(item) && !hasPointEndpoint(item)) return { kind: 'selectAndMove', nextSelection };
+  if (ctx.locked?.has(item.id) || (!isBox(item) && !hasPointEndpoint(item)))
+    return { kind: 'selectAndMove', nextSelection };
   const activeSelected = (nextSelection ?? ctx.selection).flatMap(
     (id) => getElement(ctx.elements, id) ?? [],
   );
@@ -269,6 +301,7 @@ export function resolveGestureMovePlan(input: {
   current: Point;
   zoom: number;
   hasActiveOverlay: boolean;
+  locked?: ReadonlySet<string>;
   toWorld: (p: Point) => Point;
   elements: BoardElements;
   selection: string[];
@@ -307,7 +340,7 @@ export function resolveGestureMovePlan(input: {
     const b = toWorld({ x: rect.x + rect.width, y: rect.y + rect.height });
     const ids = new Set(action.keep);
     for (const e of Object.values(elements).filter(isBox)) {
-      if (isBoxInsideMarquee(e, a, b)) ids.add(e.id);
+      if (!input.locked?.has(e.id) && isBoxInsideMarquee(e, a, b)) ids.add(e.id);
     }
     const changed = ids.size !== selection.length || selection.some((id) => !ids.has(id));
     return { kind: 'marquee', rect, nextSelection: changed ? [...ids] : undefined };

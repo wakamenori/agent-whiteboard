@@ -29,7 +29,7 @@ export function CardInspector(props: { board: () => BoardDocument; session: Sess
         const [managing, setManaging] = createSignal(false);
         return (
           <aside class="panel inspector" aria-label="Card properties">
-            <details open>
+            <details>
               <summary>
                 <span
                   class="card-kind"

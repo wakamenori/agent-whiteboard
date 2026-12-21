@@ -27,6 +27,24 @@ Use `wb` to collaborate with the user on a local FigJam-like infinite canvas (de
    - Capture the whole board, a section (`--section <id>`), specific elements (`--ids a,b`), the user's selection (`--selected`), or a world-coordinate rectangle (`--rect x,y,w,h`) as a PNG via headless Chrome/Chromium.
    - Read the returned `path` image to verify layout, overlaps, text wrapping, and connector routing; use `region` in the JSON response to zoom into a sub-rectangle if needed.
 
+## Requests copied from the browser
+
+The user can select elements, click **Ask agent**, and paste the copied request into your chat. It starts with a fixed board ID and element IDs:
+
+```text
+agent-whiteboard request: Summarize
+Board ID: board_abc123
+Element IDs (3): ["n1","n2","n3"]
+```
+
+- Read that board with `wb get <boardId>`, even if the user has switched boards since copying. Do not use `wb get --focused` or the current `selectedIds`, because they may point somewhere else now.
+- Check that every listed ID is still in `board.elements`. If any is missing, stop, name the missing IDs, and change nothing.
+- **Summarize**: write the summary in the board order of the listed elements and add it as one new `text` element with `wb apply <boardId>`. Leave the listed elements where they are.
+- **Suggest labels**: propose labels in chat and wait. After the user agrees, define only the agreed labels with `defineLabel` and add them with `update` and `addLabelIds`.
+- **Extend diagram**: add new elements and connectors with new IDs. Do not move, edit, or delete existing elements, and do not run a top-level `layout`.
+- The user may have edited the request. Their wording wins over these defaults.
+- The browser does not track the request. Reply with the IDs you created or changed.
+
 ## Commands
 
 ```bash
@@ -57,7 +75,10 @@ Allowed `color` tokens:
 - **Shape**: `{ "op": "upsert", "element": { "id": "n1", "type": "shape", "shape": "rectangle"|"rounded"|"ellipse"|"diamond", "text": "..."|[blocks], "color": "white", "fillStyle": "solid"|"soft"|"none", "borderStyle": "solid"|"dashed"|"none", "borderColor": "blue"|null, "textAlign": "left"|"center"|"right", "fontSize": "sm"|"md"|"lg"|"xl", "sectionId": "sec1" } }`
 - **Sticky**: `{ "op": "upsert", "element": { "id": "s1", "type": "sticky", "text": "..."|[blocks], "color": "yellow", "textAlign": "left"|"center"|"right", "fontSize": "sm"|"md"|"lg"|"xl", "sectionId": "sec1" } }`
 - **Text**: `{ "op": "upsert", "element": { "id": "t1", "type": "text", "text": "..."|[blocks], "fontSize": "sm"|"md"|"lg"|"xl", "textAlign": "left"|"center"|"right", "color": "gray" } }`
-- **Connector**: `{ "op": "upsert", "element": { "id": "c1", "type": "connector", "start": { "kind": "box", "id": "n1", "side": "top"|"right"|"bottom"|"left" } | { "kind": "point", "x": 0, "y": 0 }, "end": { "kind": "box", "id": "n2" } | { "kind": "point", "x": 200, "y": 0 }, "routing": "curved"|"elbow"|"straight", "strokeStyle": "solid"|"dashed", "strokeWidth": "thin"|"thick", "label": "optional", "startHead": "none"|"arrow"|"dot"|"diamond", "endHead": "none"|"arrow"|"dot"|"diamond", "color": "gray" } }`
+- **Connector geometry**: When a box endpoint specifies a side, an optional `offset` from 0 to 1 measures from the top or left of that side. Set `"waypoint": { "x": 100, "y": 50 }` to pin a bend, or `"waypoint": null` to restore automatic routing.
+- **Connector**: `{ "op": "upsert", "element": { "id": "c1", "type": "connector", "start": { "kind": "box", "id": "n1", "side": "top"|"right"|"bottom"|"left" } | { "kind": "point", "x": 0, "y": 0 }, "end": { "kind": "box", "id": "n2" } | { "kind": "point", "x": 200, "y": 0 }, "routing": "curved"|"elbow"|"straight", "strokeStyle": "solid"|"dashed"|"dotted", "strokeWidth": "thin"|"thick"|1..8, "label": "optional", "startHead": "none"|"arrow"|"dot"|"diamond", "endHead": "none"|"arrow"|"dot"|"diamond", "color": "gray" } }`
+  - A box endpoint can include an `offset` with its `side`. It runs from 0 to 1, left to right or top to bottom. Use a point endpoint for a free end.
+  - Set `waypoint` to a board point such as `{"x":150,"y":240}` to route through it, or to null to clear it. Preserve existing ports and bends during unrelated edits.
 - **Update**: `{ "op": "update", "id": "n1", "patch": { "text": "...", "color": "green", "borderColor": null } }` (`null` clears optional `borderColor` or `sectionId`)
 - **Delete**: `{ "op": "delete", "id": "n1" }` (cascades to attached box-endpoint connectors)
 - **Layout**: `{ "op": "layout", "mode": "flow"|"grid", "direction": "LR"|"TB", "sectionId": "sec1" }`

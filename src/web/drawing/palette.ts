@@ -80,8 +80,16 @@ export function resolveConnectorStroke(
   edge: Pick<ConnectorElement, 'strokeStyle' | 'strokeWidth'>,
   selected = false,
 ): { width: number; dashArray?: string } {
-  const thick = edge.strokeWidth === 'thick';
-  const width = thick ? (selected ? 5 : 4) : selected ? 3 : 2;
-  const dashArray = edge.strokeStyle === 'dashed' ? (thick ? '11 8' : '8 6') : undefined;
+  const weight = edge.strokeWidth;
+  const width =
+    (typeof weight === 'number' ? weight : weight === 'thick' ? 4 : 2) + (selected ? 1 : 0);
+  const dashArray =
+    edge.strokeStyle === 'dotted'
+      ? '0 ' + width * 3
+      : edge.strokeStyle === 'dashed'
+        ? width >= 4
+          ? '11 8'
+          : '8 6'
+        : undefined;
   return { width, dashArray };
 }

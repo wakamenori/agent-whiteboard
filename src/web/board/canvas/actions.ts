@@ -7,6 +7,7 @@ import {
   isBox,
   plainText,
   type BoardElement,
+  type ColorToken,
   type BoardElements,
   type BoardOperation,
   type BoxElement,
@@ -197,20 +198,25 @@ function duplicateEndpoint(
   return { ...endpoint, id: copies.get(endpoint.id) ?? endpoint.id };
 }
 
+export function connectsWithin(
+  edge: BoardElement,
+  ids: { has(id: string): boolean },
+): edge is ConnectorElement {
+  return (
+    edge.type === 'connector' &&
+    edge.start.kind === 'box' &&
+    edge.end.kind === 'box' &&
+    ids.has(edge.start.id) &&
+    ids.has(edge.end.id)
+  );
+}
 export function duplicate(elements: BoardElements, items: BoardElement[], nextId?: () => string) {
   const adopted = adopt(elements, items);
   const originals = expanded(adopted, items);
   const used = new Set(Object.keys(adopted));
   const copies = new Map(originals.map((e) => [e.id, allocateCopyId(e.type, used, nextId)]));
   for (const e of Object.values(adopted)) {
-    if (
-      e.type === 'connector' &&
-      e.start.kind === 'box' &&
-      e.end.kind === 'box' &&
-      copies.has(e.start.id) &&
-      copies.has(e.end.id) &&
-      !copies.has(e.id)
-    ) {
+    if (connectsWithin(e, copies) && !copies.has(e.id)) {
       originals.push(e);
       copies.set(e.id, allocateCopyId('connector', used, nextId));
     }
@@ -229,6 +235,7 @@ export function duplicate(elements: BoardElements, items: BoardElement[], nextId
                 ...e,
                 ...common,
                 start: duplicateEndpoint(e.start, copies, 28),
+                ...(e.waypoint ? { waypoint: { x: e.waypoint.x + 28, y: e.waypoint.y + 28 } } : {}),
                 end: duplicateEndpoint(e.end, copies, 28),
               }
             : { ...e, ...common, x: e.x + 28, y: e.y + 28 },
@@ -285,11 +292,24 @@ export function resize(box: BoxElement, handle: string, delta: Point): BoxElemen
   };
 }
 
-function endpointsDiffer(a: ConnectorEndpoint, b: ConnectorEndpoint): boolean {
-  if (a.kind !== b.kind) return true;
-  if (a.kind === 'point' && b.kind === 'point') return a.x !== b.x || a.y !== b.y;
-  if (a.kind === 'box' && b.kind === 'box') return a.id !== b.id || a.side !== b.side;
-  return false;
+export function connectorMovementPatch(
+  before: ConnectorElement,
+  after: ConnectorElement,
+): ElementPatch {
+  const patch: ElementPatch = {};
+  for (const field of ['start', 'end'] as const) {
+    const from = before[field],
+      to = after[field];
+    if (from.kind === 'point' && to.kind === 'point' && (from.x !== to.x || from.y !== to.y))
+      patch[field] = to;
+  }
+  if (
+    before.waypoint &&
+    after.waypoint &&
+    (before.waypoint.x !== after.waypoint.x || before.waypoint.y !== after.waypoint.y)
+  )
+    patch.waypoint = after.waypoint;
+  return patch;
 }
 
 function movedConnectorOperations(
@@ -302,15 +322,14 @@ function movedConnectorOperations(
     if (e.type !== 'connector') continue;
     const current = getElement(elements, e.id);
     if (!current || current.type !== 'connector') continue;
-    const patch: ElementPatch = {};
-    if (endpointsDiffer(current.start, e.start)) patch.start = e.start;
-    if (endpointsDiffer(current.end, e.end)) patch.end = e.end;
+    const patch = connectorMovementPatch(current, e);
     const movesWithParent = !!e.sectionId && moving.has(e.sectionId);
-    const nextSectionId = movesWithParent
-      ? (e.sectionId ?? null)
-      : resolveConnectorSectionId(elements, e.start, e.end, moving);
+    const nextSectionId =
+      movesWithParent || !hasPointEndpoint(e)
+        ? (e.sectionId ?? null)
+        : resolveConnectorSectionId(elements, e.start, e.end, moving);
     if (nextSectionId !== (current.sectionId ?? null)) patch.sectionId = nextSectionId;
-    if (patch.start || patch.end || patch.sectionId !== undefined) {
+    if (Object.keys(patch).length) {
       operations.push({ op: 'update', id: e.id, patch });
     }
   }
@@ -352,7 +371,7 @@ export function moveOperations(
   return operations;
 }
 
-function defaultInsertedBoxSize(type: BoxElement['type'], kind: ShapeKind): Size {
+export function defaultInsertedBoxSize(type: BoxElement['type'], kind: ShapeKind): Size {
   if (type === 'section') return estimateElementSize('section', '');
   if (type === 'sticky') return { width: 192, height: 176 };
   if (type === 'shape') return { width: 180, height: kind === 'diamond' ? 140 : 104 };
@@ -365,6 +384,7 @@ export function buildInsertedBoxOps(
   type: BoxElement['type'],
   kind: ShapeKind,
   at: Point,
+  stickyColor?: ColorToken,
 ): BoardOperation[] {
   const size = defaultInsertedBoxSize(type, kind);
   const common = {
@@ -380,7 +400,12 @@ export function buildInsertedBoxOps(
       ? { ...common, type, title: 'Section' }
       : type === 'shape'
         ? { ...common, type, text: '', shape: kind }
-        : { ...common, type, text: '' };
+        : {
+            ...common,
+            type,
+            text: '',
+            ...(type === 'sticky' && stickyColor ? { color: stickyColor } : {}),
+          };
   const contents = type === 'section' ? membershipOperations(elements, common) : [];
   return [{ op: 'upsert', element }, ...contents];
 }

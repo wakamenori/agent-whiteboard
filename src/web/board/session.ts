@@ -12,13 +12,14 @@ import * as Sync from './state/sync';
 
 export type { ActiveEditingState, EditingSessionState, EditingSurface } from './state/editing';
 
+type SessionOptions = { live?: boolean; recover?: (value: string) => void };
 type Driver = {
+  recover: SessionOptions['recover'];
   url: string;
   live: boolean;
   sync: () => Sync.SyncState;
   apply: (next: Sync.SyncState, pruned?: string[]) => void;
-  fail: (err: unknown) => void;
-  clearError: () => void;
+  setError: (msg: string) => void;
 };
 
 function sendWriteRequest(url: string, { mutationId, change }: Sync.PreparedWrite) {
@@ -40,13 +41,13 @@ async function executeRefreshLoop(d: Driver, token: number): Promise<void> {
     const wasUnloaded = d.sync().displayed === undefined;
     const done = Sync.completeRefresh(d.sync(), token, state.board, state.selectedIds);
     d.apply(done.state, done.prunedSelection);
-    if (wasUnloaded && done.accepted) d.clearError();
+    if (wasUnloaded && done.accepted) d.setError('');
     if (done.nextFetchToken !== undefined) await executeRefreshLoop(d, done.nextFetchToken);
   } catch (err) {
     const failed = Sync.failRefresh(d.sync(), token, isNotFoundError(err));
     d.apply(failed.state);
     if (failed.deleted && d.live) return navigate('/');
-    if (!failed.stale) d.fail(err);
+    if (!failed.stale) d.setError(errorMessage(err));
     if (failed.nextFetchToken === undefined) return;
     if (failed.retryDelayMs)
       await new Promise<void>((r) => window.setTimeout(r, failed.retryDelayMs));
@@ -72,7 +73,8 @@ async function runWritePump(d: Driver): Promise<void> {
       const out = Sync.applyWriteSuccess(d.sync(), prep.request.mutationId, res);
       d.apply(out.state, out.prunedSelection);
     } catch (err) {
-      d.fail(err);
+      for (const text of Sync.unsavedText(d.sync())) d.recover?.(text);
+      d.setError(errorMessage(err));
       d.apply(Sync.applyWriteFailure(d.sync(), errorMessage(err)));
       await runRefresh(d);
     }
@@ -80,7 +82,7 @@ async function runWritePump(d: Driver): Promise<void> {
   if (Sync.needsPostDrainRefresh(d.sync())) void runRefresh(d);
 }
 
-function bindMutations(d: Driver, setError: (msg: string) => void) {
+function bindMutations(d: Driver) {
   const finish = (out: {
     ok?: boolean;
     state: Sync.SyncState;
@@ -88,19 +90,15 @@ function bindMutations(d: Driver, setError: (msg: string) => void) {
     error?: string;
     wrote?: boolean;
   }) => {
-    if (out.error) setError(out.error);
+    if (out.error) d.setError(out.error);
     d.apply(out.state, out.prunedSelection);
     if (out.wrote !== false && out.ok !== false) void runWritePump(d);
     return out.ok ?? true;
   };
-  const commit = (change: Sync.Change, record = true): boolean =>
-    finish(
-      Sync.enqueueCommit(
-        d.sync(),
-        Sync.assignChangeIds(change, nanoid),
-        record ? nanoid(8) : undefined,
-      ),
-    );
+  const commit = (change: Sync.Change, record = true): boolean => {
+    const ids = Sync.assignChangeIds(change, nanoid);
+    return finish(Sync.enqueueCommit(d.sync(), ids, record ? nanoid(8) : undefined));
+  };
   return {
     commit,
     travel: (redo = false) => void finish(Sync.enqueueTravel(d.sync(), redo)),
@@ -164,7 +162,7 @@ function mountLifecycle(
   });
 }
 
-export function createSession(id: string, { live = true }: { live?: boolean } = {}) {
+export function createSession(id: string, { live = true, recover }: SessionOptions = {}) {
   let current = Sync.createSyncState();
   let inSettled = false;
   const [sync, setSync] = createSignal(current);
@@ -177,12 +175,12 @@ export function createSession(id: string, { live = true }: { live?: boolean } = 
     if (!inSettled) flushSignals();
   };
   const driver: Driver = {
+    recover,
     url: '/api/boards/' + id,
     live,
     sync: () => current,
     apply,
-    fail: (e) => setError(errorMessage(e)),
-    clearError: () => setError(''),
+    setError,
   };
   const select = (ids: string[]) => apply(Sync.setLocalSelection(current, ids, sendSelection(ids)));
   const focus = () => {
@@ -204,7 +202,9 @@ export function createSession(id: string, { live = true }: { live?: boolean } = 
     editing: () => sync().editing,
     canUndo: () => sync().past.length > 0,
     canRedo: () => sync().future.length > 0,
-    ...bindMutations(driver, setError),
+    externalChanges: () => Sync.summarizeExternalChanges(sync()),
+    dismissChanges: () => apply(Sync.discardExternal(current)),
+    ...bindMutations(driver),
   };
 }
 

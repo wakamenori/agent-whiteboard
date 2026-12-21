@@ -17,7 +17,6 @@ import {
   bounds,
   center,
   connection,
-  curve,
   getBox,
   routeConnectorEndpoints,
   routePointAndTangent,
@@ -31,7 +30,6 @@ export {
   bounds,
   center,
   connection,
-  curve,
   getBox,
   routeConnectorEndpoints,
   type EdgeRoute,
@@ -203,21 +201,12 @@ export function sectionAt(elements: BoardElements, point: Point, exclude = new S
   );
 }
 
-function distanceToRect(point: Point, rect: Rect): number {
-  const dx = Math.max(rect.x - point.x, 0, point.x - (rect.x + rect.width));
-  const dy = Math.max(rect.y - point.y, 0, point.y - (rect.y + rect.height));
-  return Math.hypot(dx, dy);
-}
-
-function distanceToRectBorder(point: Point, rect: Rect): number {
-  const outside = distanceToRect(point, rect);
-  if (outside > 0) return outside;
-  return Math.min(
-    point.x - rect.x,
-    rect.x + rect.width - point.x,
-    point.y - rect.y,
-    rect.y + rect.height - point.y,
-  );
+export function snapDistance(p: Point, box: BoxElement): number {
+  const dx = Math.max(box.x - p.x, 0, p.x - (box.x + box.width));
+  const dy = Math.max(box.y - p.y, 0, p.y - (box.y + box.height));
+  const outside = Math.hypot(dx, dy);
+  if (outside > 0 || box.type !== 'section') return outside;
+  return Math.min(p.x - box.x, box.x + box.width - p.x, p.y - box.y, box.y + box.height - p.y);
 }
 
 /**
@@ -237,8 +226,7 @@ export function snapTarget(
 
   for (const el of Object.values(elements)) {
     if (!isBox(el) || el.id === excludeId) continue;
-    const dist =
-      el.type === 'section' ? distanceToRectBorder(point, el) : distanceToRect(point, el);
+    const dist = snapDistance(point, el);
     if (dist > radius) continue;
     const rank = el.type === 'section' ? 1 : 0;
     if (

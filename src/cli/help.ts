@@ -30,7 +30,8 @@ Elements for "upsert":
   {"type":"shape","text":"..."|[blocks],"shape":"${ShapeKindSchema.options.join('|')}","fillStyle":"${FillStyleSchema.options.join('|')}","borderStyle":"${BorderStyleSchema.options.join('|')}","borderColor":"...|null","fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
   {"type":"text","text":"..."|[blocks],"fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
   {"type":"section","title":"..."}
-  {"type":"connector","start":{"kind":"box","id":"a","side":"${AnchorSideSchema.options.join('|')}"}|{"kind":"point","x":0,"y":0},"end":{...},"routing":"${ConnectorRoutingSchema.options.join('|')}","strokeStyle":"${StrokeStyleSchema.options.join('|')}","strokeWidth":"${StrokeWidthSchema.options.join('|')}","label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
+  {"type":"connector","start":{"kind":"box","id":"a","side":"${AnchorSideSchema.options.join('|')}","offset":0.5}|{"kind":"point","x":0,"y":0},"end":{...},"waypoint":{"x":100,"y":50},"routing":"${ConnectorRoutingSchema.options.join('|')}","strokeStyle":"${StrokeStyleSchema.options.join('|')}","strokeWidth":"${StrokeWidthSchema.options.join('|')}"|1..8,"label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
+  Box endpoints accept offset (0..1) only with side. Set waypoint to null to reset the bend.
   Optional on all:               id, color, sectionId, zIndex
   Optional on all but connector: x, y, width, height
   Optional on sticky and shape:  properties, labelIds

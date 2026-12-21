@@ -5,12 +5,13 @@ import { text } from 'node:stream/consumers';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { BoardStore } from '../../src/server/store';
-import { BoardDocumentSchema } from '../../src/shared';
+import { applyOperations, BoardDocumentSchema, createBoardDocument } from '../../src/shared';
 import { makeTempDir, startTestServer } from './helpers';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MIGRATE_SCRIPT = path.join(PACKAGE_ROOT, 'scripts', 'migrate-v1-to-v2.mjs');
 const MIGRATE_URL = pathToFileURL(MIGRATE_SCRIPT).href;
+const T0 = '2026-01-01T00:00:00.000Z';
 
 function sampleV1Board(id: string) {
   return {
@@ -90,6 +91,40 @@ function sampleV1Board(id: string) {
       },
     },
   };
+}
+
+function connectorEditorV1Board(id: string, connectors: Record<string, object>) {
+  const board = sampleV1Board(id);
+  const line = (lineId: string, fields: object) => ({
+    id: lineId,
+    type: 'connector',
+    startHead: 'none',
+    endHead: 'arrow',
+    color: 'gray',
+    sectionId: null,
+    zIndex: 10,
+    ...fields,
+  });
+  return {
+    ...board,
+    elements: {
+      ...board.elements,
+      ...Object.fromEntries(
+        Object.entries(connectors).map(([lineId, fields]) => [lineId, line(lineId, fields)]),
+      ),
+    },
+  };
+}
+
+async function writeBoards(boards: Array<{ id: string }>) {
+  const dataDir = await makeTempDir();
+  const boardsDir = path.join(dataDir, 'boards');
+  await mkdir(boardsDir, { recursive: true });
+  for (const board of boards) {
+    const file = path.join(boardsDir, `${board.id}.json`);
+    await writeFile(file, JSON.stringify(board, null, 2), 'utf8');
+  }
+  return { dataDir, boardsDir };
 }
 
 async function runNode(args: string[]) {
@@ -172,6 +207,138 @@ describe('scripts/migrate-v1-to-v2.mjs', () => {
       migrated: [],
       skippedV2: ['board_alpha.json'],
     });
+  });
+
+  it('migrates pinned, detached, bent, and styled connectors, then keeps them as v2', async () => {
+    const v1 = connectorEditorV1Board('board_lines', {
+      pinned: {
+        fromId: 's1',
+        toId: 'n1',
+        fromAnchor: { side: 'e', offset: 0.25 },
+        toAnchor: { side: 'w', offset: 0.5 },
+      },
+      halfFree: { fromId: 's1', toId: null, fromAnchor: null, toAnchor: { x: 400, y: 120 } },
+      free: {
+        fromId: null,
+        toId: null,
+        fromAnchor: { x: -10, y: 5 },
+        toAnchor: { x: 90, y: 5 },
+        waypoint: { x: 40, y: -30 },
+      },
+      styled: {
+        fromId: 'n1',
+        toId: 's1',
+        fromAnchor: { side: 'n', offset: 0 },
+        toAnchor: { side: 's', offset: 1 },
+        waypoint: null,
+        lineStyle: 'dotted',
+        strokeWidth: 3,
+        startHead: 'arrow',
+        label: 'back',
+      },
+      unstyled: { fromId: 's1', toId: 'n1', lineStyle: null, strokeWidth: null },
+    });
+    const { dataDir, boardsDir } = await writeBoards([v1]);
+    const boardPath = path.join(boardsDir, 'board_lines.json');
+
+    const res = await runNode([MIGRATE_SCRIPT, '--data-dir', dataDir]);
+    expect({ code: res.code, stderr: res.stderr }).toEqual({ code: 0, stderr: '' });
+    const migratedRaw = await readFile(boardPath, 'utf8');
+    const migrated = BoardDocumentSchema.parse(JSON.parse(migratedRaw));
+    const common = { routing: 'curved', color: 'gray', sectionId: null, zIndex: 10 };
+    expect(migrated.elements.pinned).toEqual({
+      ...common,
+      id: 'pinned',
+      type: 'connector',
+      start: { kind: 'box', id: 's1', side: 'right', offset: 0.25 },
+      end: { kind: 'box', id: 'n1', side: 'left', offset: 0.5 },
+      strokeStyle: 'solid',
+      strokeWidth: 'thin',
+      startHead: 'none',
+      endHead: 'arrow',
+    });
+    expect(migrated.elements.halfFree).toMatchObject({
+      start: { kind: 'box', id: 's1' },
+      end: { kind: 'point', x: 400, y: 120 },
+    });
+    expect(migrated.elements.halfFree).not.toHaveProperty('waypoint');
+    expect(migrated.elements.free).toMatchObject({
+      start: { kind: 'point', x: -10, y: 5 },
+      end: { kind: 'point', x: 90, y: 5 },
+      waypoint: { x: 40, y: -30 },
+    });
+    expect(migrated.elements.styled).toEqual({
+      ...common,
+      id: 'styled',
+      type: 'connector',
+      start: { kind: 'box', id: 'n1', side: 'top', offset: 0 },
+      end: { kind: 'box', id: 's1', side: 'bottom', offset: 1 },
+      strokeStyle: 'dotted',
+      strokeWidth: 3,
+      startHead: 'arrow',
+      endHead: 'arrow',
+      label: 'back',
+    });
+    expect(migrated.elements.unstyled).toMatchObject({ strokeStyle: 'solid', strokeWidth: 'thin' });
+    expect(migrated.elements.s1).toEqual(v1.elements.s1);
+    expect(await new BoardStore(dataDir).get('board_lines')).toEqual(migrated);
+
+    const second = await runNode([MIGRATE_SCRIPT, '--data-dir', dataDir]);
+    expect({ code: second.code, stderr: second.stderr }).toEqual({ code: 0, stderr: '' });
+    expect(JSON.parse(second.stdout)).toMatchObject({
+      migrated: [],
+      skippedV2: ['board_lines.json'],
+    });
+    expect(await readFile(boardPath, 'utf8')).toBe(migratedRaw);
+  });
+
+  it('aborts with zero modifications on a contradictory connector end in v1 or v2', async () => {
+    const contradictions = [
+      connectorEditorV1Board('board_v1', {
+        bad: { fromId: 's1', toId: null, toAnchor: { side: 'w', offset: 0.5 } },
+      }),
+      connectorEditorV1Board('board_v1', {
+        bad: { fromId: 's1', toId: 'n1', toAnchor: { x: 1, y: 2 } },
+      }),
+      connectorEditorV1Board('board_v1', {
+        bad: { fromId: 's1', toId: 'n1', toAnchor: { side: 'w', offset: 1.5 } },
+      }),
+    ];
+    for (const board of contradictions) {
+      const good = sampleV1Board('board_good');
+      const { dataDir, boardsDir } = await writeBoards([good, board]);
+      const res = await runNode([MIGRATE_SCRIPT, '--data-dir', dataDir]);
+      expect(res.code).toBe(1);
+      expect((JSON.parse(res.stderr) as { error: string }).error).toMatch(
+        /invalid v1 board file "board_v1\.json"/,
+      );
+      expect(JSON.parse(await readFile(path.join(boardsDir, 'board_good.json'), 'utf8'))).toEqual(
+        good,
+      );
+      expect(await readdir(dataDir)).not.toContain('backups');
+    }
+
+    const v2 = applyOperations(createBoardDocument({ title: 'v2' }, T0, 'board_v2'), [
+      { op: 'upsert', element: { type: 'sticky', id: 'a', text: 'a' } },
+      {
+        op: 'upsert',
+        element: {
+          type: 'connector',
+          id: 'c1',
+          start: { kind: 'box', id: 'a' },
+          end: { kind: 'box', id: 'a' },
+        },
+      },
+    ]).board;
+    const c1 = { ...v2.elements.c1, end: { kind: 'box', id: 'a', offset: 0.5 } };
+    const invalidV2 = { ...v2, elements: { ...v2.elements, c1 } };
+    expect(BoardDocumentSchema.safeParse(invalidV2).success).toBe(false);
+    const { dataDir } = await writeBoards([invalidV2]);
+    const res = await runNode([MIGRATE_SCRIPT, '--data-dir', dataDir]);
+    expect(res.code).toBe(1);
+    expect((JSON.parse(res.stderr) as { error: string }).error).toMatch(
+      /invalid v2 board file "board_v2\.json"/,
+    );
   });
 
   it('aborts with zero modifications if any board file is corrupt or unsupported', async () => {

@@ -23,6 +23,13 @@ import {
   StrokeWidthSchema,
   TextAlignSchema,
 } from '../src/shared';
+import {
+  AGENT_REQUEST_GUIDE,
+  AGENT_REQUEST_MODES,
+  agentRequestModeLabel,
+  buildAgentRequest,
+  createAgentRequestTarget,
+} from '../src/web/board/canvas/agentRequestText';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILL_PATH = path.join(ROOT_DIR, 'skills', 'agent-whiteboard', 'SKILL.md');
@@ -160,6 +167,31 @@ describe('SKILL.md and package version contract', () => {
     }
     for (const propType of PropertyTypeSchema.options) {
       expect(markdown).toContain(`"${propType}"`);
+    }
+  });
+
+  it('documents the format, modes, and commands of requests copied from the browser', async () => {
+    const markdown = await readFile(SKILL_PATH, 'utf8');
+    const help = mainHelp();
+    const boardId = 'board_abc123';
+    const target = createAgentRequestTarget(boardId, ['n1', 'n2', 'n3']);
+    if (!target) throw new Error('expected a request target');
+
+    expect(markdown).toContain(`## ${AGENT_REQUEST_GUIDE}\n`);
+    const header = buildAgentRequest(target, 'summary').split('\n').slice(0, 3).join('\n');
+    expect(markdown).toContain(`\`\`\`text\n${header}\n\`\`\``);
+
+    for (const mode of AGENT_REQUEST_MODES) {
+      expect(markdown).toContain(`**${agentRequestModeLabel(mode)}**`);
+      const request = buildAgentRequest(target, mode);
+      const commands = [...request.matchAll(/`(wb [^`]+)`/g)].map((match) =>
+        (match[1] ?? '').replaceAll(boardId, '<boardId>'),
+      );
+      expect(commands).toContain('wb get <boardId>');
+      for (const command of commands) {
+        expect(markdown).toContain(`\`${command}\``);
+        expect(help).toContain(command.split(' ').slice(0, 2).join(' '));
+      }
     }
   });
 

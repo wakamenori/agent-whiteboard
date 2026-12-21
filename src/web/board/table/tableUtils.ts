@@ -60,3 +60,29 @@ export function sortCards(
     return direction === 'asc' ? diff : -diff;
   });
 }
+
+export function toggleLabelFilter(filter: LabelFilter, id: string): LabelFilter {
+  if (filter === 'unlabeled') return [id];
+  return filter.includes(id) ? filter.filter((key) => key !== id) : [...filter, id];
+}
+
+export function pruneLabelFilter(
+  filter: LabelFilter,
+  labels: ReadonlyMap<string, unknown>,
+): LabelFilter {
+  if (filter === 'unlabeled') return filter;
+  const remaining = filter.filter((id) => labels.has(id));
+  return remaining.length === filter.length ? filter : remaining;
+}
+
+export function pruneSort(sort: CardSort | null, definitions: PropertyDefinition[]) {
+  if (!sort?.key.startsWith('prop:')) return sort;
+  return definitions.some((property) => 'prop:' + property.id === sort.key) ? sort : null;
+}
+
+export type ScrollAnchor = { id: string; index: number; offset: number; left: number };
+
+export function anchorRowIndex(anchor: ScrollAnchor, ids: readonly string[]) {
+  const index = ids.indexOf(anchor.id);
+  return index >= 0 ? index : Math.min(anchor.index, ids.length - 1);
+}

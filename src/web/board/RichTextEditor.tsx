@@ -19,10 +19,19 @@ import type { ActiveEditingState, EditingSurface, Session } from './session';
 let adapterPromise: Promise<typeof import('./richTextAdapter')> | undefined;
 const loadAdapter = () => (adapterPromise ??= import('./richTextAdapter'));
 
+export type RichTextEditTarget = Pick<
+  Session,
+  'updateEditDraft' | 'cancelEdit' | 'acceptRemoteEdit'
+> & {
+  commitEdit(advance?: boolean): boolean;
+};
+
 export interface RichTextEditorProps {
   readonly surface: EditingSurface;
   readonly editing: () => ActiveEditingState;
-  readonly session: Session;
+  readonly session: RichTextEditTarget;
+  readonly onAdvance?: (id: string) => void;
+  readonly commitOnEnter?: boolean;
   readonly element?: () => BoxElement | undefined;
   readonly view?: () => { x: number; y: number; zoom: number };
   readonly getBoxEl?: () => HTMLElement | null;
@@ -112,9 +121,11 @@ function attachEditorLifecycle(
           props.session.updateEditDraft(ast);
           syncHeight();
         },
+        onEnter: props.commitOnEnter ? () => props.session.commitEdit() : undefined,
         onCommit: (ast) => {
+          const id = props.editing().elementId;
           props.session.updateEditDraft(ast);
-          props.session.commitEdit();
+          if (props.session.commitEdit(true)) props.onAdvance?.(id);
         },
         onCancel: () => props.session.cancelEdit(),
         onBlur: (ev) => ev.relatedTarget && !isInside(ev.relatedTarget) && commitOutside(),
@@ -172,7 +183,8 @@ export function RichTextEditor(props: RichTextEditorProps) {
         : undefined,
     () => {
       syncLayout();
-      requestAnimationFrame(syncLayout);
+      const frame = requestAnimationFrame(syncLayout);
+      return () => cancelAnimationFrame(frame);
     },
   );
   attachEditorLifecycle(

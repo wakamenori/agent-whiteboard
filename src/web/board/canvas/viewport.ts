@@ -1,3 +1,4 @@
+import { revealDelta } from './organize';
 import { createSignal } from 'solid-js';
 import { elementsWorldBounds, type BoardElements, type Point } from '../../../shared';
 import { center, type Rect } from './geometry';
@@ -74,7 +75,19 @@ export function createViewport() {
     setView({ x: middle.x - origin.x * zoom, y: middle.y - origin.y * zoom, zoom });
   }
 
-  return { view, setView, world, screen, zoomBy, fit, fitRect };
+  function reveal(rect: Rect) {
+    const pos = screen(rect);
+    const zoom = view().zoom;
+    const x = revealDelta(pos.x, pos.x + rect.width * zoom, 24, innerWidth - 24);
+    const y = revealDelta(
+      pos.y,
+      pos.y + rect.height * zoom,
+      innerWidth <= 720 ? 132 : 86,
+      innerHeight - 108,
+    );
+    if (x || y) setView((v) => ({ ...v, x: v.x + x, y: v.y + y }));
+  }
+  return { view, setView, world, screen, zoomBy, fit, fitRect, reveal };
 }
 
 export type Viewport = ReturnType<typeof createViewport>;

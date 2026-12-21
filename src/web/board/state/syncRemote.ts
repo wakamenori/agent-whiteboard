@@ -9,6 +9,13 @@ import {
   type SyncState,
   type WsBoardUpdateInput,
 } from './syncCore';
+import {
+  discardExternal,
+  newerThan,
+  noteExternal,
+  resumeExternal,
+  suspendExternal,
+} from './syncExternal';
 import { deepEqual } from './undo';
 
 function isResetRelativeTo(incoming: BoardDocument, baseline: BoardDocument | undefined): boolean {
@@ -67,6 +74,17 @@ function reconcileWsHead(
   return state;
 }
 
+function externalSuccessor(
+  state: SyncState,
+  message: WsBoardUpdateInput,
+): BoardDocument | undefined {
+  const { mutationId } = message;
+  const own =
+    mutationId !== undefined &&
+    (state.completedMutations.includes(mutationId) || state.pending[0]?.mutationId === mutationId);
+  return own ? newerThan(message.previousBoard, state.lastWsBoard) : message.board;
+}
+
 export function applyWsBoardUpdate(
   state: SyncState,
   message: WsBoardUpdateInput,
@@ -89,7 +107,12 @@ export function applyWsBoardUpdate(
   };
   const targetDoc =
     server && updated.pending.length > 0 ? projectPending(updated, server).doc : server;
-  return withDisplayed(updated, targetDoc ?? updated.displayed);
+  const next = withDisplayed(updated, targetDoc ?? updated.displayed);
+  const successor = advanceWs ? externalSuccessor(state, message) : undefined;
+  const tracked = isReset
+    ? discardExternal(next.state)
+    : noteExternal(next.state, state.lastWsBoard, successor);
+  return { ...next, state: tracked };
 }
 
 export function applyWsOpen(state: SyncState): SyncState {
@@ -102,14 +125,14 @@ export function applyWsDisconnect(state: SyncState): SyncState {
     head?.dispatched && !head.disconnected
       ? [{ ...head, disconnected: true }, ...state.pending.slice(1)]
       : state.pending;
-  return {
+  return suspendExternal({
     ...state,
     pending,
     online: false,
     needsResync: true,
     serverUpdatedSinceDisconnect: false,
     generation: state.generation + 1,
-  };
+  });
 }
 
 export function closeSync(state: SyncState): SyncState {
@@ -138,7 +161,7 @@ export function applyRefreshState(
   if (!canAccept) {
     return { state: { ...state, selection }, accepted: false };
   }
-  const updated: SyncState = {
+  const updated: SyncState = resumeExternal({
     ...state,
     selection,
     server: board,
@@ -146,7 +169,7 @@ export function applyRefreshState(
     needsResync: false,
     serverUpdatedSinceDisconnect: true,
     generation: state.generation + 1,
-  };
+  });
   const targetDoc = updated.pending.length > 0 ? projectPending(updated, board).doc : board;
   const next = withDisplayed(updated, targetDoc);
   return { ...next, accepted: true };

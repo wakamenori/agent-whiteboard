@@ -39,7 +39,7 @@ function runCanvasShortcut(
   }
   if (shortcut.type === 'duplicate') {
     const { ids, operations } = duplicate(elements, state.selected(), () => nanoid(10));
-    if (operations.length && props.session.commit(operations)) props.session.select(ids);
+    if (operations.length && state.commit(operations)) props.session.select(ids);
   }
 }
 
@@ -52,7 +52,9 @@ function dispatchCanvasKeyIntent(
   onCancelGesture: () => void,
 ) {
   if (intent.kind === 'escape') {
+    const wire = state.gesture()?.type === 'wire';
     onCancelGesture();
+    if (wire) return;
     state.choose('select');
     props.session.select([]);
   } else if (intent.kind === 'shortcut') {
@@ -65,6 +67,28 @@ function dispatchCanvasKeyIntent(
   } else if (intent.kind === 'holdSpace') {
     state.setSpace(true);
   }
+}
+
+function handleSelectionKey(event: KeyboardEvent, state: CanvasState) {
+  if (event.key === 'Escape' && document.querySelector('.floating-menu:popover-open')) return true;
+  if (state.wrap()) {
+    if (event.key === 'Escape') state.setWrapId(undefined);
+    if (event.key === 'Enter') state.confirmWrap();
+    if (event.key !== 'Tab') event.preventDefault();
+    return true;
+  }
+  if (
+    (event.ctrlKey || event.metaKey) &&
+    event.key === 'Enter' &&
+    !event.shiftKey &&
+    !state.gesture()
+  ) {
+    if (!event.repeat) state.addNext();
+    event.preventDefault();
+    return true;
+  }
+
+  return false;
 }
 
 export function createCanvasKeyboardController(
@@ -93,7 +117,7 @@ export function createCanvasKeyboardController(
     const { x, y } = nudging;
     nudging = undefined;
     const operations = x || y ? moveOperations(elements(), state.preview() ?? {}, false) : [];
-    if (operations.length) props.session.commit(operations);
+    if (operations.length) state.commit(operations);
     state.setPreview(undefined);
   }
 
@@ -106,9 +130,9 @@ export function createCanvasKeyboardController(
     ) {
       return;
     }
+    if (handleSelectionKey(event, state)) return;
     const insideInspectorControl =
-      event.target instanceof Element &&
-      Boolean(event.target.closest('.inspector button, .inspector summary'));
+      event.target instanceof Element && Boolean(event.target.closest('button, summary'));
     const intent = resolveCanvasKeyIntent({
       event,
       hasGesture: Boolean(state.gesture()),

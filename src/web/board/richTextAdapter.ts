@@ -31,6 +31,7 @@ export interface RichTextEditorOptions {
   readonly mount: HTMLElement;
   readonly initialValue: RichText;
   readonly onUpdate?: (ast: RichText, active: RichTextActiveState) => void;
+  readonly onEnter?: () => void;
   readonly onCommit?: (ast: RichText) => void;
   readonly onCancel?: () => void;
   readonly onBlur?: (event: FocusEvent) => void;
@@ -344,8 +345,9 @@ const createStateAtEnd = (doc: PmNode, plugins: EditorState['plugins']) =>
 
 export function createRichTextState(
   initialValue: RichText,
-  callbacks?: { onCommit?: (state: EditorState) => void; onCancel?: () => void },
+  callbacks?: Pick<RichTextEditorOptions, 'onCommit' | 'onEnter' | 'onCancel'>,
 ): EditorState {
+  const commit = consumeKey((s) => callbacks?.onCommit?.(pmDocToAst(s.doc)));
   const keys = keymap({
     'Mod-z': undo,
     'Shift-Mod-z': redo,
@@ -355,8 +357,11 @@ export function createRichTextState(
     'Mod-Shift-x': toggleMark(pmMarks.strike),
     'Mod-e': toggleMark(pmMarks.code),
     'Shift-Enter': hardBreakCommand,
-    Enter: enterInListCommand,
-    'Mod-Enter': consumeKey(callbacks?.onCommit),
+    Enter: (state, dispatch) =>
+      enterInListCommand(state, dispatch) ||
+      (callbacks?.onEnter ? consumeKey(callbacks.onEnter)(state) : false),
+    'Ctrl-Enter': commit,
+    'Meta-Enter': commit,
     Escape: consumeKey(callbacks?.onCancel),
   });
   return createStateAtEnd(astToPmDoc(initialValue), [
@@ -375,10 +380,7 @@ function passiveDom<E>(fn?: (e: E) => void) {
 }
 
 export function createRichTextEditor(options: RichTextEditorOptions) {
-  const state = createRichTextState(options.initialValue, {
-    onCommit: (s) => options.onCommit?.(pmDocToAst(s.doc)),
-    onCancel: () => options.onCancel?.(),
-  });
+  const state = createRichTextState(options.initialValue, options);
   const notifyUpdate = (next: EditorState) =>
     options.onUpdate?.(pmDocToAst(next.doc), computeActiveState(next));
   const view = new EditorView(options.mount, {
@@ -401,7 +403,6 @@ export function createRichTextEditor(options: RichTextEditorOptions) {
   };
   return {
     view,
-    getAst: () => pmDocToAst(view.state.doc),
     replaceDoc(value: RichText) {
       const next = createStateAtEnd(astToPmDoc(value), view.state.plugins);
       view.updateState(next);
@@ -416,10 +417,7 @@ export function createRichTextEditor(options: RichTextEditorOptions) {
     setLink: (href: string, range?: SelectionRange) => run(setLinkCommand(href, range)),
     unsetLink: (range?: SelectionRange) => void run(unsetLinkCommand(range)),
     clearFormatting: () => void run(clearFormattingCommand),
-    getSelectionRange: (): SelectionRange => ({
-      from: view.state.selection.from,
-      to: view.state.selection.to,
-    }),
+    getSelectionRange: (): SelectionRange => view.state.selection,
     activeState: () => computeActiveState(view.state),
     isComposing: () => view.composing,
     destroy: () => view.destroy(),

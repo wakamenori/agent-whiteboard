@@ -18,6 +18,7 @@ import {
 } from './editing';
 import {
   applyChangeToDoc,
+  unsavedText,
   assignChangeIds,
   ensureDeterministicChangeIds,
   isEmptyChange,
@@ -44,6 +45,13 @@ import {
   type WsBoardUpdateInput,
 } from './syncCore';
 import {
+  discardExternal,
+  summarizeExternalChanges,
+  suspendExternal,
+  type ExternalChangeSummary,
+  type ExternalChanges,
+} from './syncExternal';
+import {
   applyRefreshState,
   applyWsBoardUpdate,
   applyWsDisconnect,
@@ -65,11 +73,13 @@ export {
   applyWsDisconnect,
   applyWsOpen,
   applyWsRawFrame,
+  unsavedText,
   assignChangeIds,
   beginRefresh,
   closeSync,
   completeRefresh,
   createSyncState,
+  discardExternal,
   ensureDeterministicChangeIds,
   failRefresh,
   isEmptyChange,
@@ -77,7 +87,10 @@ export {
   needsPostDrainRefresh,
   projectPending,
   setLocalSelection,
+  summarizeExternalChanges,
   type Change,
+  type ExternalChangeSummary,
+  type ExternalChanges,
   type HistoryEntry,
   type PendingCommitItem,
   type PendingItem,
@@ -288,24 +301,26 @@ export function applyWriteFailure(state: SyncState, errorMessage = 'Save failed'
     if (item.kind === 'commit' && item.entryId) keepIds.add(item.entryId);
   }
   const isEditingCommit = Boolean(head?.entryId && head.entryId === state.editingCommitEntryId);
-  return pruneEntries({
-    ...state,
-    pending: remaining,
-    past: state.past.filter((e) => keepIds.has(e.id)),
-    future: [],
-    needsResync: true,
-    generation: state.generation + 1,
-    ...(isEditingCommit
-      ? {
-          editing: settleEditingCommitFailure(
-            state.editing,
-            state.server ?? state.displayed,
-            errorMessage,
-          ),
-          editingCommitEntryId: undefined,
-        }
-      : {}),
-  });
+  return suspendExternal(
+    pruneEntries({
+      ...state,
+      pending: remaining,
+      past: state.past.filter((e) => keepIds.has(e.id)),
+      future: [],
+      needsResync: true,
+      generation: state.generation + 1,
+      ...(isEditingCommit
+        ? {
+            editing: settleEditingCommitFailure(
+              state.editing,
+              state.server ?? state.displayed,
+              errorMessage,
+            ),
+            editingCommitEntryId: undefined,
+          }
+        : {}),
+    }),
+  );
 }
 
 export function commitEditingInSync(

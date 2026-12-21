@@ -66,6 +66,7 @@ export function Thumbnail(props: { board: BoardSummary }) {
                 d={connection(board()!.elements, item)?.path}
                 stroke={ink}
                 stroke-width={strokeSpec.width}
+                stroke-linecap="round"
                 stroke-dasharray={strokeSpec.dashArray}
                 fill="none"
               />

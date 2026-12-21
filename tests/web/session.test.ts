@@ -22,6 +22,25 @@ import { metadataDiff, restore } from '../../src/web/board/state/undo';
 import { editKey, matchHistoryShortcut } from '../../src/web/ui/editKey';
 import { runSeededSteps, stepSeedArb } from '../shared/propertyGenerators';
 
+import { unsavedText } from '../../src/web/board/state/sync';
+
+it('recovers text from failed creations and labels but leaves rich edit recovery to the editor', () => {
+  const change: BoardOperation[] = [
+    {
+      op: 'upsert',
+      element: {
+        type: 'sticky',
+        text: [{ runs: [{ text: 'Draft', bold: true }] }],
+      },
+    },
+    { op: 'update', id: 'edge', patch: { label: 'link' } },
+  ];
+  const first = { kind: 'commit' as const, change, entryId: 'write' };
+  expect(unsavedText({ pending: [first] })).toEqual(['Draft', 'link']);
+  expect(unsavedText({ pending: [first], editingCommitEntryId: 'write' })).toEqual([]);
+  expect(unsavedText({ pending: [{ ...first, echoed: true }] })).toEqual([]);
+});
+
 function normalizeElementsForComparison(
   elements: BoardDocument['elements'],
 ): Record<string, BoardElement> {
@@ -53,6 +72,37 @@ describe('property undo and redo', () => {
     },
     { op: 'upsert', element: { id: 'b', type: 'shape', properties: { size: -1.5 } } },
   ]);
+
+  it('undoes and redoes a bend and port change independently of concurrent edits', () => {
+    const original = applyOperations(board, [
+      {
+        op: 'upsert',
+        element: {
+          id: 'edge',
+          type: 'connector',
+          start: { kind: 'box', id: 'a', side: 'right' },
+          end: { kind: 'box', id: 'b' },
+        },
+      },
+    ]).board;
+    const bend = { x: 5, y: 300 };
+    const start = { kind: 'box' as const, id: 'a', side: 'right' as const, offset: 0.7 };
+    const edited = applyOperations(original, [
+      { op: 'update', id: 'edge', patch: { waypoint: bend, start } },
+    ]).board;
+    const remote = applyOperations(edited, [
+      { op: 'update', id: 'edge', patch: { label: 'external' } },
+    ]).board;
+    const undone = applyOperations(remote, restore(edited, original, remote)).board;
+    expect(undone.elements.edge).toEqual({ ...original.elements.edge, label: 'external' });
+    const redone = applyOperations(undone, restore(original, edited, undone)).board;
+    expect(redone.elements.edge).toEqual(remote.elements.edge);
+    const newer = applyOperations(remote, [
+      { op: 'update', id: 'edge', patch: { waypoint: { x: 1, y: 2 } } },
+    ]).board;
+    const kept = applyOperations(newer, restore(edited, original, newer)).board;
+    expect(kept.elements.edge).toMatchObject({ waypoint: { x: 1, y: 2 }, label: 'external' });
+  });
 
   it('restores a deleted definition before its values and can redo the deletion', () => {
     const deleted = applyOperations(board, [{ op: 'deleteProperty', id: 'size' }]).board;
@@ -2433,5 +2483,74 @@ describe('createSession and editKey Solid 2.0 runtime behavior', () => {
     expect(serverBoard.elements.s1).toMatchObject({
       text: [{ runs: [{ text: 'Local rich draft', bold: true }] }],
     });
+  });
+
+  it('exposes external changes without own echoes, dismisses them, and discards them on disconnect', async () => {
+    let serverBoard: BoardDocument = applyOperations(createBoardDocument({ title: 'Notice' }), [
+      { op: 'upsert', element: { id: 'a', type: 'sticky', text: 'A' } },
+      { op: 'upsert', element: { id: 'b', type: 'sticky', text: 'B' } },
+    ]).board;
+    let posts = 0;
+    const { sockets } = installBrowserEnv(async (_url, init) => {
+      if (init?.method === 'POST') {
+        posts++;
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as { operations: BoardOperation[] };
+        const previousBoard = serverBoard;
+        const applied = applyOperations(serverBoard, body.operations);
+        serverBoard = applied.board;
+        const mutationId = readMutationHeader(init);
+        sockets[0]?.onmessage?.({
+          data: JSON.stringify({
+            type: 'board:updated',
+            board: serverBoard,
+            mutationId,
+            previousBoard,
+          }),
+        });
+        return new Response(JSON.stringify({ ...applied, previousBoard }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ board: serverBoard, selectedIds: [] }), { status: 200 });
+    });
+    const external = (ops: BoardOperation[]) => {
+      serverBoard = applyOperations(serverBoard, ops).board;
+      sockets[0]?.onmessage?.({
+        data: JSON.stringify({ type: 'board:updated', board: serverBoard }),
+      });
+      flush();
+    };
+
+    let dispose!: () => void;
+    const session = createRoot((d) => {
+      dispose = d;
+      return createSession(serverBoard.id);
+    });
+    onTestFinished(() => dispose());
+    flush();
+    sockets[0]?.onopen?.();
+    flush();
+    for (let i = 0; i < 50 && !session.board(); i++) await sleep(10);
+    await sleep(20);
+    expect(session.externalChanges()).toBeUndefined();
+
+    external([{ op: 'upsert', element: { id: 'far', type: 'sticky', text: 'Agent', x: 9000 } }]);
+    expect(session.externalChanges()).toEqual({ ids: ['far'], deleted: 0 });
+
+    session.commit([{ op: 'update', id: 'a', patch: { text: 'Mine' } }]);
+    for (let i = 0; i < 50 && posts < 1; i++) await sleep(5);
+    await sleep(20);
+    expect(session.board()?.elements.a).toMatchObject({ text: 'Mine' });
+    expect(session.externalChanges()).toEqual({ ids: ['far'], deleted: 0 });
+
+    session.dismissChanges();
+    expect(session.externalChanges()).toBeUndefined();
+
+    external([{ op: 'delete', id: 'b' }]);
+    expect(session.externalChanges()).toEqual({ ids: [], deleted: 1 });
+
+    sockets[0]?.onclose?.();
+    flush();
+    expect(session.online()).toBe(false);
+    expect(session.externalChanges()).toBeUndefined();
   });
 });

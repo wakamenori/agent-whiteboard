@@ -4,7 +4,6 @@ export {
   bounds,
   center,
   connectorRoute as connection,
-  curve,
   elementsWorldBounds,
   elementWorldBounds,
   getBox,

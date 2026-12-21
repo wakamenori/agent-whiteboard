@@ -1,29 +1,72 @@
 import { createSignal, For, Show } from 'solid-js';
 import {
-  BorderStyleSchema,
   COLOR_TOKENS,
-  ConnectorHeadSchema,
-  ConnectorRoutingSchema,
-  FillStyleSchema,
-  FontSizeSchema,
+  type Point,
+  isBox,
+  type ColorToken,
   isRichTextElement,
-  ShapeKindSchema,
-  StrokeStyleSchema,
-  StrokeWidthSchema,
-  TextAlignSchema,
-  type BoardElement,
   type ConnectorElement,
-  type ElementPatch,
-  type RichTextElement,
   type ShapeElement,
+  ShapeKindSchema,
+  type BoardElement,
+  type ElementPatch,
   type ShapeKind,
 } from '../../../shared';
+import { LineTools, ShapeControls, TextStyleControls } from './StyleControls';
+import { AgentRequest } from './AgentRequest';
 import { palette } from '../../drawing/palette';
 import { Icon } from '../../ui/icons';
 import type { Layout } from './actions';
 import { SHAPE_KEYS, TOOL_KEYS, TOOLS, type Tool } from './shortcuts';
 
+function Organize(props: {
+  layout: (mode: Layout) => void;
+  scope: 'selection' | 'section' | 'board';
+  wrap?: () => void;
+}) {
+  const label = () =>
+    ({ selection: 'Organize', section: 'Arrange contents', board: 'Arrange top level' })[
+      props.scope
+    ];
+  return (
+    <>
+      <button class="layout" title={label()} aria-label={label()} popovertarget="arrangement">
+        <Icon name="grid" />
+        <span>{props.scope === 'board' ? 'Arrange' : label()}</span>
+        <Icon name="down" size={13} />
+      </button>
+      <div id="arrangement" class="panel floating-menu" popover="auto">
+        <small>{label()}</small>
+        <For each={['grid', 'LR', 'TB'] as const}>
+          {(mode) => (
+            <button
+              popovertarget="arrangement"
+              popovertargetaction="hide"
+              onClick={() => props.layout(mode)}
+            >
+              <Icon name={mode} />
+              {{ grid: 'Tidy up', LR: 'Flow left to right', TB: 'Flow top to bottom' }[mode]}
+            </button>
+          )}
+        </For>
+        <Show when={props.wrap}>
+          <button
+            popovertarget="arrangement"
+            popovertargetaction="hide"
+            onClick={() => props.wrap?.()}
+          >
+            <Icon name="section" />
+            Wrap in section
+          </button>
+        </Show>
+      </div>
+    </>
+  );
+}
+
 export function Toolbar(props: {
+  stickyColor: ColorToken;
+  showLayout: boolean;
   active: Tool;
   choose: (tool: Tool) => void;
   kind: ShapeKind;
@@ -63,7 +106,7 @@ export function Toolbar(props: {
                   size={24}
                   fill={
                     tool === 'sticky'
-                      ? palette.yellow.fill
+                      ? palette[props.stickyColor].fill
                       : tool === 'shape'
                         ? palette.blue.fill
                         : tool === 'select'
@@ -110,36 +153,12 @@ export function Toolbar(props: {
           );
         }}
       </For>
-      <span class="divider" />
-      <For each={['LR', 'TB', 'grid'] as const}>
-        {(mode) => {
-          const label = mode === 'grid' ? 'Grid' : 'Flow ' + mode;
-          return (
-            <button
-              title={label}
-              aria-label={label}
-              class="layout"
-              onClick={() => props.layout(mode)}
-            >
-              <Icon name={mode} />
-              <span>{label}</span>
-            </button>
-          );
-        }}
-      </For>
+      <Show when={props.showLayout}>
+        <span class="divider" />
+        <Organize scope="board" layout={props.layout} />
+      </Show>
     </div>
   );
-}
-
-function supportsColor(item: BoardElement): boolean {
-  switch (item.type) {
-    case 'sticky':
-    case 'shape':
-    case 'text':
-    case 'section':
-    case 'connector':
-      return true;
-  }
 }
 
 function isConnector(item: BoardElement): item is ConnectorElement {
@@ -150,137 +169,26 @@ function isShape(item: BoardElement): item is ShapeElement {
   return item.type === 'shape';
 }
 
-function OptionSelect<T extends string>(props: {
-  label: string;
-  value: T;
-  options: readonly T[];
-  parse: (raw: string) => T;
-  format?: (option: T) => string;
-  onChange: (value: T) => void;
-}) {
-  return (
-    <select
-      aria-label={props.label}
-      title={props.label}
-      value={props.value}
-      onChange={(event) => props.onChange(props.parse(event.currentTarget.value))}
-    >
-      <For each={props.options}>
-        {(option) => <option value={option}>{props.format ? props.format(option) : option}</option>}
-      </For>
-    </select>
-  );
-}
-
-function ConnectorControls(props: {
-  sample: ConnectorElement;
-  update: (patch: ElementPatch) => void;
-}) {
-  return (
-    <>
-      <OptionSelect
-        label="Connector routing"
-        value={props.sample.routing}
-        options={ConnectorRoutingSchema.options}
-        parse={(v) => ConnectorRoutingSchema.parse(v)}
-        onChange={(routing) => props.update({ routing })}
-      />
-      <OptionSelect
-        label="Stroke style"
-        value={props.sample.strokeStyle}
-        options={StrokeStyleSchema.options}
-        parse={(v) => StrokeStyleSchema.parse(v)}
-        onChange={(strokeStyle) => props.update({ strokeStyle })}
-      />
-      <OptionSelect
-        label="Stroke width"
-        value={props.sample.strokeWidth}
-        options={StrokeWidthSchema.options}
-        parse={(v) => StrokeWidthSchema.parse(v)}
-        onChange={(strokeWidth) => props.update({ strokeWidth })}
-      />
-      <OptionSelect
-        label="Start head"
-        value={props.sample.startHead}
-        options={ConnectorHeadSchema.options}
-        parse={(v) => ConnectorHeadSchema.parse(v)}
-        format={(head) => 'Start: ' + head}
-        onChange={(startHead) => props.update({ startHead })}
-      />
-      <OptionSelect
-        label="End head"
-        value={props.sample.endHead}
-        options={ConnectorHeadSchema.options}
-        parse={(v) => ConnectorHeadSchema.parse(v)}
-        format={(head) => 'End: ' + head}
-        onChange={(endHead) => props.update({ endHead })}
-      />
-    </>
-  );
-}
-
-function ShapeControls(props: { sample: ShapeElement; update: (patch: ElementPatch) => void }) {
-  return (
-    <>
-      <OptionSelect
-        label="Shape kind"
-        value={props.sample.shape}
-        options={ShapeKindSchema.options}
-        parse={(v) => ShapeKindSchema.parse(v)}
-        onChange={(shape) => props.update({ shape })}
-      />
-      <OptionSelect
-        label="Fill style"
-        value={props.sample.fillStyle ?? 'solid'}
-        options={FillStyleSchema.options}
-        parse={(v) => FillStyleSchema.parse(v)}
-        onChange={(fillStyle) => props.update({ fillStyle })}
-      />
-      <OptionSelect
-        label="Border style"
-        value={props.sample.borderStyle ?? 'solid'}
-        options={BorderStyleSchema.options}
-        parse={(v) => BorderStyleSchema.parse(v)}
-        onChange={(borderStyle) => props.update({ borderStyle })}
-      />
-    </>
-  );
-}
-
-function TextStyleControls(props: {
-  sample: RichTextElement;
-  update: (patch: ElementPatch) => void;
-}) {
-  const defaultAlign = () => (props.sample.type === 'shape' ? 'center' : 'left');
-  return (
-    <>
-      <OptionSelect
-        label="Text alignment"
-        value={props.sample.textAlign ?? defaultAlign()}
-        options={TextAlignSchema.options}
-        parse={(v) => TextAlignSchema.parse(v)}
-        onChange={(textAlign) => props.update({ textAlign })}
-      />
-      <OptionSelect
-        label="Font size"
-        value={props.sample.fontSize ?? 'md'}
-        options={FontSizeSchema.options}
-        parse={(v) => FontSizeSchema.parse(v)}
-        format={(option) => option.toUpperCase()}
-        onChange={(fontSize) => props.update({ fontSize })}
-      />
-    </>
-  );
-}
-
 export function Properties(props: {
   items: BoardElement[];
+  panel?: Point;
+  editLabel: () => void;
+  boardId: string;
+  layout: (mode: Layout) => void;
+  wrap: () => void;
+  locked: boolean;
+  toggleLock: () => void;
+  bottom: number;
   x: number;
   y: number;
   update: (patch: ElementPatch) => void;
   remove: () => void;
 }) {
-  const canColor = () => props.items.length > 0 && props.items.every(supportsColor);
+  const color = () =>
+    props.items.every((item) => item.color === props.items[0]?.color)
+      ? props.items[0]?.color
+      : undefined;
+  const single = () => (props.items.length === 1 ? props.items[0] : undefined);
   const connectorSample = () => {
     const first = props.items[0];
     return first && isConnector(first) && props.items.every(isConnector) ? first : undefined;
@@ -295,31 +203,61 @@ export function Properties(props: {
       ? first
       : undefined;
   };
+  const section = () => single()?.type === 'section';
   return (
     <div
-      class="panel properties"
+      class={[
+        'panel properties',
+        {
+          'line-panel': !!props.panel,
+          below:
+            !props.panel &&
+            props.y < (innerWidth <= 720 ? 178 : 132) &&
+            props.bottom < innerHeight - 185,
+        },
+      ]}
       role="toolbar"
       aria-label="Selection properties"
-      style={{ '--anchor-x': props.x + 'px', '--anchor-y': props.y + 'px' }}
+      style={{
+        left: props.panel ? props.panel.x + 'px' : undefined,
+        top: props.panel ? props.panel.y + 'px' : undefined,
+        '--anchor-x': props.x + 'px',
+        '--anchor-y': props.y + 'px',
+        '--selection-bottom': props.bottom + 'px',
+      }}
     >
-      <Show when={canColor()}>
-        <div class="swatch-grid">
-          <For each={COLOR_TOKENS}>
-            {(token) => (
-              <button
-                class="swatch"
-                title={token}
-                aria-label={token}
-                aria-pressed={props.items.every((item) => item.color === token) ? 'true' : 'false'}
-                style={{ '--color': palette[token].fill }}
-                onClick={() => props.update({ color: token })}
-              />
-            )}
-          </For>
-        </div>
-      </Show>
+      <button title="Change color" aria-label="Change color" popovertarget="colors">
+        <span
+          class="current-color"
+          style={{ background: palette[color() ?? 'white'].fill }}
+          data-mixed={!color()}
+        />
+        <Icon name="down" size={12} />
+      </button>
+      <div id="colors" popover="auto" class="panel floating-menu swatch-grid">
+        <For each={COLOR_TOKENS}>
+          {(token) => (
+            <button
+              class="swatch"
+              popovertarget="colors"
+              popovertargetaction="hide"
+              title={token}
+              aria-label={token}
+              aria-pressed={props.items.every((item) => item.color === token) ? 'true' : 'false'}
+              style={{ '--color': palette[token].fill }}
+              onClick={() => props.update({ color: token })}
+            />
+          )}
+        </For>
+      </div>
       <Show when={connectorSample()}>
-        {(sample) => <ConnectorControls sample={sample()} update={props.update} />}
+        {(sample) => (
+          <LineTools
+            editLabel={props.items.length === 1 ? props.editLabel : undefined}
+            line={sample()}
+            update={props.update}
+          />
+        )}
       </Show>
       <Show when={shapeSample()}>
         {(sample) => <ShapeControls sample={sample()} update={props.update} />}
@@ -327,11 +265,28 @@ export function Properties(props: {
       <Show when={textStyleSample()}>
         {(sample) => <TextStyleControls sample={sample()} update={props.update} />}
       </Show>
+      <Show when={section() || props.items.filter(isBox).length >= 2}>
+        <Organize
+          layout={props.layout}
+          scope={section() ? 'section' : 'selection'}
+          wrap={section() ? undefined : props.wrap}
+        />
+      </Show>
+      <Show when={section()}>
+        <button
+          aria-pressed={props.locked ? 'true' : 'false'}
+          onClick={props.toggleLock}
+          title="Prevent moving this frame in this tab"
+        >
+          {props.locked ? 'Unlock background' : 'Lock background'}
+        </button>
+      </Show>
       <span class="divider" />
+      <AgentRequest boardId={props.boardId} ids={props.items.map((item) => item.id)} />
       <button
         class="danger"
-        title="Delete selection"
-        aria-label="Delete selection"
+        title={section() ? 'Remove frame and keep contents' : 'Delete selection'}
+        aria-label={section() ? 'Remove frame' : 'Delete selection'}
         onClick={props.remove}
       >
         <Icon name="trash" />

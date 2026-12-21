@@ -213,8 +213,8 @@ export function Edge(
   const edge = () => props.element;
   const route = createMemo(() => connection(props.elements, edge()));
   const markerPrefix = 'head-' + createUniqueId();
-  const stroke = () => (props.selected ? '#7044ee' : palette[edge().color].ink);
-  const strokeSpec = createMemo(() => resolveConnectorStroke(edge(), props.selected));
+  const stroke = () => palette[edge().color].ink;
+  const strokeSpec = createMemo(() => resolveConnectorStroke(edge()));
   const usedHeads = createMemo((): VisibleHead[] => {
     const heads = new Set<VisibleHead>();
     const { startHead, endHead } = edge();
@@ -228,7 +228,11 @@ export function Edge(
     <Show when={route()}>
       {(line) => (
         <>
-          <svg data-id={edge().id} class="wire" style={{ 'z-index': edge().zIndex }}>
+          <svg
+            data-id={edge().id}
+            class={['wire', { selected: props.selected }]}
+            style={{ 'z-index': edge().zIndex }}
+          >
             <Show when={usedHeads().length}>
               <defs>
                 <For each={usedHeads()}>
@@ -237,7 +241,7 @@ export function Edge(
                       id={`${markerPrefix}-${head}`}
                       kind={head}
                       color={stroke()}
-                      thick={edge().strokeWidth === 'thick'}
+                      thick={strokeSpec().width >= 4}
                     />
                   )}
                 </For>
@@ -247,6 +251,7 @@ export function Edge(
               d={line().path}
               stroke={stroke()}
               stroke-width={strokeSpec().width}
+              stroke-linecap="round"
               stroke-dasharray={strokeSpec().dashArray}
               marker-start={markerUrl(edge().startHead)}
               marker-end={markerUrl(edge().endHead)}
@@ -357,16 +362,6 @@ export function GhostWire(props: {
         stroke-dasharray={props.snapped() ? undefined : '6 4'}
         marker-end="url(#ghost-arrow)"
       />
-      <Show when={props.snapped()}>
-        <circle
-          cx={props.line().end.x}
-          cy={props.line().end.y}
-          r="5"
-          fill="#6945ed"
-          stroke="white"
-          stroke-width="2"
-        />
-      </Show>
     </svg>
   );
 }

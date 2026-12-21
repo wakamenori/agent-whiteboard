@@ -3,6 +3,7 @@ import {
   connectorRoute,
   elementsWorldBounds,
   elementWorldBounds,
+  portPoint,
   routeBounds,
   routePointAndTangent,
   sampleRoute,
@@ -263,6 +264,24 @@ describe('shared geometry', () => {
     expect(routePointAndTangent(freeElbow!, 0.5).point).toEqual(freeElbow!.mid);
   });
 
+  it('places offset ports on the outline of rectangles, ellipses and diamonds', () => {
+    const box = { x: 0, y: 0, width: 100, height: 60 };
+    expect(portPoint(box, { side: 'top', offset: 0.25 })).toEqual({ x: 25, y: 0 });
+    expect(portPoint(box, { side: 'left', offset: 1 })).toEqual({ x: 0, y: 60 });
+    const ellipse = portPoint({ ...box, shape: 'ellipse' }, { side: 'top', offset: 0 });
+    expect(((ellipse.x - 50) / 50) ** 2 + ((ellipse.y - 30) / 30) ** 2).toBeCloseTo(1);
+    expect(portPoint({ ...box, shape: 'diamond' }, { side: 'top', offset: 0 })).toEqual({
+      x: 25,
+      y: 15,
+    });
+    for (const shape of ['ellipse', 'diamond'] as const) {
+      expect(portPoint({ ...box, shape }, { side: 'right', offset: 0.5 })).toEqual({
+        x: 100,
+        y: 30,
+      });
+    }
+  });
+
   it('computes world bounds including free-point connectors and translates only point endpoints', () => {
     expect(elementWorldBounds(elements, elements.free!)).toEqual({
       x: 50,
@@ -281,5 +300,10 @@ describe('shared geometry', () => {
     const shifted = translateConnectorPoints(elements.hybrid as ConnectorElement, 20, -10);
     expect(shifted.start).toEqual({ kind: 'box', id: 'a' });
     expect(shifted.end).toEqual({ kind: 'point', x: 270, y: 110 });
+
+    const bent = makeEdge({ start: { kind: 'box', id: 'a' }, end: { kind: 'box', id: 'b' } });
+    expect(translateConnectorPoints(bent, 5, 5)).toBe(bent);
+    const moved = translateConnectorPoints({ ...bent, waypoint: { x: 1, y: 2 } }, 5, -5);
+    expect(moved.waypoint).toEqual({ x: 6, y: -3 });
   });
 });

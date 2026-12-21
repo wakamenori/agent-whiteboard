@@ -86,9 +86,12 @@ const ShapeKindSchema = z.enum(['rectangle', 'rounded', 'ellipse', 'diamond']);
 const FontSizeSchema = z.enum(['sm', 'md', 'lg', 'xl']);
 const AnchorSideSchema = z.enum(['top', 'right', 'bottom', 'left']);
 const ConnectorRoutingSchema = z.enum(['curved', 'elbow', 'straight']);
-const StrokeStyleSchema = z.enum(['solid', 'dashed']);
-const StrokeWidthSchema = z.enum(['thin', 'thick']);
+const StrokeStyleSchema = z.enum(['solid', 'dashed', 'dotted']);
+const StrokeWidthSchema = z.union([z.enum(['thin', 'thick']), z.number().min(1).max(8)]);
 const V1ConnectorHeadSchema = z.enum(['none', 'arrow']);
+const V1LineStyleSchema = z.enum(['solid', 'dashed', 'dotted']);
+const V1PortSideSchema = z.enum(['n', 'e', 's', 'w']);
+const V1_PORT_SIDES = /** @type {const} */ ({ n: 'top', e: 'right', s: 'bottom', w: 'left' });
 const V2ConnectorHeadSchema = z.enum(['none', 'arrow', 'dot', 'diamond']);
 const FillStyleSchema = z.enum(['solid', 'soft', 'none']);
 const BorderStyleSchema = z.enum(['solid', 'dashed', 'none']);
@@ -99,6 +102,13 @@ const dimension = z.number().finite().positive();
 const zIndex = z.number().finite();
 const sectionId = ElementIdSchema.nullable().optional();
 const label = z.string().optional();
+const BoardPointSchema = z.strictObject({ x: coordinate, y: coordinate });
+const V1AnchorSchema = z
+  .union([
+    z.strictObject({ side: V1PortSideSchema, offset: z.number().min(0).max(1) }),
+    BoardPointSchema,
+  ])
+  .nullish();
 
 const PropertyDefinitionSchema = z.strictObject({
   id: ElementIdSchema,
@@ -189,8 +199,13 @@ const V1ElementSchema = z.discriminatedUnion('type', [
   z.strictObject({
     id: ElementIdSchema,
     type: z.literal('connector'),
-    fromId: ElementIdSchema,
-    toId: ElementIdSchema,
+    fromId: ElementIdSchema.nullable(),
+    toId: ElementIdSchema.nullable(),
+    fromAnchor: V1AnchorSchema,
+    toAnchor: V1AnchorSchema,
+    waypoint: BoardPointSchema.nullish(),
+    lineStyle: V1LineStyleSchema.nullish(),
+    strokeWidth: z.number().min(1).max(8).nullish(),
     label,
     startHead: V1ConnectorHeadSchema,
     endHead: V1ConnectorHeadSchema,
@@ -201,11 +216,17 @@ const V1ElementSchema = z.discriminatedUnion('type', [
 ]);
 
 const ConnectorEndpointSchema = z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('box'),
-    id: ElementIdSchema,
-    side: AnchorSideSchema.optional(),
-  }),
+  z
+    .strictObject({
+      kind: z.literal('box'),
+      id: ElementIdSchema,
+      side: AnchorSideSchema.optional(),
+      offset: z.number().min(0).max(1).optional(),
+    })
+    .refine((endpoint) => endpoint.offset === undefined || endpoint.side !== undefined, {
+      path: ['offset'],
+      error: 'offset requires side',
+    }),
   z.strictObject({
     kind: z.literal('point'),
     x: coordinate,
@@ -257,6 +278,7 @@ const V2ElementSchema = z.discriminatedUnion('type', [
     type: z.literal('connector'),
     start: ConnectorEndpointSchema,
     end: ConnectorEndpointSchema,
+    waypoint: BoardPointSchema.optional(),
     routing: ConnectorRoutingSchema,
     strokeStyle: StrokeStyleSchema,
     strokeWidth: StrokeWidthSchema,
@@ -357,22 +379,27 @@ function validateBoardIntegrity(board, ctx, isV2) {
     }
     if (el.type === 'connector') {
       /** @type {Array<[string, string]>} */
-      const boxRefs =
-        isV2 && 'start' in el
-          ? [
-              ...(el.start.kind === 'box'
-                ? /** @type {Array<[string, string]>} */ ([['start', el.start.id]])
-                : []),
-              ...(el.end.kind === 'box'
-                ? /** @type {Array<[string, string]>} */ ([['end', el.end.id]])
-                : []),
-            ]
-          : 'fromId' in el
-            ? [
-                ['fromId', el.fromId],
-                ['toId', el.toId],
-              ]
-            : [];
+      const boxRefs = [];
+      if (isV2 && 'start' in el) {
+        if (el.start.kind === 'box') boxRefs.push(['start', el.start.id]);
+        if (el.end.kind === 'box') boxRefs.push(['end', el.end.id]);
+      } else if ('fromId' in el) {
+        const ends = /** @type {const} */ ([
+          ['fromId', el.fromId, el.fromAnchor],
+          ['toId', el.toId, el.toAnchor],
+        ]);
+        for (const [field, refId, anchor] of ends) {
+          if ((refId === null) !== (!!anchor && 'x' in anchor)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['elements', key, field],
+              message: `${field} must be null exactly when its anchor is a board point`,
+            });
+          } else if (refId !== null) {
+            boxRefs.push([field, refId]);
+          }
+        }
+      }
       for (const [field, refId] of boxRefs) {
         const target = getOwn(board.elements, refId);
         if (!target) {
@@ -476,8 +503,21 @@ const V2BoardSchema = z
   .superRefine((board, ctx) => validateBoardIntegrity(board, ctx, true));
 
 /**
+ * @param {string | null} id
+ * @param {z.infer<typeof V1AnchorSchema>} anchor
+ */
+function migrateV1Endpoint(id, anchor) {
+  if (anchor && 'x' in anchor) return { kind: 'point', x: anchor.x, y: anchor.y };
+  return anchor
+    ? { kind: 'box', id, side: V1_PORT_SIDES[anchor.side], offset: anchor.offset }
+    : { kind: 'box', id };
+}
+
+/**
  * Pure conversion from a validated v1 board document to a validated v2 board document.
  * Plain `text` strings are preserved verbatim without Markdown interpretation.
+ * v1 connectors may carry the optional ports, detached ends, waypoint and stroke fields of the
+ * pre-v2 connector editor; missing or null fields take the v2 defaults.
  * @param {unknown} v1Board
  */
 export function migrateV1BoardToV2(v1Board) {
@@ -486,14 +526,15 @@ export function migrateV1BoardToV2(v1Board) {
   const elements = {};
   for (const [id, el] of Object.entries(parsed.elements)) {
     if (el.type === 'connector') {
-      const { fromId, toId, ...rest } = el;
+      const { fromId, toId, fromAnchor, toAnchor, waypoint, lineStyle, strokeWidth, ...rest } = el;
       elements[id] = {
         ...rest,
-        start: { kind: 'box', id: fromId },
-        end: { kind: 'box', id: toId },
+        start: migrateV1Endpoint(fromId, fromAnchor),
+        end: migrateV1Endpoint(toId, toAnchor),
+        ...(waypoint ? { waypoint } : {}),
         routing: 'curved',
-        strokeStyle: 'solid',
-        strokeWidth: 'thin',
+        strokeStyle: lineStyle ?? 'solid',
+        strokeWidth: strokeWidth ?? 'thin',
       };
     } else {
       elements[id] = { ...el };

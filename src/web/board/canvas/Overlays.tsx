@@ -1,6 +1,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
+  type AnchorSide,
   BODY_FONT_PX,
   getElement,
   LINE_HEIGHT,
@@ -109,14 +110,12 @@ export function SectionHeaders(props: {
   );
 }
 
-const LINK_HANDLES = [
-  ['n', 'top'],
-  ['e', 'right'],
-  ['s', 'bottom'],
-  ['w', 'left'],
-] as const;
-
-export function SelectionHandles(props: { rect: () => Rect }) {
+const anchors = { n: 'top', s: 'bottom', w: 'left', e: 'right' } as const;
+export function SelectionHandles(props: {
+  rect: () => Rect;
+  suggest: (side?: AnchorSide) => void;
+  add?: (side: AnchorSide) => void;
+}) {
   return (
     <div class="handles" style={position(props.rect())}>
       <For each={['n', 'e', 's', 'w']}>
@@ -125,9 +124,27 @@ export function SelectionHandles(props: { rect: () => Rect }) {
       <For each={['nw', 'ne', 'se', 'sw']}>
         {(corner) => <span class={corner} data-handle={corner} />}
       </For>
-      <For each={LINK_HANDLES}>
-        {([key, side]) => (
-          <span class={`link-${key}`} data-handle="link" data-side={side} title="Drag to connect" />
+      <For each={['n', 'e', 's', 'w'] as const}>
+        {(side) => (
+          <button
+            type="button"
+            class={'link-' + side}
+            data-side={side}
+            data-anchor={anchors[side]}
+            data-handle="link"
+            title={props.add ? 'Click to add · Drag to connect' : 'Drag to connect'}
+            aria-label={
+              (props.add ? 'Add ' : 'Connect ') +
+              { n: 'above', e: 'right', s: 'below', w: 'left' }[side]
+            }
+            onPointerEnter={() => props.suggest(anchors[side])}
+            onPointerLeave={() => props.suggest()}
+            onFocus={() => props.suggest(anchors[side])}
+            onBlur={() => props.suggest()}
+            onClick={(e) => {
+              if (e.detail === 0) props.add?.(anchors[side]);
+            }}
+          />
         )}
       </For>
     </div>
@@ -138,6 +155,8 @@ export function CanvasOverlays(props: {
   snapRect: () => Rect | undefined;
   handleRect: () => Rect | undefined;
   marquee: () => Rect | undefined;
+  suggest: (side?: AnchorSide) => void;
+  add?: (side: AnchorSide) => void;
   showEmptyHint: () => boolean;
 }) {
   return (
@@ -145,7 +164,9 @@ export function CanvasOverlays(props: {
       <Show when={props.snapRect()}>
         {(rect) => <div class="snap-ring" style={position(rect())} />}
       </Show>
-      <Show when={props.handleRect()}>{(rect) => <SelectionHandles rect={rect} />}</Show>
+      <Show when={props.handleRect()}>
+        {(rect) => <SelectionHandles rect={rect} suggest={props.suggest} add={props.add} />}
+      </Show>
       <Show when={props.marquee()}>
         {(rect) => <div class="marquee" style={position(rect())} />}
       </Show>

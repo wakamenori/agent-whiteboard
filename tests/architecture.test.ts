@@ -72,6 +72,12 @@ function isPureBoardStateFile(filePosix: string): boolean {
 }
 
 const PURE_CANVAS_LOGIC_FILES = new Set([
+  'src/web/board/canvas/organize.ts',
+  'src/web/board/canvas/connector.ts',
+  'src/web/board/canvas/navigation.ts',
+  'src/web/board/canvas/agentRequestText.ts',
+  'src/web/board/canvas/tidy.ts',
+  'src/web/board/canvas/quick.ts',
   'src/web/board/canvas/actions.ts',
   'src/web/board/canvas/geometry.ts',
   'src/web/board/canvas/gestures.ts',

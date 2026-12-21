@@ -171,6 +171,7 @@ export function isValidConnectorEndpoint(
 
 const SCALAR_NORMALIZERS: Record<string, (element: BoardElement) => unknown> = {
   sectionId: (el) => el.sectionId ?? null,
+  waypoint: (el) => (el.type === 'connector' ? (el.waypoint ?? null) : undefined),
   label: (el) => (el.type === 'connector' ? (el.label ?? '') : undefined),
   borderColor: (el) => (el.type === 'shape' ? (el.borderColor ?? null) : undefined),
   fillStyle: (el) => (el.type === 'shape' ? (el.fillStyle ?? 'solid') : undefined),
@@ -239,6 +240,7 @@ export function mergeCascadeDeletedConnector(
     'routing',
     'strokeStyle',
     'strokeWidth',
+    'waypoint',
     'label',
     'startHead',
     'endHead',

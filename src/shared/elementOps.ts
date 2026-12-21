@@ -109,6 +109,7 @@ function createConnector(elements: BoardElements, id: string, input: ConnectorIn
     type: 'connector',
     start: input.start,
     end: input.end,
+    ...(input.waypoint ? { waypoint: input.waypoint } : {}),
     routing: input.routing ?? 'curved',
     strokeStyle: input.strokeStyle ?? 'solid',
     strokeWidth: input.strokeWidth ?? 'thin',
@@ -232,6 +233,15 @@ function nextZIndex(elements: BoardElements, type: ElementType): number {
   );
 }
 
+function omitClearedConnectorAndShapeFields(
+  next: Record<string, unknown>,
+): Record<string, unknown> {
+  for (const field of ['borderColor', 'waypoint']) {
+    if (next[field] === null) delete next[field];
+  }
+  return next;
+}
+
 export function updateElement(
   elements: BoardElements,
   current: BoardElement,
@@ -257,12 +267,9 @@ export function updateElement(
     );
   }
 
-  const next: Record<string, unknown> = { ...current, ...changes };
+  const next = omitClearedConnectorAndShapeFields({ ...current, ...changes });
   if (patch.text !== undefined) {
     next.text = normalizeRichText(patch.text);
-  }
-  if (patch.borderColor === null) {
-    delete next.borderColor;
   }
   if (isCard(current) && patch.properties) {
     const merged = mergeProperties(

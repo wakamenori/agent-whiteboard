@@ -118,6 +118,7 @@ class SyncHarness {
   inFlightHttp: InFlightHttp | null = null;
   inFlightGet: { token: number; snapshot: BoardDocument } | null = null;
   pendingWatcherBroadcast = false;
+  writeFailures = 0;
   private idCounter = 0;
 
   constructor(initialTitle = 'Init', initialProject = 'a') {
@@ -213,6 +214,7 @@ class SyncHarness {
     this.inFlightHttp = null;
     const res = current.serverResult!;
     if ('failed' in res) {
+      this.writeFailures += 1;
       this.state = Sync.applyWriteFailure(this.state);
     } else {
       this.state = Sync.applyWriteSuccess(this.state, current.request.mutationId, res).state;
@@ -424,6 +426,52 @@ describe('pure sync state machine model checking (fast-check)', () => {
     fc.assert(explicitSaveProperty, { seed: 2, path: '774:2:1:4:6:5:4:6', endOnFailure: true });
     fc.assert(explicitSaveProperty, { seed: 2, numRuns: 1000 });
     fc.assert(explicitSaveProperty, { numRuns: 2500 });
+  });
+
+  it('reports only externally changed elements in the external notice under every fault, and every external element when nothing forced a discard', () => {
+    const expectOnlyExternal = (state: Sync.SyncState) => {
+      for (const id of state.external?.keys() ?? []) expect(id).toMatch(/^r_/);
+      const summary = Sync.summarizeExternalChanges(state);
+      expect(summary?.deleted ?? 0).toBe(0);
+      for (const id of summary?.ids ?? []) expect(state.displayed?.elements[id]).toBeDefined();
+    };
+    const soundness = fc.property(
+      fc.array(simEventArb, { minLength: 1, maxLength: 35 }),
+      (events) => {
+        const sim = new SyncHarness();
+        for (const ev of events) {
+          sim.step(ev, true);
+          expectOnlyExternal(sim.state);
+        }
+        sim.drainToQuiescence();
+        expectOnlyExternal(sim.state);
+      },
+    );
+    fc.assert(soundness, { numRuns: 2000 });
+
+    const resyncFree = simEventArb.filter(
+      (ev) =>
+        ev.kind !== 'watcherResetLowerRev' && ev.kind !== 'getStart' && ev.kind !== 'getDeliver',
+    );
+    let exactRuns = 0;
+    const completeness = fc.property(
+      fc.array(resyncFree, { minLength: 1, maxLength: 35 }),
+      (events) => {
+        const sim = new SyncHarness();
+        for (const ev of events) sim.step(ev, false);
+        sim.drainToQuiescence();
+        expectOnlyExternal(sim.state);
+        const external = Object.keys(sim.serverBoard.elements).filter((id) => id.startsWith('r_'));
+        const reported = Sync.summarizeExternalChanges(sim.state)?.ids ?? [];
+        const missed = external.filter((id) => !reported.includes(id));
+        const exact = sim.writeFailures === 0;
+        exactRuns += exact ? 1 : 0;
+        expect(reported.filter((id) => !external.includes(id))).toEqual([]);
+        expect(exact ? missed : []).toEqual([]);
+      },
+    );
+    fc.assert(completeness, { numRuns: 1000 });
+    expect(exactRuns).toBeGreaterThan(500);
   });
 
   it('is strictly deterministic across wall-clock time (including ID-less operations) and recovers across aborted refreshes and mid-initial-GET WS opens', async () => {

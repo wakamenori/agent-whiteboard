@@ -55,18 +55,27 @@ export const ShapeKindSchema = z.enum(['rectangle', 'rounded', 'ellipse', 'diamo
 export const FontSizeSchema = z.enum(['sm', 'md', 'lg', 'xl']);
 export const AnchorSideSchema = z.enum(['top', 'right', 'bottom', 'left']);
 export const ConnectorRoutingSchema = z.enum(['curved', 'elbow', 'straight']);
-export const StrokeStyleSchema = z.enum(['solid', 'dashed']);
+export const StrokeStyleSchema = z.enum(['solid', 'dashed', 'dotted']);
+/** Named stroke widths. A connector may also store a number of board pixels; see `StrokeWidthValueSchema`. */
 export const StrokeWidthSchema = z.enum(['thin', 'thick']);
+export const StrokeWidthValueSchema = z.union([StrokeWidthSchema, z.number().min(1).max(8)]);
 export const ConnectorHeadSchema = z.enum(['none', 'arrow', 'dot', 'diamond']);
 export const FillStyleSchema = z.enum(['solid', 'soft', 'none']);
 export const BorderStyleSchema = z.enum(['solid', 'dashed', 'none']);
 export const TextAlignSchema = z.enum(['left', 'center', 'right']);
 
-export const BoxConnectorEndpointSchema = z.strictObject({
-  kind: z.literal('box'),
-  id: ElementIdSchema,
-  side: AnchorSideSchema.optional(),
-});
+/** `offset` places the endpoint along `side`, from its top or left end (0) to the other end (1). */
+export const BoxConnectorEndpointSchema = z
+  .strictObject({
+    kind: z.literal('box'),
+    id: ElementIdSchema,
+    side: AnchorSideSchema.optional(),
+    offset: z.number().min(0).max(1).optional(),
+  })
+  .refine((endpoint) => endpoint.offset === undefined || endpoint.side !== undefined, {
+    path: ['offset'],
+    error: 'offset requires side',
+  });
 
 export const PointConnectorEndpointSchema = z.strictObject({
   kind: z.literal('point'),
@@ -78,6 +87,9 @@ export const ConnectorEndpointSchema = z.discriminatedUnion('kind', [
   BoxConnectorEndpointSchema,
   PointConnectorEndpointSchema,
 ]);
+
+/** A board point the connector's route passes through. */
+export const ConnectorWaypointSchema = z.strictObject({ x: coordinate, y: coordinate });
 
 export const PropertyTypeSchema = z.enum(['text', 'number']);
 /** A column the user defines for the cards of one board. */
@@ -160,9 +172,10 @@ export const ConnectorElementSchema = z.object({
   type: z.literal('connector'),
   start: ConnectorEndpointSchema,
   end: ConnectorEndpointSchema,
+  waypoint: ConnectorWaypointSchema.optional(),
   routing: ConnectorRoutingSchema,
   strokeStyle: StrokeStyleSchema,
-  strokeWidth: StrokeWidthSchema,
+  strokeWidth: StrokeWidthValueSchema,
   label,
   startHead: ConnectorHeadSchema,
   endHead: ConnectorHeadSchema,
@@ -186,6 +199,7 @@ export type AnchorSide = z.infer<typeof AnchorSideSchema>;
 export type ConnectorRouting = z.infer<typeof ConnectorRoutingSchema>;
 export type StrokeStyle = z.infer<typeof StrokeStyleSchema>;
 export type StrokeWidth = z.infer<typeof StrokeWidthSchema>;
+export type StrokeWidthValue = z.infer<typeof StrokeWidthValueSchema>;
 export type ConnectorHead = z.infer<typeof ConnectorHeadSchema>;
 export type FillStyle = z.infer<typeof FillStyleSchema>;
 export type BorderStyle = z.infer<typeof BorderStyleSchema>;
