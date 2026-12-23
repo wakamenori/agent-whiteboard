@@ -1,4 +1,4 @@
-import type { ShapeKind } from '../../../shared';
+import { SIDE_NORMALS, type AnchorSide, type ShapeKind } from '../../../shared';
 import { matchHistoryShortcut, type HistoryKeyEvent } from '../../ui/editKey';
 
 export function prepareCanvasHistoryShortcut(
@@ -55,11 +55,11 @@ const SHIFTED_DIGITS: Record<string, Shortcut> = {
   Digit1: { type: 'zoom', to: 'fit' },
   Digit2: { type: 'zoom', to: 'selection' },
 };
-const ARROWS: Record<string, readonly [number, number]> = {
-  arrowleft: [-1, 0],
-  arrowright: [1, 0],
-  arrowup: [0, -1],
-  arrowdown: [0, 1],
+const ARROWS: Record<string, AnchorSide> = {
+  arrowleft: 'left',
+  arrowright: 'right',
+  arrowup: 'top',
+  arrowdown: 'bottom',
 };
 
 export interface ShortcutKeyEvent {
@@ -83,12 +83,11 @@ function resolveModifiedShortcut(key: string, event: ShortcutKeyEvent): Shortcut
   return;
 }
 
-function resolveArrowNudge(key: string, shiftKey: boolean): Shortcut | undefined {
-  const arrow = Object.hasOwn(ARROWS, key) ? ARROWS[key] : undefined;
-  if (!arrow) return undefined;
-  const [x, y] = arrow;
-  const step = shiftKey ? 10 : 1;
-  return { type: 'nudge', x: x * step, y: y * step };
+export function arrowStep(event: Pick<ShortcutKeyEvent, 'key' | 'shiftKey'>) {
+  const key = event.key.toLowerCase();
+  const side = Object.hasOwn(ARROWS, key) ? ARROWS[key] : undefined;
+  if (!side) return;
+  return { side, distance: event.shiftKey ? 10 : 1 };
 }
 
 /** FigJam's keyboard shortcuts for what this whiteboard supports. */
@@ -99,8 +98,11 @@ export function resolveShortcut(event: ShortcutKeyEvent): Shortcut | undefined {
   if (event.shiftKey && Object.hasOwn(SHIFTED_DIGITS, event.code)) {
     return SHIFTED_DIGITS[event.code];
   }
-  const nudge = resolveArrowNudge(key, event.shiftKey);
-  if (nudge) return nudge;
+  const step = arrowStep(event);
+  if (step) {
+    const { x, y } = SIDE_NORMALS[step.side];
+    return { type: 'nudge', x: x * step.distance, y: y * step.distance };
+  }
   if (key === '+' || (key === '=' && !event.shiftKey)) return { type: 'zoom', to: 'in' };
   if (key === '-' || key === '_') return { type: 'zoom', to: 'out' };
   const tools = event.shiftKey ? SHIFTED : PLAIN;

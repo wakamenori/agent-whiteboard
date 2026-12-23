@@ -1790,6 +1790,43 @@ dialog input {
   background: #7044ee0d;
   box-shadow: 0 0 0 5px #7044ee30;
 }
+.segment-handle {
+  position: absolute;
+  translate: -50% -50%;
+  width: 28px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  touch-action: none;
+  cursor: ns-resize;
+}
+.segment-handle.vertical {
+  rotate: 90deg;
+  cursor: ew-resize;
+}
+.segment-handle::before,
+.segment-handle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  translate: 0 -50%;
+  border-radius: 6px;
+  pointer-events: none;
+  background: var(--accent);
+}
+.segment-handle::after {
+  left: 4px;
+  width: 20px;
+  height: 6px;
+  box-shadow: 0 0 0 1.5px white;
+}
+.segment-handle:is(:hover, :focus-visible)::before {
+  left: calc(50% + var(--offset));
+  width: var(--length);
+  height: 8px;
+  opacity: 0.25;
+}
 .endpoint.bend {
   width: 12px;
   height: 12px;

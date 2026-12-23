@@ -10,7 +10,7 @@ import { CanvasItem } from './Elements';
 import { CanvasOverlays, SectionHeaders } from './Overlays';
 import { linePanel } from './connector';
 import { center, connection, getBox } from './geometry';
-import { computeCanvasCursor, computeCanvasSpacing } from './gestures';
+import { computeCanvasSpacing } from './gestures';
 import { bindCanvasInteractions } from './interactions';
 import { toScreenRect, createCanvasState, type CanvasProps, type CanvasState } from './state';
 import { Properties, Toolbar } from './Toolbar';
@@ -33,6 +33,14 @@ export function Canvas(props: CanvasProps) {
   const handlers = bindCanvasInteractions(props, state);
   const view = () => props.viewport.view();
   const spacing = () => computeCanvasSpacing(view().zoom);
+  const cursor = () => {
+    const gesture = state.gesture();
+    if (gesture?.type === 'pan') return 'grabbing';
+    if (gesture?.type === 'wire' && gesture.field === 'segment')
+      return gesture.axis === 'x' ? 'ew-resize' : 'ns-resize';
+    if (state.space() || state.tool() === 'hand') return 'grab';
+    return state.tool() === 'select' ? 'default' : 'crosshair';
+  };
   const canManage = () =>
     !props.capture &&
     !state.wrap() &&
@@ -73,7 +81,7 @@ export function Canvas(props: CanvasProps) {
         style={{
           'background-position': `${view().x}px ${view().y}px`,
           'background-size': `${spacing()}px ${spacing()}px`,
-          cursor: computeCanvasCursor(state.gesture()?.type, state.space(), state.tool()),
+          cursor: cursor(),
         }}
       >
         <div

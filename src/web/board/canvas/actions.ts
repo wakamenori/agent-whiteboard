@@ -4,6 +4,8 @@ import {
   getDescendantIds,
   getElement,
   inCreationOrder,
+  translateConnectorPoints,
+  sameWaypoint,
   isBox,
   plainText,
   type BoardElement,
@@ -187,17 +189,6 @@ function allocateCopyId(prefix: string, used: Set<string>, nextId?: () => string
   return id;
 }
 
-function duplicateEndpoint(
-  endpoint: ConnectorEndpoint,
-  copies: ReadonlyMap<string, string>,
-  offset: number,
-): ConnectorEndpoint {
-  if (endpoint.kind === 'point') {
-    return { kind: 'point', x: endpoint.x + offset, y: endpoint.y + offset };
-  }
-  return { ...endpoint, id: copies.get(endpoint.id) ?? endpoint.id };
-}
-
 export function connectsWithin(
   edge: BoardElement,
   ids: { has(id: string): boolean },
@@ -221,24 +212,28 @@ export function duplicate(elements: BoardElements, items: BoardElement[], nextId
       copies.set(e.id, allocateCopyId('connector', used, nextId));
     }
   }
+  const remap = (endpoint: ConnectorEndpoint) =>
+    endpoint.kind === 'point'
+      ? endpoint
+      : { ...endpoint, id: copies.get(endpoint.id) ?? endpoint.id };
   const operations = inCreationOrder(adopted, originals).flatMap((e): BoardOperation[] => {
     const id = copies.get(e.id);
     if (!id) return [];
     const sectionId = e.sectionId ? (copies.get(e.sectionId) ?? e.sectionId) : null;
     const common = { id, sectionId, zIndex: undefined };
+    if (e.type === 'connector') {
+      const moved = translateConnectorPoints(e, 28, 28);
+      return [
+        {
+          op: 'upsert',
+          element: { ...moved, ...common, start: remap(moved.start), end: remap(moved.end) },
+        },
+      ];
+    }
     return [
       {
         op: 'upsert',
-        element:
-          e.type === 'connector'
-            ? {
-                ...e,
-                ...common,
-                start: duplicateEndpoint(e.start, copies, 28),
-                ...(e.waypoint ? { waypoint: { x: e.waypoint.x + 28, y: e.waypoint.y + 28 } } : {}),
-                end: duplicateEndpoint(e.end, copies, 28),
-              }
-            : { ...e, ...common, x: e.x + 28, y: e.y + 28 },
+        element: { ...e, ...common, x: e.x + 28, y: e.y + 28 },
       },
     ];
   });
@@ -303,12 +298,7 @@ export function connectorMovementPatch(
     if (from.kind === 'point' && to.kind === 'point' && (from.x !== to.x || from.y !== to.y))
       patch[field] = to;
   }
-  if (
-    before.waypoint &&
-    after.waypoint &&
-    (before.waypoint.x !== after.waypoint.x || before.waypoint.y !== after.waypoint.y)
-  )
-    patch.waypoint = after.waypoint;
+  if (!sameWaypoint(before.waypoint, after.waypoint)) patch.waypoint = after.waypoint;
   return patch;
 }
 

@@ -92,16 +92,6 @@ export function computeCanvasSpacing(zoom: number): number {
   return zoom * 24 * 2 ** Math.max(0, Math.ceil(Math.log2(0.5 / zoom)));
 }
 
-export function computeCanvasCursor(
-  gestureType: Gesture['type'] | undefined,
-  space: boolean,
-  tool: Tool,
-): string {
-  if (gestureType === 'pan') return 'grabbing';
-  if (space || tool === 'hand') return 'grab';
-  return tool === 'select' ? 'default' : 'crosshair';
-}
-
 export function computeSelectionWorldBounds(
   visible: BoardElements,
   selected: BoardElement[],

@@ -278,7 +278,12 @@ const V2ElementSchema = z.discriminatedUnion('type', [
     type: z.literal('connector'),
     start: ConnectorEndpointSchema,
     end: ConnectorEndpointSchema,
-    waypoint: BoardPointSchema.optional(),
+    waypoint: z
+      .union([
+        BoardPointSchema,
+        z.strictObject({ axis: z.enum(['x', 'y']), values: z.array(coordinate).min(1).max(64) }),
+      ])
+      .optional(),
     routing: ConnectorRoutingSchema,
     strokeStyle: StrokeStyleSchema,
     strokeWidth: StrokeWidthSchema,
@@ -532,7 +537,7 @@ export function migrateV1BoardToV2(v1Board) {
         start: migrateV1Endpoint(fromId, fromAnchor),
         end: migrateV1Endpoint(toId, toAnchor),
         ...(waypoint ? { waypoint } : {}),
-        routing: 'curved',
+        routing: 'elbow',
         strokeStyle: lineStyle ?? 'solid',
         strokeWidth: strokeWidth ?? 'thin',
       };

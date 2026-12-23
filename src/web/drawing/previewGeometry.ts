@@ -1,6 +1,4 @@
 export {
-  bezierPoint,
-  bezierTangent,
   bounds,
   center,
   connectorRoute as connection,

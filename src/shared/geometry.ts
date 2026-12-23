@@ -8,10 +8,11 @@ import {
   type ConnectorElement,
   type ConnectorEndpoint,
   type ConnectorRouting,
+  type ConnectorWaypoint,
   type ShapeKind,
 } from './schema';
-import { detourPoints } from './detour';
 import { elbowPoints, type Terminals } from './elbow';
+import { manualElbow, translateWaypoint } from './waypoint';
 import type { Size } from './sizing';
 
 export interface Point {
@@ -26,7 +27,8 @@ export interface Port {
   offset: number;
 }
 
-interface RouteBase {
+export interface EdgeRoute {
+  points: Point[];
   path: string;
   mid: Point;
   start: Point;
@@ -35,11 +37,7 @@ interface RouteBase {
   endPort?: Port;
 }
 
-export type BezierEdgeRoute = RouteBase & { kind: 'bezier'; c1: Point; c2: Point };
-export type PolylineEdgeRoute = RouteBase & { kind: 'polyline'; points: Point[] };
-export type EdgeRoute = BezierEdgeRoute | PolylineEdgeRoute;
-
-const CORNER_RADIUS = 16;
+const CORNER_RADIUS = 8;
 const EPSILON = 1e-6;
 
 export const SIDE_NORMALS: Readonly<Record<AnchorSide, Point>> = {
@@ -65,24 +63,6 @@ export function bounds(boxes: readonly Rect[]): Rect {
 
 export function center(box: Rect): Point {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-}
-
-export function bezierPoint(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
-  const u = 1 - t;
-  const tt = t * t;
-  const uu = u * u;
-  return {
-    x: uu * u * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + tt * t * p3.x,
-    y: uu * u * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + tt * t * p3.y,
-  };
-}
-
-export function bezierTangent(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
-  const u = 1 - t;
-  return {
-    x: 3 * u * u * (p1.x - p0.x) + 6 * u * t * (p2.x - p1.x) + 3 * t * t * (p3.x - p2.x),
-    y: 3 * u * u * (p1.y - p0.y) + 6 * u * t * (p2.y - p1.y) + 3 * t * t * (p3.y - p2.y),
-  };
 }
 
 const pointRect = (p: Point): Rect => ({ x: p.x, y: p.y, width: 0, height: 0 });
@@ -129,12 +109,6 @@ export function routePointAndTangent(
   route: EdgeRoute,
   t: number,
 ): { point: Point; tangent: Point } {
-  if (route.kind === 'bezier') {
-    return {
-      point: bezierPoint(route.start, route.c1, route.c2, route.end, t),
-      tangent: bezierTangent(route.start, route.c1, route.c2, route.end, t),
-    };
-  }
   return polylinePointAndTangent(route.points, t);
 }
 
@@ -145,8 +119,7 @@ export function sampleRoute(route: EdgeRoute, steps = 16): Point[] {
 }
 
 export function routeBounds(route: EdgeRoute): Rect {
-  if (route.kind === 'polyline') return bounds(route.points.map(pointRect));
-  return bounds([route.start, route.end, ...sampleRoute(route, 16)].map(pointRect));
+  return bounds(route.points.map(pointRect));
 }
 
 export function portPoint(box: Rect & { shape?: ShapeKind }, port: Port): Point {
@@ -174,11 +147,6 @@ function autoSides(from: Rect, to: Rect): [AnchorSide, AnchorSide] {
   return dy >= 0 ? ['bottom', 'top'] : ['top', 'bottom'];
 }
 
-function unitVector(dx: number, dy: number, fallback: Point): Point {
-  const len = Math.hypot(dx, dy);
-  return len > EPSILON ? { x: dx / len, y: dy / len } : fallback;
-}
-
 interface ResolvedEndpoints extends Terminals {
   startPort?: Port;
   endPort?: Port;
@@ -194,19 +162,14 @@ function resolveEndpoints(
   to: Rect,
   startEp: ConnectorEndpoint,
   endEp: ConnectorEndpoint,
-  orthogonal: boolean,
 ): ResolvedEndpoints {
   const [autoStart, autoEnd] = autoSides(from, to);
   const startPort = endpointPort(startEp, autoStart);
   const endPort = endpointPort(endEp, autoEnd);
   const start = startPort ? portPoint(from, startPort) : { x: from.x, y: from.y };
   const end = endPort ? portPoint(to, endPort) : { x: to.x, y: to.y };
-  const startSide = SIDE_NORMALS[startPort?.side ?? autoStart];
-  const endSide = SIDE_NORMALS[endPort?.side ?? autoEnd];
-  const startNormal =
-    orthogonal || startPort ? startSide : unitVector(end.x - start.x, end.y - start.y, startSide);
-  const endNormal =
-    orthogonal || endPort ? endSide : unitVector(start.x - end.x, start.y - end.y, endSide);
+  const startNormal = SIDE_NORMALS[startPort?.side ?? autoStart];
+  const endNormal = SIDE_NORMALS[endPort?.side ?? autoEnd];
   return { start, end, startNormal, endNormal, from, to, startPort, endPort };
 }
 
@@ -231,20 +194,6 @@ function towards(from: Point, to: Point, d: number): Point {
   const len = distance(from, to);
   if (len <= EPSILON) return from;
   return { x: from.x + ((to.x - from.x) * d) / len, y: from.y + ((to.y - from.y) * d) / len };
-}
-
-function makePolylineRoute(points: Point[], rounded = false): PolylineEdgeRoute {
-  const start = points[0] ?? { x: 0, y: 0 };
-  const end = points[points.length - 1] ?? start;
-  const path = polylinePath(points, rounded);
-  return {
-    kind: 'polyline',
-    path,
-    mid: polylinePointAndTangent(points, 0.5).point,
-    start,
-    end,
-    points,
-  };
 }
 
 function isCollinearBetween(prev: Point, curr: Point, next: Point): boolean {
@@ -276,31 +225,6 @@ function simplifyPolyline(raw: readonly Point[]): Point[] {
   return out;
 }
 
-function curvedRoute(resolved: ResolvedEndpoints): BezierEdgeRoute {
-  const { start, end, startNormal: nStart, endNormal: nEnd } = resolved;
-  const oppositeAxis =
-    near(nStart.x, -nEnd.x) && near(nStart.y, -nEnd.y) && (nStart.x === 0 || nStart.y === 0);
-  const sameSide = near(nStart.x, nEnd.x) && near(nStart.y, nEnd.y);
-  const dist = Math.hypot(end.x - start.x, end.y - start.y);
-  const span = oppositeAxis
-    ? Math.max(24, Math.abs(nStart.x !== 0 ? end.x - start.x : end.y - start.y) / 2)
-    : sameSide
-      ? Math.max(48, Math.min(180, dist * 0.45))
-      : Math.max(24, Math.min(180, dist * 0.4));
-  const c1 = { x: start.x + nStart.x * span, y: start.y + nStart.y * span };
-  const c2 = { x: end.x + nEnd.x * span, y: end.y + nEnd.y * span };
-  const mid = bezierPoint(start, c1, c2, end, 0.5);
-  return {
-    kind: 'bezier',
-    path: `M${start.x},${start.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${end.x},${end.y}`,
-    mid,
-    start,
-    end,
-    c1,
-    c2,
-  };
-}
-
 function elbowVia(r: ResolvedEndpoints, waypoint: Point): Point[] {
   const at = pointRect(waypoint);
   const [startSide, inSide] = autoSides(r.from, at);
@@ -322,23 +246,24 @@ function elbowVia(r: ResolvedEndpoints, waypoint: Point): Point[] {
   return [...first, ...second.slice(1)];
 }
 
-const faces = (p: Point, normal: Point, q: Point) =>
-  (q.x - p.x) * normal.x + (q.y - p.y) * normal.y >= 0;
+export function defaultConnectorRouting(
+  start: ConnectorEndpoint,
+  end: ConnectorEndpoint,
+): ConnectorRouting {
+  return start.kind === 'point' && end.kind === 'point' ? 'straight' : 'elbow';
+}
 
-function routeResolved(r: ResolvedEndpoints, routing: ConnectorRouting, waypoint?: Point) {
-  switch (routing) {
-    case 'straight':
-      return makePolylineRoute(waypoint ? [r.start, waypoint, r.end] : [r.start, r.end]);
-    case 'elbow':
-      return makePolylineRoute(simplifyPolyline(waypoint ? elbowVia(r, waypoint) : elbowPoints(r)));
-    case 'curved':
-      if (!waypoint && faces(r.start, r.startNormal, r.end) && faces(r.end, r.endNormal, r.start))
-        return curvedRoute(r);
-      return makePolylineRoute(
-        simplifyPolyline(detourPoints(r, { start: !!r.startPort, end: !!r.endPort }, waypoint)),
-        true,
-      );
+function routePoints(
+  r: ResolvedEndpoints,
+  routing: ConnectorRouting,
+  waypoint?: ConnectorWaypoint,
+) {
+  if (routing === 'straight') {
+    return waypoint && 'x' in waypoint ? [r.start, waypoint, r.end] : [r.start, r.end];
   }
+  if (!waypoint) return simplifyPolyline(elbowPoints(r));
+  if ('x' in waypoint) return simplifyPolyline(elbowVia(r, waypoint));
+  return simplifyPolyline(manualElbow(r, waypoint) ?? elbowPoints(r));
 }
 
 export function getBox(elements: BoardElements, id?: string): BoxElement | undefined {
@@ -359,15 +284,23 @@ export function routeConnectorEndpoints(
   elements: BoardElements,
   start: ConnectorEndpoint,
   end: ConnectorEndpoint,
-  routing: ConnectorRouting = 'curved',
-  waypoint?: Point,
+  routing: ConnectorRouting = defaultConnectorRouting(start, end),
+  waypoint?: ConnectorWaypoint,
 ): EdgeRoute | undefined {
   const from = endpointRect(elements, start);
   const to = endpointRect(elements, end);
   if (!from || !to) return undefined;
-  const resolved = resolveEndpoints(from, to, start, end, routing === 'elbow');
-  const route = routeResolved(resolved, routing, waypoint);
-  return { ...route, startPort: resolved.startPort, endPort: resolved.endPort };
+  const resolved = resolveEndpoints(from, to, start, end);
+  const points = routePoints(resolved, routing, waypoint);
+  return {
+    points,
+    path: polylinePath(points, routing === 'elbow'),
+    mid: polylinePointAndTangent(points, 0.5).point,
+    start: resolved.start,
+    end: resolved.end,
+    startPort: resolved.startPort,
+    endPort: resolved.endPort,
+  };
 }
 
 export function connectorRoute(
@@ -382,17 +315,14 @@ export function translateConnectorPoints(
   dx: number,
   dy: number,
 ): ConnectorElement {
-  const start =
-    edge.start.kind === 'point'
-      ? { kind: 'point' as const, x: edge.start.x + dx, y: edge.start.y + dy }
-      : edge.start;
-  const end =
-    edge.end.kind === 'point'
-      ? { kind: 'point' as const, x: edge.end.x + dx, y: edge.end.y + dy }
-      : edge.end;
-  const waypoint = edge.waypoint && { x: edge.waypoint.x + dx, y: edge.waypoint.y + dy };
-  if (start === edge.start && end === edge.end && !waypoint) return edge;
-  return { ...edge, start, end, ...(waypoint ? { waypoint } : {}) };
+  const translate = (end: ConnectorEndpoint): ConnectorEndpoint =>
+    end.kind === 'point' ? { ...end, x: end.x + dx, y: end.y + dy } : end;
+  const start = translate(edge.start);
+  const end = translate(edge.end);
+  if (start === edge.start && end === edge.end && !edge.waypoint) return edge;
+  const moved = { ...edge, start, end };
+  if (edge.waypoint) moved.waypoint = translateWaypoint(edge.waypoint, dx, dy);
+  return moved;
 }
 
 export function elementWorldBounds(elements: BoardElements, el: BoardElement): Rect | undefined {

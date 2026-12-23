@@ -19,7 +19,7 @@ const paths = {
   diamond: 'm12 2 10 10-10 10L2 12Z',
   text: 'M5 8V4h14v4m-7-4v16m-4 0h8',
   section: 'M3 4h18v16H3zM3 9h18M6 6.5h2',
-  connector: 'M6 19h2q4 0 4-4V9q0-4 4-4h5m-4-4 4 4-4 4M6 19a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
+  connector: 'M6 19h4q2 0 2-2V7q0-2 2-2h7m-4-4 4 4-4 4M6 19a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
   down: 'm6 9 6 6 6-6',
   grid: 'M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z',
   LR: 'M2 8h5v8H2zm15-4h5v6h-5zm0 10h5v6h-5zM7 12h5m5-5h-5v10h5',

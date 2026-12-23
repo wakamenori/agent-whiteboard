@@ -145,8 +145,14 @@ export function LineTools(props: {
           <Icon name="text" />
         </button>
       </Show>{' '}
-      <Show when={props.line.waypoint}>
-        <button title="Reset bend" onClick={() => props.update({ waypoint: null })}>
+      <Show
+        when={props.line.waypoint && (props.line.routing === 'elbow' || 'x' in props.line.waypoint)}
+      >
+        <button
+          title="Reset path to automatic routing"
+          aria-label="Reset path to automatic routing"
+          onClick={() => props.update({ waypoint: null })}
+        >
           Auto
         </button>
       </Show>
