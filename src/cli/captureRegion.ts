@@ -5,6 +5,7 @@ import {
   type BoardElement,
   type BoardElements,
 } from '../shared/index';
+import { parseElementTarget, resolveElementTarget, type ElementTarget } from './elementTarget';
 import { CliError, UsageError } from './errors';
 
 export interface CaptureRect {
@@ -17,8 +18,7 @@ export interface CaptureRect {
 export type CaptureTarget =
   | { kind: 'all' }
   | { kind: 'section'; sectionId: string }
-  | { kind: 'ids'; ids: string[] }
-  | { kind: 'selected' }
+  | ElementTarget
   | { kind: 'rect'; rect: CaptureRect };
 
 export interface CaptureOptions {
@@ -82,15 +82,6 @@ export function parseRectFlag(raw: string): CaptureRect {
   return { x, y, width, height };
 }
 
-export function parseIdsFlag(raw: string): string[] {
-  const ids = raw
-    .split(',')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  if (ids.length === 0) throw new UsageError('--ids must contain at least one element id');
-  return [...new Set(ids)];
-}
-
 function parseNumberOption(raw: string | undefined, name: string): number | undefined {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
@@ -115,11 +106,10 @@ function parseTarget(values: RawFlagValues): CaptureTarget {
     if (!section.trim()) throw new UsageError('--section cannot be empty');
     targets.push({ kind: 'section', sectionId: section });
   }
-  const ids = readStringFlag(values, 'ids');
-  if (ids !== undefined) targets.push({ kind: 'ids', ids: parseIdsFlag(ids) });
+  const target = parseElementTarget(values);
+  if (target) targets.push(target);
   const rect = readStringFlag(values, 'rect');
   if (rect !== undefined) targets.push({ kind: 'rect', rect: parseRectFlag(rect) });
-  if (values.selected === true) targets.push({ kind: 'selected' });
   if (targets.length > 1) {
     throw new UsageError('use at most one of --section, --ids, --rect, or --selected');
   }
@@ -155,14 +145,6 @@ function padRect(rect: CaptureRect, padding: number): CaptureRect {
   };
 }
 
-function collectElementsForIds(elements: BoardElements, ids: string[]): BoardElement[] {
-  return ids.map((id) => {
-    const el = getElement(elements, id);
-    if (!el) throw new CliError(`element "${id}" was not found on this board`);
-    return el;
-  });
-}
-
 function collectSectionElements(elements: BoardElements, sectionId: string): BoardElement[] {
   const section = getElement(elements, sectionId);
   if (!section || section.type !== 'section') {
@@ -173,18 +155,6 @@ function collectSectionElements(elements: BoardElements, sectionId: string): Boa
     if (el.sectionId === sectionId) items.push(el);
   }
   return items;
-}
-
-function resolveIdsRegion(
-  elements: BoardElements,
-  ids: string[],
-  padding: number,
-  emptyMessage: string,
-): CaptureRect {
-  const items = collectElementsForIds(elements, ids);
-  const region = elementsWorldBounds(elements, items);
-  if (!region) throw new CliError(emptyMessage);
-  return padRect(region, padding);
 }
 
 export function resolveCaptureRegion(
@@ -205,22 +175,17 @@ export function resolveCaptureRegion(
       return region ? padRect(region, effectivePadding) : EMPTY_BOARD_RECT;
     }
     case 'ids':
-      return resolveIdsRegion(
-        board.elements,
-        target.ids,
-        effectivePadding,
-        'selected ids did not resolve to any visible elements',
-      );
-    case 'selected':
-      if (selectedIds.length === 0) {
-        throw new CliError('no elements are currently selected on this board');
-      }
-      return resolveIdsRegion(
-        board.elements,
-        selectedIds,
-        effectivePadding,
-        'current selection has no visible elements',
-      );
+    case 'selected': {
+      const items = resolveElementTarget(board.elements, selectedIds, target);
+      const region = elementsWorldBounds(board.elements, items);
+      if (!region)
+        throw new CliError(
+          target.kind === 'selected'
+            ? 'current selection has no visible elements'
+            : 'selected ids did not resolve to any visible elements',
+        );
+      return padRect(region, effectivePadding);
+    }
     case 'all': {
       const region = elementsWorldBounds(board.elements, Object.values(board.elements));
       return region ? padRect(region, effectivePadding) : EMPTY_BOARD_RECT;

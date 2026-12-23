@@ -50,7 +50,7 @@ describe('buildAgentRequest', () => {
       const text = buildAgentRequest(target(['n1', 'n2', 'n3']), mode);
       expect(text).toContain('Board ID: board_abc123');
       expect(text).toContain('Element IDs (3): ["n1","n2","n3"]');
-      expect(text).toContain('`wb get board_abc123`');
+      expect(text).toContain('`wb get board_abc123` with `--ids`');
       expect(text).toContain('`wb apply board_abc123`');
       expect(text).toContain('do not use `wb get --focused`');
       expect(text).toContain('If any is missing, stop, list the missing IDs, and change nothing.');

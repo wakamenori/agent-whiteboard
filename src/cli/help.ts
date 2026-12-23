@@ -7,6 +7,7 @@ import {
   ConnectorRoutingSchema,
   FillStyleSchema,
   FontSizeSchema,
+  PropertyTypeSchema,
   ShapeKindSchema,
   StrokeStyleSchema,
   StrokeWidthSchema,
@@ -18,7 +19,7 @@ const OPERATIONS_HELP = `Operations (JSON):
   {"op":"update","id":"a","patch":{"text":"New"}}  change fields of an existing element
   {"op":"delete","id":"a"}                         also deletes attached connectors
   {"op":"layout","mode":"flow|grid","direction":"LR|TB","sectionId":"s","elementIds":["a"],"gap":48}
-  {"op":"defineProperty","property":{"id":"effort","name":"Effort","type":"text|number"}}
+  {"op":"defineProperty","property":{"id":"effort","name":"Effort","type":"${PropertyTypeSchema.options.join('|')}"}}
                                                    add a custom property to the board, or rename it if its id exists
   {"op":"deleteProperty","id":"effort"}            also removes its value from every card
   {"op":"defineLabel","label":{"id":"bug","name":"Bug","color":"pink"}}
@@ -31,7 +32,8 @@ Elements for "upsert":
   {"type":"text","text":"..."|[blocks],"fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
   {"type":"section","title":"..."}
   {"type":"connector","start":{"kind":"box","id":"a","side":"${AnchorSideSchema.options.join('|')}","offset":0.5}|{"kind":"point","x":0,"y":0},"end":{...},"waypoint":{"x":100,"y":50},"routing":"${ConnectorRoutingSchema.options.join('|')}","strokeStyle":"${StrokeStyleSchema.options.join('|')}","strokeWidth":"${StrokeWidthSchema.options.join('|')}"|1..8,"label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
-  Box endpoints accept offset (0..1) only with side. Set waypoint to null to reset the bend.
+  Box endpoints accept offset (0..1) only with side, measured from the left or top.
+  Set waypoint, borderColor or sectionId to null to clear that field.
   Optional on all:               id, color, sectionId, zIndex
   Optional on all but connector: x, y, width, height
   Optional on sticky and shape:  properties, labelIds
@@ -60,27 +62,53 @@ const COMMAND_HELP: Record<string, string> = {
   Run the server in the foreground until Ctrl+C.
   If --port and WB_PORT are omitted and ${DEFAULT_PORT} is busy, falls back to the next free port.
   Prints {"url","dataDir","pid"}`,
-  list: `wb list [--project <name> | --here]
+  list: `wb list [--project <name> | --here] [--summary]
   List boards, most recently updated first. --here filters by the current git repo (or cwd).
-  Prints {"boards":[{"id","title","project","createdAt","updatedAt","elementCount"}],"focusedBoardId"}`,
+  Prints {"boards":[{"id","title","project","createdAt","updatedAt","elementCount"}],"focusedBoardId"}
+  --summary omits timestamps and prints compact JSON.`,
   projects: `wb projects
   List all projects with board counts, most recently updated first.
   Prints {"projects":[{"project","boardCount","latestUpdatedAt"}],"unassignedCount"}`,
   create: `wb create --title <title> [--project <name> | --no-project] [--open]
   Create an empty board. Defaults --project to the current git repo (or cwd).
   Prints {"board","url"}`,
-  get: `wb get <boardId>
-wb get --focused
-  Read a board and what the user has selected on it. --focused reads the board
-  the user is looking at in the browser.
-  Prints {"board":{"id","title","elements":{"<id>":{...}}},"selectedIds":[...]}`,
-  apply: `wb apply <boardId> [--file <path> | --ops '<json>']
+  get: `wb get <boardId> [options]
+wb get --focused [options]
+  Without options, prints the complete {"board","selectedIds"}.
+  Pick one filter and one view at most. Options print compact JSON.
+  --ids a,b     only these IDs. Missing IDs fail with missingIds on stderr.
+  --selected    only selected elements. An empty selection is an error.
+  --section ID  include the section and all descendants.
+  Only --section expands sections. selectedIds is limited to returned elements.
+  --summary     keep type, parent, bounds, plain text, titles, connector endpoints and labels.
+  --text-only   map IDs to text, section titles or connector labels (empty when absent).
+  Whole-board alternatives, used alone:
+  --outline     section IDs, titles, parents and descendant counts. count includes all
+                elements, outside counts non-sections without a parent.
+  --diff FILE   compare with a saved full wb get for this board. Prints added and
+                updated elements by ID, deletedIds, selectedIds, boardId, revision
+                and replacement metadata when changed. Leaves FILE untouched.`,
+  search: `wb search <keyword> [--board <boardId>] [--section <id>]
+  Search text, section titles and connector labels on the focused or specified board.
+  Matches literal substrings after Unicode NFKC normalization and lowercasing.
+  Prints board.elements keyed by matching ID with type, parent and text, plus selectedIds.`,
+  apply: `wb apply <boardId> [--summary] [--compact] [--file <path> | --ops '<json>']
   Apply operations: [...] or {"operations":[...]}. Reads stdin without --file or --ops.
-  Prints {"board","createdIds","deletedIds"}`,
-  layout: `wb layout <boardId> --mode <flow|grid> [--direction <LR|TB>] [--section <id>] [--gap <n>]
+  Prints {"board","createdIds","deletedIds"} with warnings when present.
+  --summary prints only {"createdIds","deletedIds","warnings"} as compact JSON.
+  All three arrays are present even when empty.
+  --compact also accepts these arrays mixed with ordinary operations in a batch:
+    ["sticky"|"shape"|"text"|"section",id,textOrTitle]
+    ["connector",id,startBoxId,endBoxId]
+    ["update",id,patch]
+    ["delete",id]
+  The first two forms upsert. Append an optional object of additional element
+  fields, e.g. [["sticky","a","Idea",{"x":20,"y":10}]]. Do not repeat fields.`,
+  layout: `wb layout <boardId> --mode <flow|grid> [--direction <LR|TB>] [--section <id>] [--gap <n>] [--summary]
   Arrange the top-level elements, or the children of --section. "flow" follows
   the connectors, left to right unless --direction is TB. "grid" ignores them.
-  Prints {"board","createdIds","deletedIds"}`,
+  Prints {"board","createdIds","deletedIds"}.
+  --summary prints only {"boardId","revision","elementCount"} as compact JSON.`,
   delete: `wb delete <boardId>
   Delete a board permanently.
   Prints {"deleted":true,"id"}`,
@@ -128,7 +156,7 @@ ${GLOBAL_HELP}
 
 Example:
   wb create --title "Login flow" --open
-  wb apply <boardId> <<'JSON'
+  wb apply <boardId> --summary <<'JSON'
   [
     {"op":"upsert","element":{"type":"shape","id":"form","text":"Login form"}},
     {"op":"upsert","element":{"type":"shape","id":"ok","shape":"diamond","text":"Valid?"}},

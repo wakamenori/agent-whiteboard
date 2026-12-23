@@ -11,7 +11,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DEFAULT_PORT } from '../../src/server/app';
 import { readServerInfo, writeServerInfo } from '../../src/server/runtime';
 import type { BoardDocument, BoardSummary, TextOverflowWarning } from '../../src/shared';
-import { boxes, sticky } from '../shared/helpers';
+import { boxes, connector, section, sticky } from '../shared/helpers';
 import { makeTempDir, startTestServer } from './helpers';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -112,6 +112,7 @@ describe('wb', () => {
     expect((await wb(['list', '--project', 'beta'], { env })).boards).toEqual([]);
 
     const fromArray = await wb(['apply', id], { env, stdin: JSON.stringify(flow) });
+    expect(fromArray.board.id).toBe(id);
     expect(fromArray.createdIds).toHaveLength(3);
     const fromObject = await wb(['apply', id], {
       env,
@@ -138,6 +139,25 @@ describe('wb', () => {
     });
     expect(await wb(['delete', id], { env })).toEqual({ deleted: true, id });
     expect(await wbError(['get', id], { env })).toMatchObject({ exitCode: 1, status: 404 });
+  });
+
+  it('summarizes committed changes without printing the board or hiding errors', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    const { board } = await wb(['create', '--title', 'Summary'], { env });
+    const args = ['apply', board.id, '--summary'];
+    const added = await wb(args, { env, stdin: JSON.stringify([sticky('a')]) });
+    expect(added).toEqual({ createdIds: ['a'], deletedIds: [], warnings: [] });
+
+    const operations = [{ op: 'delete', id: 'a' }, sticky('b')];
+    const replaced = await wb([...args, '--ops', JSON.stringify({ operations })], { env });
+    expect(replaced).toEqual({ createdIds: ['b'], deletedIds: ['a'], warnings: [] });
+    expect(await wbError(args, { env, stdin: JSON.stringify(operations) })).toMatchObject({
+      exitCode: 1,
+      code: 'NOT_FOUND',
+      operationIndex: 0,
+    });
+    expect(Object.keys((await wb(['get', board.id], { env })).board.elements)).toEqual(['b']);
   });
 
   it('reports TEXT_OVERFLOW warnings on wb apply only for undersized touched elements', async () => {
@@ -171,6 +191,11 @@ describe('wb', () => {
     ]);
     const suggestedHeight = undersized.warnings![0]!.suggestedHeight;
     expect(suggestedHeight).toBeGreaterThan(24);
+    const summary = await wb(['apply', board.id, '--summary'], {
+      env,
+      stdin: JSON.stringify([{ op: 'update', id: 'axis', patch: { height: 24 } }]),
+    });
+    expect(summary).toEqual({ createdIds: [], deletedIds: [], warnings: undersized.warnings });
 
     // An unrelated well-sized batch omits warnings even while `axis` remains undersized.
     const clean = await wb(['apply', board.id], {
@@ -200,7 +225,229 @@ describe('wb', () => {
     expect(fixedInBatch).not.toHaveProperty('warnings');
   });
 
-  it('reads the focused board', async () => {
+  it('reads a compact overview or just the requested elements without changing the board', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    const {
+      board: { id },
+    } = await wb(['create', '--title', 'Overview'], { env });
+    const { board } = await wb(['apply', id], {
+      env,
+      stdin: JSON.stringify([
+        section('group', { title: 'Plan' }),
+        sticky('a', { sectionId: 'group', text: [{ runs: [{ text: 'Design', bold: true }] }] }),
+        sticky('b'),
+        connector('edge', 'a', 'b', { label: 'next' }),
+      ]),
+    });
+    const overview = await wb(['get', id, '--summary'], { env });
+    expect(overview).toMatchObject({
+      board: {
+        id,
+        title: 'Overview',
+        elements: {
+          group: { type: 'section', title: 'Plan' },
+          a: {
+            type: 'sticky',
+            text: 'Design',
+            sectionId: 'group',
+            x: expect.any(Number),
+            y: expect.any(Number),
+            width: expect.any(Number),
+            height: expect.any(Number),
+          },
+          b: { text: 'b' },
+          edge: {
+            type: 'connector',
+            label: 'next',
+            start: { kind: 'box', id: 'a' },
+            end: { kind: 'box', id: 'b' },
+          },
+        },
+      },
+      selectedIds: [],
+    });
+    expect(overview.board.elements.a).not.toHaveProperty('color');
+    const part = await wb(['get', id, '--ids', ' a,edge,a '], { env });
+    expect(part.board.elements).toEqual({ a: board.elements.a, edge: board.elements.edge });
+    const one = await wb(['get', id, '--ids', 'edge', '--summary'], { env });
+    expect(one.board.elements).toEqual({ edge: overview.board.elements.edge });
+    expect(await wbError(['get', id, '--ids', 'a,missing,constructor'], { env })).toMatchObject({
+      exitCode: 1,
+      missingIds: ['missing', 'constructor'],
+    });
+    expect(await wbError(['get', id, '--selected'], { env })).toMatchObject({
+      exitCode: 1,
+      error: expect.stringContaining('no elements are currently selected'),
+    });
+    expect(await wb(['get', id], { env })).toEqual({ board, selectedIds: [] });
+  });
+
+  it('explores nested sections, searches normalized text and preserves explicit scope', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    const {
+      board: { id },
+    } = await wb(['create', '--title', 'Nested'], { env });
+    const { board } = await wb(['apply', id], {
+      env,
+      stdin: JSON.stringify([
+        section('outer'),
+        section('inner', { title: 'API', sectionId: 'outer' }),
+        sticky('a', {
+          sectionId: 'inner',
+          text: [{ runs: [{ text: 'ＡＰＩ', bold: true }, { text: ' v2' }] }],
+        }),
+        sticky('b'),
+        connector('c', 'a', 'b', { label: 'api next' }),
+      ]),
+    });
+    expect(await wb(['get', id, '--outline'], { env })).toEqual({
+      id,
+      title: 'Nested',
+      revision: board.revision,
+      count: 5,
+      outside: 2,
+      sections: {
+        outer: { title: 'outer', count: 2 },
+        inner: { title: 'API', sectionId: 'outer', count: 1 },
+      },
+    });
+    const scope = ['--section', 'outer'];
+    const subset = await wb(['get', id, ...scope], { env });
+    expect(subset.board.elements).toEqual({
+      outer: board.elements.outer,
+      inner: board.elements.inner,
+      a: board.elements.a,
+    });
+    const texts = await wb(['get', id, ...scope, '--text-only'], { env });
+    expect(texts.board.elements).toEqual({ outer: 'outer', inner: 'API', a: 'ＡＰＩ v2' });
+    const search = ['search', 'aPi', '--board', id];
+    const matches = {
+      inner: { type: 'section', sectionId: 'outer', text: 'API' },
+      a: { type: 'sticky', sectionId: 'inner', text: 'ＡＰＩ v2' },
+    };
+    expect((await wb([...search, ...scope], { env })).board.elements).toEqual(matches);
+    expect((await wb(search, { env })).board.elements).toEqual({
+      ...matches,
+      c: { type: 'connector', text: 'api next' },
+    });
+    expect((await wb(['search', '.*', '--board', id], { env })).board.elements).toEqual({});
+    for (const key of ['a', 'missing']) {
+      expect(await wbError(['get', id, '--section', key], { env })).toMatchObject({ exitCode: 1 });
+    }
+  });
+
+  it('compares complete snapshots by content, including changes at equal revisions', async () => {
+    const { url, dataDir } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    const {
+      board: { id },
+    } = await wb(['create', '--title', 'Snapshot'], { env });
+    await wb(['apply', id], { env, stdin: JSON.stringify([sticky('a'), sticky('b')]) });
+    const state = await wb(['get', id], { env });
+    const file = path.join(dataDir, 'baseline.json');
+    const compare = ['get', id, '--diff', file];
+    const save = async (input: unknown) => writeFile(file, JSON.stringify(input));
+    await save(state);
+    const unchanged = {
+      boardId: id,
+      revision: state.board.revision,
+      selectedIds: [],
+      added: {},
+      updated: {},
+      deletedIds: [],
+    };
+    expect(await wb(compare, { env })).toEqual(unchanged);
+    const { board } = await wb(['apply', id, '--compact'], {
+      env,
+      stdin: JSON.stringify([
+        ['update', 'a', { text: 'edited' }],
+        ['delete', 'b'],
+        ['text', 'c', 'new'],
+        { op: 'defineLabel', label: { id: 'bug', name: 'Bug', color: 'pink' } },
+      ]),
+    });
+    const baseline = { ...state, board: { ...state.board, revision: board.revision } };
+    await save(baseline);
+    expect(await wb(compare, { env })).toEqual({
+      ...unchanged,
+      revision: board.revision,
+      added: { c: board.elements.c },
+      updated: { a: board.elements.a },
+      deletedIds: ['b'],
+      metadata: {
+        createdAt: board.createdAt,
+        title: board.title,
+        project: board.project,
+        labels: board.labels,
+        properties: board.properties,
+      },
+    });
+    expect(await readFile(file, 'utf8')).toBe(JSON.stringify(baseline));
+    await save({ ...state, board: { ...state.board, id: 'board_other' } });
+    expect(await wbError(compare, { env })).toMatchObject({
+      exitCode: 1,
+      error: expect.stringContaining('different board'),
+    });
+    await save(await wb(['get', id, '--ids', 'a'], { env }));
+    expect(await wbError(compare, { env })).toMatchObject({ exitCode: 2 });
+  });
+
+  it('expands mixed compact batches atomically and keeps list and layout summaries small', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    const {
+      board: { id },
+    } = await wb(['create', '--title', 'Batch', '--project', 'demo'], { env });
+    const args = ['apply', id, '--compact', '--summary'];
+    const operations = [
+      ['section', 's', 'Plan'],
+      ['shape', 'a', 'A', { sectionId: 's' }],
+      sticky('b'),
+      ['connector', 'edge', 'a', 'b', { label: 'next' }],
+    ];
+    expect(await wb(args, { env, stdin: JSON.stringify({ operations }) })).toEqual({
+      createdIds: ['s', 'a', 'b', 'edge'],
+      deletedIds: [],
+      warnings: [],
+    });
+    expect(await wb(['list', '--summary', '--project', 'demo'], { env })).toEqual({
+      boards: [{ id, title: 'Batch', project: 'demo', elementCount: 4 }],
+      focusedBoardId: null,
+    });
+    const arranged = await wb(['layout', id, '--mode', 'grid', '--summary'], { env });
+    const state = await wb(['get', id], { env });
+    expect(arranged).toEqual({ boardId: id, revision: state.board.revision, elementCount: 4 });
+    expect(state.board.elements.edge).toMatchObject({
+      label: 'next',
+      start: { id: 'a' },
+      end: { id: 'b' },
+    });
+    for (const bad of [
+      ['delete', 'a', 'extra'],
+      ['sticky', 'x', 'x', { id: 'b' }],
+      ['unknown', 'a'],
+    ]) {
+      expect(
+        await wbError(args, { env, stdin: JSON.stringify([['delete', 'b'], bad]) }),
+      ).toMatchObject({ exitCode: 2 });
+    }
+    const invalid = JSON.stringify([
+      ['delete', 'b'],
+      ['update', 'missing', { text: 'bad' }],
+    ]);
+    expect(await wbError(args, { env, stdin: invalid })).toMatchObject({
+      exitCode: 1,
+      operationIndex: 1,
+    });
+    expect(await wbError(['apply', id], { env, stdin: '[["delete","a"]]' })).toMatchObject({
+      exitCode: 1,
+    });
+    expect(await wb(['get', id], { env })).toEqual(state);
+  });
+
+  it('reads the focused board and its live selection', async () => {
     const { url } = await startTestServer();
     const env = { WB_SERVER_URL: url };
     expect(await wbError(['get', '--focused'], { env })).toMatchObject({
@@ -209,8 +456,11 @@ describe('wb', () => {
     });
 
     const { board } = await wb(['create', '--title', 'Focused'], { env });
+    const applied = await wb(['apply', board.id], { env, stdin: JSON.stringify(flow) });
     const socket = new WebSocket(`${url.replace('http', 'ws')}/ws`);
+    onTestFinished(() => socket.close());
     await new Promise((resolve) => socket.addEventListener('open', resolve));
+    socket.send(JSON.stringify({ type: 'selection', boardId: board.id, selectedIds: ['b'] }));
     socket.send(JSON.stringify({ type: 'focus', boardId: board.id }));
     await vi.waitFor(async () => {
       const health = (await (await fetch(`${url}/api/health`)).json()) as {
@@ -219,7 +469,18 @@ describe('wb', () => {
       expect(health.focusedBoardId).toBe(board.id);
     });
     expect((await wb(['get', '--focused'], { env })).board.id).toBe(board.id);
-    socket.close();
+    const hits = await wb(['search', 'b'], { env });
+    expect(hits.selectedIds).toEqual(['b']);
+    expect(hits.board.elements).toEqual({ b: { type: 'sticky', text: 'b' } });
+    const selected = await wb(['get', '--focused', '--selected'], { env });
+    expect(selected.selectedIds).toEqual(['b']);
+    expect(selected.board.elements).toEqual({ b: applied.board.elements.b });
+    const compact = await wb(['get', board.id, '--selected', '--summary'], { env });
+    expect(Object.keys(compact.board.elements)).toEqual(['b']);
+    expect(compact.board.elements.b).not.toHaveProperty('color');
+    const other = await wb(['get', '--focused', '--ids', 'a'], { env });
+    expect(other.selectedIds).toEqual([]);
+    expect(other.board.elements).toEqual({ a: applied.board.elements.a });
   });
 
   it('opens boards in the browser', async () => {
@@ -277,6 +538,16 @@ describe('wb', () => {
       ['create'],
       ['get'],
       ['get', 'x', '--focused'],
+      ['get', 'x', '--ids', ' , '],
+      ['get', '--focused', '--selected', '--ids', 'a'],
+      ['get', 'x', '--summary', '--text-only'],
+      ['get', 'x', '--outline', '--ids', 'a'],
+      ['get', 'x', '--diff', 'file', '--section', 'a'],
+      ['get', 'x', '--section', 's', '--selected'],
+      ['search'],
+      ['search', ' '],
+      ['search', 'a', 'b'],
+      ['search', 'a', '--board', ''],
       ['delete', 'x', 'y'],
       ['list', '--unknown'],
       ['list', '--project', 'a', '--here'],
@@ -333,12 +604,26 @@ describe('wb', () => {
       'projects',
       'create',
       'get',
+      'search',
       'apply',
       'layout',
       'delete',
       'open',
     ]) {
       expect(help.stdout).toContain(`wb ${command}`);
+    }
+    const getHelp = await runCli(['get', '--help'], { env: {} });
+    for (const flag of [
+      '--focused',
+      '--summary',
+      '--ids',
+      '--selected',
+      '--outline',
+      '--section',
+      '--text-only',
+      '--diff',
+    ]) {
+      expect(getHelp.stdout).toContain(flag);
     }
     expect((await runCli(['apply', '--help'], { env: {} })).stdout).toContain('"op":"upsert"');
   });

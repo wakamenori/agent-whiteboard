@@ -1,8 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { text } from 'node:stream/consumers';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import {
   ApplyOperationsResponseSchema,
@@ -14,6 +12,7 @@ import {
   type BoardSummary,
 } from '../shared/index';
 import { runServer, type RunServerFlags } from '../server/run';
+import { collectTouchedIds, prepareOperations } from './apply';
 import { capturePageScreenshot } from './browser';
 import {
   buildCaptureUrl,
@@ -24,6 +23,7 @@ import {
 } from './captureRegion';
 import { ApiClient } from './client';
 import { CliError, UsageError } from './errors';
+import { parseReadOptions, projectBoardState, type ReadOptions } from './get';
 import { commandHelp, mainHelp } from './help';
 
 type OptionValues = Record<string, string | boolean | undefined>;
@@ -43,18 +43,50 @@ interface Command {
 
 const always = () => true;
 
+const boardReadOptions = {
+  focused: { type: 'boolean' },
+  ids: { type: 'string' },
+  selected: { type: 'boolean' },
+} as const;
+
+function readBoard({ client, values, boardId }: CommandContext) {
+  return client.request(
+    'GET',
+    values.focused ? '/api/boards/focused' : boardPath(boardId),
+    BoardStateResponseSchema,
+  );
+}
+
+async function runRead(context: CommandContext, input: unknown) {
+  const state = await readBoard(context);
+  const result = projectBoardState(state, input as ReadOptions);
+  print(result, result === state ? 2 : 0);
+}
+
 const commands: Record<string, Command> = {
   list: {
-    options: { project: { type: 'string' }, here: { type: 'boolean' } },
+    options: {
+      project: { type: 'string' },
+      here: { type: 'boolean' },
+      summary: { type: 'boolean' },
+    },
     async prepare({ project, here }) {
       if (project !== undefined && here)
         throw new UsageError('use either --project or --here, not both');
       return { project: here ? detectCurrentProject() : (project as string | undefined) };
     },
-    async run({ client }, input) {
-      const { project } = input as { project?: string };
-      const query = project === undefined ? '' : `?${new URLSearchParams({ project })}`;
-      print(await client.request('GET', `/api/boards${query}`, ListBoardsResponseSchema));
+    async run({ client, values }, input) {
+      const { project: filter } = input as { project?: string };
+      const query = filter === undefined ? '' : `?${new URLSearchParams({ project: filter })}`;
+      const result = await client.request('GET', `/api/boards${query}`, ListBoardsResponseSchema);
+      if (!values.summary) return print(result);
+      const boards = result.boards.map(({ id, title, project, elementCount }) => ({
+        id,
+        title,
+        project,
+        elementCount,
+      }));
+      print({ boards, focusedBoardId: result.focusedBoardId }, 0);
     },
   },
   projects: {
@@ -87,28 +119,33 @@ const commands: Record<string, Command> = {
     },
   },
   get: {
-    options: { focused: { type: 'boolean' } },
-    takesBoardId: ({ focused }) => !focused,
-    async run({ client, values, boardId }) {
-      print(
-        await client.request(
-          'GET',
-          values.focused ? '/api/boards/focused' : boardPath(boardId),
-          BoardStateResponseSchema,
-        ),
-      );
+    options: {
+      ...boardReadOptions,
+      summary: { type: 'boolean' },
+      'text-only': { type: 'boolean' },
+      outline: { type: 'boolean' },
+      section: { type: 'string' },
+      diff: { type: 'string' },
     },
+    takesBoardId: ({ focused }) => !focused,
+    prepare: parseReadOptions,
+    run: runRead,
+  },
+  search: {
+    options: { board: { type: 'string' }, section: { type: 'string' } },
+    prepare: parseReadOptions,
+    run: runRead,
   },
   apply: {
-    options: { file: { type: 'string' }, ops: { type: 'string' } },
-    takesBoardId: always,
-    async prepare({ file, ops }) {
-      const input = parseJson(
-        await readOperations(file as string | undefined, ops as string | undefined),
-      );
-      return Array.isArray(input) ? { operations: input } : input;
+    options: {
+      file: { type: 'string' },
+      ops: { type: 'string' },
+      summary: { type: 'boolean' },
+      compact: { type: 'boolean' },
     },
-    async run({ client, boardId }, input) {
+    takesBoardId: always,
+    prepare: prepareOperations,
+    async run({ client, boardId, values }, input) {
       const { board, createdIds, deletedIds } = await client.request(
         'POST',
         `${boardPath(boardId)}/operations`,
@@ -116,6 +153,7 @@ const commands: Record<string, Command> = {
         input,
       );
       const warnings = findTextOverflows(board, collectTouchedIds(input, createdIds, deletedIds));
+      if (values.summary) return print({ createdIds, deletedIds, warnings }, 0);
       print({ board, createdIds, deletedIds, ...(warnings.length > 0 ? { warnings } : {}) });
     },
   },
@@ -125,6 +163,7 @@ const commands: Record<string, Command> = {
       direction: { type: 'string' },
       section: { type: 'string' },
       gap: { type: 'string' },
+      summary: { type: 'boolean' },
     },
     takesBoardId: always,
     async prepare({ mode, direction, section, gap }) {
@@ -133,13 +172,22 @@ const commands: Record<string, Command> = {
       if (gap === '' || Number.isNaN(gapPx)) throw new UsageError('--gap must be a number');
       return { operations: [{ op: 'layout', mode, direction, sectionId: section, gap: gapPx }] };
     },
-    async run({ client, boardId }, input) {
+    async run({ client, boardId, values }, input) {
       const { board, createdIds, deletedIds } = await client.request(
         'POST',
         `${boardPath(boardId)}/operations`,
         ApplyOperationsResponseSchema,
         input,
       );
+      if (values.summary)
+        return print(
+          {
+            boardId: board.id,
+            revision: board.revision,
+            elementCount: Object.keys(board.elements).length,
+          },
+          0,
+        );
       print({ board, createdIds, deletedIds });
     },
   },
@@ -162,11 +210,9 @@ const commands: Record<string, Command> = {
   },
   screenshot: {
     options: {
-      focused: { type: 'boolean' },
+      ...boardReadOptions,
       section: { type: 'string' },
-      ids: { type: 'string' },
       rect: { type: 'string' },
-      selected: { type: 'boolean' },
       padding: { type: 'string' },
       width: { type: 'string' },
       height: { type: 'string' },
@@ -178,13 +224,9 @@ const commands: Record<string, Command> = {
     async prepare(values) {
       return parseCaptureOptions(values);
     },
-    async run({ client, values, boardId }, input) {
+    async run(context, input) {
       const options = input as CaptureOptions;
-      const state = await client.request(
-        'GET',
-        values.focused ? '/api/boards/focused' : boardPath(boardId),
-        BoardStateResponseSchema,
-      );
+      const state = await readBoard(context);
       const region = resolveCaptureRegion(
         state.board,
         state.selectedIds,
@@ -193,7 +235,7 @@ const commands: Record<string, Command> = {
       );
       const viewport = computeCaptureViewport(region, options.width, options.height);
       const outPath = resolveScreenshotOutPath(state.board.id, options.outPath);
-      const url = buildCaptureUrl(client.boardUrl(state.board.id), region);
+      const url = buildCaptureUrl(context.client.boardUrl(state.board.id), region);
       await capturePageScreenshot({
         url,
         width: viewport.width,
@@ -250,14 +292,31 @@ async function main([name, ...args]: string[]): Promise<void> {
     return;
   }
 
-  const [boardId = '', ...extra] = positionals;
-  const needsBoardId = command.takesBoardId?.(values) ?? false;
-  if (needsBoardId && !boardId) throw new UsageError(`"wb ${name}" needs a board id`);
-  rejectExtraArguments(needsBoardId ? extra : positionals);
-
+  const boardId = resolveBoardId(name, command, values, positionals);
   const input = await command.prepare?.(values);
   const client = await ApiClient.connect({ autostart: !values['no-autostart'] });
   await command.run({ client, values, boardId }, input);
+}
+
+function resolveBoardId(
+  name: string,
+  command: Command,
+  values: OptionValues,
+  positionals: string[],
+) {
+  const [first = '', ...extra] = positionals;
+  if (name === 'search') {
+    rejectExtraArguments(extra);
+    if (!first.trim()) throw new UsageError('search needs a non-empty keyword');
+    if (values.board === '') throw new UsageError('--board needs a board id');
+    values.keyword = first;
+    values.focused = values.board === undefined;
+    return typeof values.board === 'string' ? values.board : '';
+  }
+  const needsBoardId = command.takesBoardId?.(values) ?? false;
+  if (needsBoardId && !first) throw new UsageError(`"wb ${name}" needs a board id`);
+  rejectExtraArguments(needsBoardId ? extra : positionals);
+  return first;
 }
 
 function parseCommandLine(args: string[], options: Command['options']) {
@@ -275,49 +334,6 @@ function parseCommandLine(args: string[], options: Command['options']) {
 
 function rejectExtraArguments([extra]: string[]): void {
   if (extra !== undefined) throw new UsageError(`unexpected argument "${extra}"`);
-}
-
-async function readOperations(file?: string, ops?: string): Promise<string> {
-  if (file !== undefined && ops !== undefined)
-    throw new UsageError('use either --file or --ops, not both');
-  if (ops !== undefined) return ops;
-  if (file !== undefined) return readFile(file, 'utf8');
-  if (process.stdin.isTTY) throw new UsageError('pass operations with --file, --ops or stdin');
-  return text(process.stdin);
-}
-
-function parseJson(source: string): unknown {
-  try {
-    return JSON.parse(source);
-  } catch (error) {
-    throw new CliError(`operations are not valid JSON: ${(error as Error).message}`);
-  }
-}
-
-function collectTouchedIds(
-  input: unknown,
-  createdIds: readonly string[],
-  deletedIds: readonly string[],
-): Set<string> {
-  const deleted = new Set(deletedIds);
-  const touched = new Set<string>();
-  const add = (id: unknown) => {
-    if (typeof id === 'string' && !deleted.has(id)) touched.add(id);
-  };
-  for (const id of createdIds) add(id);
-  const operations =
-    typeof input === 'object' && input !== null && 'operations' in input
-      ? (input as { operations?: unknown }).operations
-      : undefined;
-  if (Array.isArray(operations)) {
-    for (const op of operations) {
-      if (typeof op !== 'object' || op === null || !('op' in op)) continue;
-      const record = op as { op?: unknown; id?: unknown; element?: { id?: unknown } };
-      if (record.op === 'upsert') add(record.element?.id);
-      else if (record.op === 'update') add(record.id);
-    }
-  }
-  return touched;
 }
 
 function boardPath(boardId: string): string {
@@ -394,8 +410,8 @@ function openInBrowser(url: string): Promise<void> {
   });
 }
 
-function print(result: unknown): void {
-  console.log(JSON.stringify(result, null, 2));
+function print(result: unknown, indent = 2): void {
+  console.log(JSON.stringify(result, null, indent));
 }
 
 main(process.argv.slice(2)).catch((error: unknown) => {
