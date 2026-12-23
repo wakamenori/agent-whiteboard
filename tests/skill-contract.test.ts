@@ -1,8 +1,9 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { mainHelp } from '../src/cli/help';
+import { prepareOperations } from '../src/cli/apply';
+import { commandHelp, mainHelp } from '../src/cli/help';
 import { SERVER_VERSION } from '../src/server/app';
 import {
   AnchorSideSchema,
@@ -32,7 +33,8 @@ import {
 } from '../src/web/board/canvas/agentRequestText';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SKILL_PATH = path.join(ROOT_DIR, 'skills', 'agent-whiteboard', 'SKILL.md');
+const SKILL_DIR = path.join(ROOT_DIR, 'skills', 'agent-whiteboard');
+const SKILL_PATH = path.join(SKILL_DIR, 'SKILL.md');
 const PACKAGE_JSON_PATH = path.join(ROOT_DIR, 'package.json');
 const MISE_TOML_PATH = path.join(ROOT_DIR, 'mise.toml');
 const CI_WORKFLOW_PATH = path.join(ROOT_DIR, '.github', 'workflows', 'ci.yml');
@@ -71,13 +73,17 @@ function validateAgentsMdContract(agentsMd: string): string[] {
   return problems;
 }
 
-function extractOperationPayloads(markdown: string): string[] {
-  const payloads: string[] = [];
+function extractOperationPayloads(markdown: string) {
+  const payloads: { ops: string; compact: boolean }[] = [];
   for (const match of markdown.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)) {
-    if (match[1]) payloads.push(match[1]);
+    if (match[1]) payloads.push({ ops: match[1], compact: false });
   }
   for (const match of markdown.matchAll(/wb apply [^\n]*<<\s*'EOF'\r?\n([\s\S]*?)\r?\nEOF/g)) {
-    if (match[1]) payloads.push(match[1]);
+    if (match[1])
+      payloads.push({
+        ops: match[1],
+        compact: match[0].split('\n')[0]?.includes('--compact') ?? false,
+      });
   }
   return payloads;
 }
@@ -89,84 +95,87 @@ describe('SKILL.md and package version contract', () => {
     expect(SERVER_VERSION).toBe(pkg.version);
   });
 
-  it('parses and executes every JSON operation example in SKILL.md cleanly', async () => {
+  it('links every reference and executes the examples in the skill and each reference', async () => {
     const markdown = await readFile(SKILL_PATH, 'utf8');
-    const payloads = extractOperationPayloads(markdown);
-    expect(payloads.length).toBeGreaterThanOrEqual(3);
+    const links = [...markdown.matchAll(/\]\((references\/[^)]+)\)/g)].map((m) => m[1]);
+    const references = (await readdir(path.join(SKILL_DIR, 'references'))).map(
+      (name) => `references/${name}`,
+    );
+    expect(new Set(links)).toEqual(new Set(references));
+    expect(references).toEqual(
+      expect.arrayContaining([
+        'references/labels.md',
+        'references/properties.md',
+        'references/rich-text.md',
+      ]),
+    );
 
-    for (const payload of payloads) {
-      const parsedJson: unknown = JSON.parse(payload);
-      const operations = BoardOperationSchema.array().min(1).parse(parsedJson);
-      const initial = createBoardDocument({ title: 'Skill Contract Verification' });
-      const result = applyOperations(initial, operations);
-      expect(BoardDocumentSchema.parse(result.board)).toEqual(result.board);
+    for (const source of ['SKILL.md', ...references]) {
+      const payloads = extractOperationPayloads(
+        await readFile(path.join(SKILL_DIR, source), 'utf8'),
+      );
+      expect(payloads.length).toBeGreaterThan(0);
+      for (const payload of payloads) {
+        const batch = await prepareOperations(payload);
+        if (!batch || typeof batch !== 'object' || !('operations' in batch))
+          throw new Error('Invalid skill example');
+        const operations = BoardOperationSchema.array().min(1).parse(batch.operations);
+        const initial = createBoardDocument({ title: 'Skill Contract Verification' });
+        const result = applyOperations(initial, operations);
+        expect(BoardDocumentSchema.parse(result.board)).toEqual(result.board);
+      }
     }
   });
 
-  it('documents every CLI subcommand, operation kind, and schema enum token', async () => {
+  it('directs agents to help for all commands and the complete operation schema', async () => {
     const markdown = await readFile(SKILL_PATH, 'utf8');
+    expect(markdown).toContain('wb --help');
+    expect(markdown).toContain('wb apply --help');
     const help = mainHelp();
-
-    const expectedCommands = [
+    for (const command of [
       'list',
       'projects',
       'create',
       'get',
+      'search',
       'apply',
       'layout',
       'open',
       'screenshot',
       'delete',
       'serve',
-    ];
-    for (const command of expectedCommands) {
+    ]) {
       expect(help).toContain(`wb ${command}`);
-      expect(markdown).toMatch(new RegExp(`\\bwb ${command}\\b`));
+      expect(commandHelp(command)).toContain(`wb ${command}`);
     }
 
-    const opLiterals = BoardOperationSchema.options.map((option) => option.shape.op.value);
-    for (const op of opLiterals) {
-      expect(markdown).toContain(`"op": "${op}"`);
+    const apply = commandHelp('apply');
+    for (const option of BoardOperationSchema.options) {
+      expect(apply).toContain(`"op":"${option.shape.op.value}"`);
     }
+    expect(apply).toContain(`Colors: ${COLOR_TOKENS.join(' ')}`);
+    for (const [key, schema] of Object.entries({
+      shape: ShapeKindSchema,
+      fontSize: FontSizeSchema,
+      startHead: ConnectorHeadSchema,
+      endHead: ConnectorHeadSchema,
+      side: AnchorSideSchema,
+      routing: ConnectorRoutingSchema,
+      strokeStyle: StrokeStyleSchema,
+      strokeWidth: StrokeWidthSchema,
+      fillStyle: FillStyleSchema,
+      borderStyle: BorderStyleSchema,
+      textAlign: TextAlignSchema,
+      type: PropertyTypeSchema,
+    })) {
+      expect(apply).toContain(`"${key}":"${schema.options.join('|')}"`);
+    }
+  });
 
-    for (const color of COLOR_TOKENS) {
-      expect(markdown).toContain(`\`${color}\``);
-    }
-    for (const shape of ShapeKindSchema.options) {
-      expect(markdown).toContain(`"${shape}"`);
-    }
-    for (const size of FontSizeSchema.options) {
-      expect(markdown).toContain(`"${size}"`);
-    }
-    for (const head of ConnectorHeadSchema.options) {
-      expect(markdown).toContain(`"${head}"`);
-    }
-    for (const side of AnchorSideSchema.options) {
-      expect(markdown).toContain(`"${side}"`);
-    }
-    for (const routing of ConnectorRoutingSchema.options) {
-      expect(markdown).toContain(`"${routing}"`);
-    }
-    for (const strokeStyle of StrokeStyleSchema.options) {
-      expect(markdown).toContain(`"${strokeStyle}"`);
-    }
-    for (const strokeWidth of StrokeWidthSchema.options) {
-      expect(markdown).toContain(`"${strokeWidth}"`);
-    }
-    for (const fillStyle of FillStyleSchema.options) {
-      expect(markdown).toContain(`"${fillStyle}"`);
-    }
-    for (const borderStyle of BorderStyleSchema.options) {
-      expect(markdown).toContain(`"${borderStyle}"`);
-    }
-    for (const textAlign of TextAlignSchema.options) {
-      expect(markdown).toContain(`"${textAlign}"`);
-    }
-    for (const listKind of RichTextListSchema.options) {
-      expect(markdown).toContain(`"${listKind}"`);
-    }
-    for (const propType of PropertyTypeSchema.options) {
-      expect(markdown).toContain(`"${propType}"`);
+  it('covers every list kind in the rich text reference', async () => {
+    const richText = await readFile(path.join(SKILL_DIR, 'references/rich-text.md'), 'utf8');
+    for (const kind of RichTextListSchema.options) {
+      expect(richText).toContain(`"${kind}"`);
     }
   });
 
