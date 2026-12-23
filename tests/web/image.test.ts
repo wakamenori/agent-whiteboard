@@ -11,6 +11,7 @@ import {
 } from '../../src/shared';
 import { duplicate, editableTextField, resize } from '../../src/web/board/canvas/actions';
 import { buildInsertedImageOps } from '../../src/web/board/canvas/imageOps';
+import { watchAssetRecovery } from '../../src/web/board/canvas/ImageBox';
 import { extractClipboardImages } from '../../src/web/board/canvas/imageInput';
 import { resolveGestureMovePlan } from '../../src/web/board/canvas/gestures';
 import { findMatches } from '../../src/web/board/canvas/navigation';
@@ -530,5 +531,51 @@ describe('extractClipboardImages', () => {
     expect(fromHtml).toHaveLength(1);
     expect(fromHtml[0]?.type).toBe('image/png');
     expect(fromHtml[0]?.size).toBe(8);
+  });
+});
+
+describe('watchAssetRecovery', () => {
+  it('retries failed asset probes until the asset becomes available and stops on cancel', async () => {
+    let calls = 0;
+    let recovered = 0;
+    const stop = watchAssetRecovery(
+      '/api/assets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
+      () => {
+        recovered += 1;
+      },
+      {
+        baseMs: 5,
+        maxMs: 10,
+        probe: async () => {
+          calls += 1;
+          return calls >= 3;
+        },
+      },
+    );
+    onTestFinished(stop);
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(calls).toBe(3);
+    expect(recovered).toBe(1);
+
+    let cancelledCalls = 0;
+    const stopEarly = watchAssetRecovery(
+      '/api/assets/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png',
+      () => {
+        recovered += 1;
+      },
+      {
+        baseMs: 25,
+        maxMs: 25,
+        probe: async () => {
+          cancelledCalls += 1;
+          return false;
+        },
+      },
+    );
+    stopEarly();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(cancelledCalls).toBe(0);
+    expect(recovered).toBe(1);
   });
 });
