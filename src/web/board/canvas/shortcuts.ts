@@ -29,6 +29,7 @@ export const SHAPE_KEYS: Partial<Record<ShapeKind, string>> = { rectangle: 'R', 
 
 export type Shortcut =
   | { type: 'tool'; tool: Tool; kind?: ShapeKind }
+  | { type: 'insertImage' }
   | { type: 'zoom'; to: 'in' | 'out' | 'reset' | 'fit' | 'selection' }
   | { type: 'nudge'; x: number; y: number }
   | { type: 'undo' | 'redo' | 'duplicate' | 'selectAll' };
@@ -42,6 +43,7 @@ const PLAIN: Record<string, Shortcut> = {
   t: { type: 'tool', tool: 'text' },
   x: { type: 'tool', tool: 'connector' },
   l: { type: 'tool', tool: 'connector' },
+  i: { type: 'insertImage' },
   // A frame in Figma Design. Sections are the closest thing here.
   f: { type: 'tool', tool: 'section' },
 };

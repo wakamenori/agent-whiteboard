@@ -1,5 +1,6 @@
 import { nanoid } from 'nanoid';
 import { defaultConnectorRouting } from './geometry';
+import { defaultImageSize } from './imageHeader';
 import {
   CARD_ONLY_FIELDS,
   LABEL_EDIT_FIELDS,
@@ -19,6 +20,7 @@ import {
   getBoardLabels,
   getBoardProperties,
   getElement,
+  ImageElementSchema,
   isCard,
   isRichTextElement,
   SectionElementSchema,
@@ -55,6 +57,7 @@ const FIELDS_BY_TYPE: Record<ElementType, object> = {
   text: TextElementSchema.shape,
   section: SectionElementSchema.shape,
   connector: ConnectorElementSchema.shape,
+  image: ImageElementSchema.shape,
 };
 
 /** Sections count up from here and everything else from zero, so sections stay behind by default. */
@@ -167,6 +170,16 @@ function createShapeFields(
   };
 }
 
+function createImageFields(input: Extract<BoxInput, { type: 'image' }>) {
+  return {
+    type: 'image' as const,
+    assetId: input.assetId,
+    naturalWidth: input.naturalWidth,
+    naturalHeight: input.naturalHeight,
+    ...(input.alt !== undefined ? { alt: input.alt } : {}),
+  };
+}
+
 function createBox(
   elements: BoardElements,
   id: string,
@@ -186,6 +199,9 @@ function createBox(
     sectionId: input.sectionId ?? null,
     zIndex: input.zIndex ?? nextZIndex(elements, input.type),
   };
+  if (input.type === 'image') {
+    return { ...spatial, ...createImageFields(input) };
+  }
   const color = input.color ?? DEFAULT_COLORS[input.type];
   switch (input.type) {
     case 'sticky':
@@ -207,6 +223,12 @@ function createBox(
 }
 
 function inputSize(input: BoxInput, definitions: BoardDefinitions): Size {
+  if (input.type === 'image') {
+    return defaultImageSize(input.naturalWidth, input.naturalHeight, {
+      width: input.width,
+      height: input.height,
+    });
+  }
   if (input.type === 'section') {
     const estimated = estimateElementSize('section', input.title, { width: input.width });
     return { width: estimated.width, height: input.height ?? estimated.height };

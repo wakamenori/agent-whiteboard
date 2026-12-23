@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { coordinate, dimension, ElementIdSchema, label, sectionId, zIndex } from './elementFields';
-import { RichTextSchema } from './richText';
+import { AssetIdSchema } from './imageHeader';
+import { plainText, RichTextSchema } from './richText';
 
 /**
  * Contract shared by the server, the CLI and the web client.
@@ -195,12 +196,22 @@ export const ConnectorElementSchema = z.object({
   zIndex,
 });
 
+export const ImageElementSchema = z.object({
+  ...spatialFields,
+  type: z.literal('image'),
+  assetId: AssetIdSchema,
+  naturalWidth: dimension,
+  naturalHeight: dimension,
+  alt: z.string().optional(),
+});
+
 export const BoardElementSchema = z.discriminatedUnion('type', [
   StickyElementSchema,
   ShapeElementSchema,
   TextElementSchema,
   SectionElementSchema,
   ConnectorElementSchema,
+  ImageElementSchema,
 ]);
 
 export type ColorToken = z.infer<typeof ColorTokenSchema>;
@@ -230,10 +241,13 @@ export type ShapeElement = z.infer<typeof ShapeElementSchema>;
 export type TextElement = z.infer<typeof TextElementSchema>;
 export type SectionElement = z.infer<typeof SectionElementSchema>;
 export type ConnectorElement = z.infer<typeof ConnectorElementSchema>;
+export type ImageElement = z.infer<typeof ImageElementSchema>;
 export type BoardElement = z.infer<typeof BoardElementSchema>;
 export type ElementType = BoardElement['type'];
 /** Every element with its own position and size, i.e. everything but connectors. */
 export type BoxElement = Exclude<BoardElement, ConnectorElement>;
+export type ColoredElement = Exclude<BoardElement, ImageElement>;
+export type ColoredBoxElement = Exclude<BoxElement, ImageElement>;
 /** Elements that can hold custom property values and labels. */
 export type CardElement = StickyElement | ShapeElement;
 /** Elements whose body holds canonical RichText. */
@@ -244,12 +258,31 @@ export function isBox(element: BoardElement): element is BoxElement {
   return element.type !== 'connector';
 }
 
+export function hasColor(el: BoardElement): el is ColoredElement {
+  return el.type !== 'image';
+}
+
 export function isCard(el: BoardElement): el is CardElement {
   return el.type === 'sticky' || el.type === 'shape';
 }
 
 export function isRichTextElement(el: BoardElement): el is RichTextElement {
   return el.type === 'sticky' || el.type === 'shape' || el.type === 'text';
+}
+
+export function elementPlainText(element: BoardElement): string {
+  switch (element.type) {
+    case 'connector':
+      return element.label ?? '';
+    case 'section':
+      return element.title;
+    case 'image':
+      return element.alt ?? '';
+    case 'sticky':
+    case 'shape':
+    case 'text':
+      return plainText(element.text);
+  }
 }
 
 export function connectorBoxIds(edge: ConnectorElement): string[] {

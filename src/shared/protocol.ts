@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { coordinate, dimension, ElementIdSchema, label, sectionId, zIndex } from './elementFields';
+import { AssetIdSchema, ImageMimeTypeSchema } from './imageHeader';
 import { RichTextSchema } from './richText';
 import {
   BOARD_SCHEMA_VERSION,
@@ -73,6 +74,15 @@ export const DeleteBoardResponseSchema = z.object({
   id: BoardIdSchema,
 });
 
+export const UploadAssetResponseSchema = z.object({
+  assetId: AssetIdSchema,
+  mimeType: ImageMimeTypeSchema,
+  width: dimension,
+  height: dimension,
+  sizeBytes: z.number().int().positive(),
+  url: z.string(),
+});
+
 export const ApiErrorResponseSchema = z.looseObject({
   error: z.string().optional(),
 });
@@ -85,6 +95,7 @@ export type CreateBoardResponse = z.infer<typeof CreateBoardResponseSchema>;
 export type UpdateBoardResponse = z.infer<typeof UpdateBoardResponseSchema>;
 export type ApplyOperationsResponse = z.infer<typeof ApplyOperationsResponseSchema>;
 export type DeleteBoardResponse = z.infer<typeof DeleteBoardResponseSchema>;
+export type UploadAssetResponse = z.infer<typeof UploadAssetResponseSchema>;
 export type ApiErrorResponse = z.infer<typeof ApiErrorResponseSchema>;
 
 export const CreateBoardInputSchema = z.strictObject({
@@ -171,6 +182,14 @@ export const UpsertElementInputSchema = z.discriminatedUnion('type', [
     startHead: ConnectorHeadSchema.optional(),
     endHead: ConnectorHeadSchema.optional(),
   }),
+  z.strictObject({
+    ...optionalSpatialInput,
+    type: z.literal('image'),
+    assetId: AssetIdSchema,
+    naturalWidth: dimension,
+    naturalHeight: dimension,
+    alt: z.string().optional(),
+  }),
 ]);
 
 /** `id` and `type` are immutable. The reducer rejects fields the target's type does not have. */
@@ -198,6 +217,10 @@ export const ElementPatchSchema = z
     label,
     startHead: ConnectorHeadSchema,
     endHead: ConnectorHeadSchema,
+    assetId: AssetIdSchema,
+    naturalWidth: dimension,
+    naturalHeight: dimension,
+    alt: z.string(),
     color: ColorTokenSchema,
     sectionId,
     zIndex,

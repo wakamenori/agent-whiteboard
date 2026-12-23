@@ -1,8 +1,9 @@
-import { For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import {
   BorderStyleSchema,
   ConnectorHeadSchema,
   ConnectorRoutingSchema,
+  defaultImageSize,
   FillStyleSchema,
   FontSizeSchema,
   ShapeKindSchema,
@@ -10,6 +11,7 @@ import {
   TextAlignSchema,
   type ConnectorElement,
   type ElementPatch,
+  type ImageElement,
   type RichTextElement,
   type ShapeElement,
 } from '../../../shared';
@@ -212,6 +214,86 @@ export function TextStyleControls(props: {
         format={(option) => option.toUpperCase()}
         onChange={(fontSize) => props.update({ fontSize })}
       />
+    </>
+  );
+}
+
+export function ImageControls(props: {
+  sample: ImageElement;
+  update: (patch: ElementPatch) => void;
+}) {
+  const [draft, setDraft] = createSignal(props.sample.alt ?? '');
+  let popoverEl: HTMLDivElement | undefined;
+  let inputEl: HTMLInputElement | undefined;
+  createEffect(
+    () => props.sample.alt ?? '',
+    (value) => {
+      setDraft(value);
+    },
+  );
+  const resetTarget = () => defaultImageSize(props.sample.naturalWidth, props.sample.naturalHeight);
+  const sizeChanged = () => {
+    const target = resetTarget();
+    return props.sample.width !== target.width || props.sample.height !== target.height;
+  };
+  function save(event: SubmitEvent) {
+    event.preventDefault();
+    const next = draft().trim();
+    if (next !== (props.sample.alt ?? '')) props.update({ alt: next });
+    popoverEl?.hidePopover();
+  }
+  return (
+    <>
+      <button title="Edit alt text" aria-label="Alt text" popovertarget="image-alt">
+        Alt text
+      </button>
+      <div
+        id="image-alt"
+        ref={(el) => {
+          popoverEl = el;
+        }}
+        popover="auto"
+        class="panel floating-menu alt-popover"
+        onToggle={(event) => {
+          if (event.newState === 'open') {
+            setDraft(props.sample.alt ?? '');
+            inputEl?.focus();
+            inputEl?.select();
+          }
+        }}
+      >
+        <form onSubmit={save}>
+          <small>Alt text</small>
+          <input
+            ref={(el) => {
+              inputEl = el;
+            }}
+            type="text"
+            aria-label="Image alt text"
+            placeholder="Describe this image…"
+            value={draft()}
+            onInput={(event) => setDraft(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setDraft(props.sample.alt ?? '');
+                popoverEl?.hidePopover();
+              }
+            }}
+          />
+          <button type="submit" class="primary">
+            Save
+          </button>
+        </form>
+      </div>
+      <button
+        title="Reset to original size"
+        aria-label="Reset size"
+        disabled={!sizeChanged()}
+        onClick={() => props.update(resetTarget())}
+      >
+        Reset size
+      </button>
     </>
   );
 }

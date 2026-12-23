@@ -1,6 +1,6 @@
 import type {
   BorderStyle,
-  BoxElement,
+  ColoredBoxElement,
   ColorToken,
   ConnectorElement,
   FillStyle,
@@ -47,7 +47,7 @@ export interface BoxVisuals {
   textAlign: TextAlign;
 }
 
-export function resolveBoxVisuals(element: BoxElement): BoxVisuals {
+export function resolveBoxVisuals(element: ColoredBoxElement): BoxVisuals {
   const token = palette[element.color];
   if (element.type === 'shape') {
     const fillStyle: FillStyle = element.fillStyle ?? 'solid';

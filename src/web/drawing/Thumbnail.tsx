@@ -1,25 +1,14 @@
 import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import {
+  assetUrl,
   BoardStateResponseSchema,
-  plainText,
+  elementPlainText,
   type BoardDocument,
   type BoardSummary,
-  type BoxElement,
 } from '../../shared';
 import { api } from '../ui/api';
 import { palette, resolveBoxVisuals, resolveConnectorStroke } from './palette';
 import { connection, elementsWorldBounds } from './previewGeometry';
-
-function thumbnailLabel(item: BoxElement): string {
-  switch (item.type) {
-    case 'section':
-      return item.title;
-    case 'sticky':
-    case 'shape':
-    case 'text':
-      return plainText(item.text);
-  }
-}
 
 export function Thumbnail(props: { board: BoardSummary }) {
   let svg: SVGSVGElement | undefined;
@@ -72,6 +61,30 @@ export function Thumbnail(props: { board: BoardSummary }) {
               />
             );
           }
+          if (item.type === 'image') {
+            return (
+              <g>
+                <image
+                  href={assetUrl(item.assetId)}
+                  x={item.x}
+                  y={item.y}
+                  width={item.width}
+                  height={item.height}
+                  preserveAspectRatio="none"
+                />
+                <rect
+                  x={item.x}
+                  y={item.y}
+                  width={item.width}
+                  height={item.height}
+                  rx={4}
+                  ry={4}
+                  fill="none"
+                  stroke="#d4d7e3"
+                />
+              </g>
+            );
+          }
           const visuals = resolveBoxVisuals(item);
           const { x, y, width, height } = item;
           const shape = item.type === 'shape' && item.shape;
@@ -119,7 +132,7 @@ export function Thumbnail(props: { board: BoardSummary }) {
                 font-size={String(Math.min(16, width / 10))}
                 fill={item.type === 'text' ? visuals.ink : visuals.text}
               >
-                {Array.from(thumbnailLabel(item)).slice(0, 16).join('')}
+                {Array.from(elementPlainText(item)).slice(0, 16).join('')}
               </text>
             </g>
           );

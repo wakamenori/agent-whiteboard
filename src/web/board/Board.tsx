@@ -13,15 +13,50 @@ import { createTableState } from './table/tableState';
 
 const TableView = createLazyView(() => import('./table/TableView').then((m) => m.TableView));
 
-function scheduleCaptureReady(isActive: () => boolean): void {
-  const ready = document.fonts ? document.fonts.ready : Promise.resolve();
-  void ready.then(() => {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (isActive()) document.documentElement.dataset.wbCapture = 'ready';
+function waitForImage(img: HTMLImageElement): Promise<void> {
+  const loaded = img.complete
+    ? Promise.resolve()
+    : new Promise<void>((resolve) => {
+        const done = () => {
+          img.removeEventListener('load', done);
+          img.removeEventListener('error', done);
+          resolve();
+        };
+        img.addEventListener('load', done, { once: true });
+        img.addEventListener('error', done, { once: true });
       });
+  return loaded.then(() => img.decode().catch(() => {}));
+}
+
+function waitForDocumentImages(timeoutMs = 5000): Promise<void> {
+  const images = Array.from(document.querySelectorAll('img'));
+  if (!images.length) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = window.setTimeout(resolve, timeoutMs);
+    void Promise.all(images.map(waitForImage)).finally(() => {
+      window.clearTimeout(timer);
+      resolve();
     });
   });
+}
+
+function scheduleCaptureReady(isActive: () => boolean): void {
+  const ready = document.fonts ? document.fonts.ready : Promise.resolve();
+  void ready
+    .then(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => resolve());
+        }),
+    )
+    .then(() => waitForDocumentImages())
+    .then(() => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (isActive()) document.documentElement.dataset.wbCapture = 'ready';
+        });
+      });
+    });
 }
 
 function BoardTopbar(props: {

@@ -15,12 +15,14 @@ function runCanvasShortcut(
   props: CanvasProps,
   state: CanvasState,
   nudge: (x: number, y: number) => void,
+  openImagePicker: () => void,
 ) {
   const elements = props.board().elements;
   if (shortcut.type === 'tool') {
     if (shortcut.kind) state.setKind(shortcut.kind);
     return state.choose(shortcut.tool);
   }
+  if (shortcut.type === 'insertImage') return openImagePicker();
   if (shortcut.type === 'zoom') {
     if (shortcut.to === 'fit') return props.viewport.fit(elements);
     if (shortcut.to === 'selection') {
@@ -50,6 +52,7 @@ function dispatchCanvasKeyIntent(
   heldArrows: Set<string>,
   nudge: (x: number, y: number) => void,
   onCancelGesture: () => void,
+  openImagePicker: () => void,
 ) {
   if (intent.kind === 'escape') {
     const wire = state.gesture()?.type === 'wire';
@@ -59,7 +62,7 @@ function dispatchCanvasKeyIntent(
     props.session.select([]);
   } else if (intent.kind === 'shortcut') {
     if (intent.trackArrowKey) heldArrows.add(intent.trackArrowKey);
-    runCanvasShortcut(intent.shortcut, props, state, nudge);
+    runCanvasShortcut(intent.shortcut, props, state, nudge, openImagePicker);
   } else if (intent.kind === 'editSingle') {
     state.startEditing(intent.element);
   } else if (intent.kind === 'deleteSelection') {
@@ -91,11 +94,7 @@ function handleSelectionKey(event: KeyboardEvent, state: CanvasState) {
   return false;
 }
 
-export function createCanvasKeyboardController(
-  props: CanvasProps,
-  state: CanvasState,
-  onCancelGesture: () => void,
-) {
+function createNudgeController(props: CanvasProps, state: CanvasState) {
   const heldArrows = new Set<string>();
   let nudging: NudgeSession | undefined;
   const elements = () => props.board().elements;
@@ -121,6 +120,17 @@ export function createCanvasKeyboardController(
     state.setPreview(undefined);
   }
 
+  return { heldArrows, discardNudge, nudge, finishNudge };
+}
+
+export function createCanvasKeyboardController(
+  props: CanvasProps,
+  state: CanvasState,
+  onCancelGesture: () => void,
+  openImagePicker: () => void,
+) {
+  const { heldArrows, discardNudge, nudge, finishNudge } = createNudgeController(props, state);
+
   function keyDown(event: KeyboardEvent) {
     if (
       event.defaultPrevented ||
@@ -141,7 +151,15 @@ export function createCanvasKeyboardController(
     });
     if (intent.flushNudge) finishNudge();
     if (intent.kind === 'ignore') return;
-    dispatchCanvasKeyIntent(intent, props, state, heldArrows, nudge, onCancelGesture);
+    dispatchCanvasKeyIntent(
+      intent,
+      props,
+      state,
+      heldArrows,
+      nudge,
+      onCancelGesture,
+      openImagePicker,
+    );
     event.preventDefault();
   }
 

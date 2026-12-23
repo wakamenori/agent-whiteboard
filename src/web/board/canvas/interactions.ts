@@ -13,6 +13,7 @@ import {
   type Gesture,
   type PointerDownPlan,
 } from './gestures';
+import { createFileDropHandlers, extractClipboardImages } from './imageInput';
 import { createCanvasKeyboardController } from './keyboard';
 import type { CanvasProps, CanvasState } from './state';
 import type { Viewport } from './viewport';
@@ -172,7 +173,13 @@ function buildPointerDownPlanForEvent(
   });
 }
 
-function applyGestureMove(action: Gesture, current: Point, props: CanvasProps, state: CanvasState) {
+function applyGestureMove(
+  action: Gesture,
+  current: Point,
+  shiftKey: boolean,
+  props: CanvasProps,
+  state: CanvasState,
+) {
   if (action.type === 'wire') {
     const distance =
       action.field === 'segment'
@@ -195,6 +202,7 @@ function applyGestureMove(action: Gesture, current: Point, props: CanvasProps, s
   const plan = resolveGestureMovePlan({
     action,
     current,
+    shiftKey,
     locked: props.locked(),
     zoom: props.viewport.view().zoom,
     hasActiveOverlay: Boolean(state.preview() || state.marquee()),
@@ -224,14 +232,18 @@ function hoveredWire(event: PointerEvent) {
   return wire?.dataset.wire ?? wire?.dataset.id;
 }
 
-function createPointerHandlers(
-  props: CanvasProps,
-  state: CanvasState,
-  touches: Map<number, Point>,
-  keyboard: ReturnType<typeof createCanvasKeyboardController>,
-  getSurface: () => HTMLDivElement | undefined,
-  cancel: () => void,
-) {
+interface PointerHandlerDeps {
+  props: CanvasProps;
+  state: CanvasState;
+  touches: Map<number, Point>;
+  keyboard: ReturnType<typeof createCanvasKeyboardController>;
+  getSurface: () => HTMLDivElement | undefined;
+  onPointerTrack: (pt: Point | undefined) => void;
+  cancel: () => void;
+}
+
+function createPointerHandlers(deps: PointerHandlerDeps) {
+  const { props, state, touches, keyboard, getSurface, onPointerTrack, cancel } = deps;
   const beginGesture = (action: Gesture) => {
     getSurface()?.setPointerCapture(action.pointer);
     state.setGesture(action);
@@ -268,13 +280,14 @@ function createPointerHandlers(
 
   function move(event: PointerEvent) {
     const current = point(event);
+    onPointerTrack(current);
     if (!state.gesture()) state.setHoveredWire(hoveredWire(event));
     if (handleTouchPinch(touches, event, current, props.viewport)) return;
     if (state.source() !== undefined || state.tool() === 'sticky' || state.tool() === 'shape')
       state.setCursor(props.viewport.world(current));
     const action = state.gesture();
     if (action && action.pointer === event.pointerId) {
-      applyGestureMove(action, current, props, state);
+      applyGestureMove(action, current, event.shiftKey, props, state);
     }
   }
 
@@ -288,50 +301,98 @@ function createPointerHandlers(
   return { down, move, up, edit: (event: MouseEvent) => editAtPoint(event, props, state) };
 }
 
-export function bindCanvasInteractions(props: CanvasProps, state: CanvasState) {
-  let surface: HTMLDivElement | undefined;
-  const touches = new Map<number, Point>();
-  const keyboard = createCanvasKeyboardController(props, state, cancel);
+function mountCanvasListeners(input: {
+  el: HTMLDivElement;
+  props: CanvasProps;
+  state: CanvasState;
+  keyboard: ReturnType<typeof createCanvasKeyboardController>;
+  getLastPointer: () => Point | undefined;
+  onBlur: () => void;
+}) {
+  const { el, props, state, keyboard, getLastPointer, onBlur } = input;
+  const wheel = (event: WheelEvent) => handleWheelEvent(event, props.viewport);
+  const paste = (event: ClipboardEvent) => {
+    if (isEditableEventTarget(event.target)) return;
+    const files = extractClipboardImages(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    const pointer = getLastPointer();
+    void state.placeImages(files, pointer ? props.viewport.world(pointer) : undefined);
+  };
+  el.addEventListener('wheel', wheel, { passive: false });
+  window.addEventListener('keydown', keyboard.captureHistory, { capture: true });
+  window.addEventListener('keydown', keyboard.keyDown);
+  window.addEventListener('keyup', keyboard.keyUp);
+  window.addEventListener('paste', paste);
+  window.addEventListener('blur', onBlur);
+  return () => {
+    keyboard.finishNudge();
+    el.removeEventListener('wheel', wheel);
+    window.removeEventListener('keydown', keyboard.captureHistory, { capture: true });
+    window.removeEventListener('keydown', keyboard.keyDown);
+    window.removeEventListener('keyup', keyboard.keyUp);
+    window.removeEventListener('paste', paste);
+    window.removeEventListener('blur', onBlur);
+  };
+}
 
-  function cancel() {
-    const action = state.gesture();
-    if (action && surface?.hasPointerCapture(action.pointer)) {
-      surface.releasePointerCapture(action.pointer);
-    }
-    if (action?.type === 'link') state.setSource(undefined);
-    state.setHover(undefined);
-    state.setHoveredWire(undefined);
-    keyboard.discardNudge();
-    state.setGesture(undefined);
-    state.setPreview(undefined);
-    state.setMarquee(undefined);
+function cancelActiveGesture(
+  surface: HTMLDivElement | undefined,
+  state: CanvasState,
+  keyboard: ReturnType<typeof createCanvasKeyboardController>,
+) {
+  const action = state.gesture();
+  if (action && surface?.hasPointerCapture(action.pointer)) {
+    surface.releasePointerCapture(action.pointer);
   }
+  if (action?.type === 'link') state.setSource(undefined);
+  state.setHover(undefined);
+  state.setHoveredWire(undefined);
+  keyboard.discardNudge();
+  state.setGesture(undefined);
+  state.setPreview(undefined);
+  state.setMarquee(undefined);
+}
 
-  const pointer = createPointerHandlers(props, state, touches, keyboard, () => surface, cancel);
+export function bindCanvasInteractions(
+  props: CanvasProps,
+  state: CanvasState,
+  openImagePicker: () => void,
+) {
+  let surface: HTMLDivElement | undefined;
+  let lastPointer: Point | undefined;
+  const touches = new Map<number, Point>();
+  const cancel = () => cancelActiveGesture(surface, state, keyboard);
+  const keyboard = createCanvasKeyboardController(props, state, cancel, openImagePicker);
+  const fileDrop = createFileDropHandlers(props.viewport, state.placeImages);
+  const pointer = createPointerHandlers({
+    props,
+    state,
+    touches,
+    keyboard,
+    getSurface: () => surface,
+    onPointerTrack: (pt) => {
+      lastPointer = pt;
+    },
+    cancel,
+  });
 
   onSettled(() => {
-    const el = surface;
-    if (!el) return;
-    const wheel = (event: WheelEvent) => handleWheelEvent(event, props.viewport);
-    const blur = () => {
-      keyboard.finishNudge();
-      state.setSpace(false);
-      touches.clear();
-      cancel();
-    };
-    el.addEventListener('wheel', wheel, { passive: false });
-    window.addEventListener('keydown', keyboard.captureHistory, { capture: true });
-    window.addEventListener('keydown', keyboard.keyDown);
-    window.addEventListener('keyup', keyboard.keyUp);
-    window.addEventListener('blur', blur);
-    return () => {
-      keyboard.finishNudge();
-      el.removeEventListener('wheel', wheel);
-      window.removeEventListener('keydown', keyboard.captureHistory, { capture: true });
-      window.removeEventListener('keydown', keyboard.keyDown);
-      window.removeEventListener('keyup', keyboard.keyUp);
-      window.removeEventListener('blur', blur);
-    };
+    if (!surface) return;
+    return mountCanvasListeners({
+      el: surface,
+      props,
+      state,
+      keyboard,
+      getLastPointer: () => lastPointer,
+      onBlur: () => {
+        keyboard.finishNudge();
+        state.setSpace(false);
+        touches.clear();
+        fileDrop.clearDrag();
+        cancel();
+      },
+    });
   });
 
   return {
@@ -339,6 +400,10 @@ export function bindCanvasInteractions(props: CanvasProps, state: CanvasState) {
       surface = el;
     },
     ...pointer,
+    ...fileDrop,
+    pointerLeave: () => {
+      lastPointer = undefined;
+    },
     pointerCancel: (event: PointerEvent) => {
       touches.delete(event.pointerId);
       cancel();

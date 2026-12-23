@@ -31,12 +31,14 @@ Elements for "upsert":
   {"type":"shape","text":"..."|[blocks],"shape":"${ShapeKindSchema.options.join('|')}","fillStyle":"${FillStyleSchema.options.join('|')}","borderStyle":"${BorderStyleSchema.options.join('|')}","borderColor":"...|null","fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
   {"type":"text","text":"..."|[blocks],"fontSize":"${FontSizeSchema.options.join('|')}","textAlign":"${TextAlignSchema.options.join('|')}"}
   {"type":"section","title":"..."}
+  {"type":"image","assetId":"...","naturalWidth":800,"naturalHeight":600,"alt":"..."}
   {"type":"connector","start":{"kind":"box","id":"a","side":"${AnchorSideSchema.options.join('|')}","offset":0.5}|{"kind":"point","x":0,"y":0},"end":{...},"waypoint":{"x":100,"y":50},"routing":"${ConnectorRoutingSchema.options.join('|')}","strokeStyle":"${StrokeStyleSchema.options.join('|')}","strokeWidth":"${StrokeWidthSchema.options.join('|')}"|1..8,"label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
   Box endpoints accept offset (0..1) only with side, measured from the left or top.
   For elbow routing, waypoint can also be {"axis":"x","values":[100,50]}.
   Values position successive interior segments, alternating x (vertical) and y (horizontal), starting on axis.
   Set waypoint, borderColor or sectionId to null to clear that field.
-  Optional on all:               id, color, sectionId, zIndex
+  Optional on all:               id, sectionId, zIndex
+  Optional on all but image:     color
   Optional on all but connector: x, y, width, height
   Optional on sticky and shape:  properties, labelIds
   Colors: ${COLOR_TOKENS.join(' ')}
@@ -82,8 +84,8 @@ wb get --focused [options]
   --selected    only selected elements. An empty selection is an error.
   --section ID  include the section and all descendants.
   Only --section expands sections. selectedIds is limited to returned elements.
-  --summary     keep type, parent, bounds, plain text, titles, connector endpoints and labels.
-  --text-only   map IDs to text, section titles or connector labels (empty when absent).
+  --summary     keep type, parent, bounds, plain text, titles, image assets, connector endpoints and labels.
+  --text-only   map IDs to text, section titles, connector labels or image alt (empty when absent).
   Whole-board alternatives, used alone:
   --outline     section IDs, titles, parents and descendant counts. count includes all
                 elements, outside counts non-sections without a parent.
@@ -91,7 +93,7 @@ wb get --focused [options]
                 updated elements by ID, deletedIds, selectedIds, boardId, revision
                 and replacement metadata when changed. Leaves FILE untouched.`,
   search: `wb search <keyword> [--board <boardId>] [--section <id>]
-  Search text, section titles and connector labels on the focused or specified board.
+  Search text, section titles, connector labels and image alt on the focused or specified board.
   Matches literal substrings after Unicode NFKC normalization and lowercasing.
   Prints board.elements keyed by matching ID with type, parent and text, plus selectedIds.`,
   apply: `wb apply <boardId> [--summary] [--compact] [--file <path> | --ops '<json>']
@@ -111,6 +113,14 @@ wb get --focused [options]
   the connectors, left to right unless --direction is TB. "grid" ignores them.
   Prints {"board","createdIds","deletedIds"}.
   --summary prints only {"boardId","revision","elementCount"} as compact JSON.`,
+  upload: `wb upload <filePath>
+  Upload a local PNG, JPEG, WebP or GIF image to the server asset store.
+  Prints {"assetId","mimeType","width","height","sizeBytes","url"}`,
+  image: `wb image <boardId> <filePath> [--id <id>] [--x <n>] [--y <n>] [--width <n>] [--height <n>] [--section <id>] [--alt <text>] [--summary]
+  Upload a local image and place it on a board.
+  Omit --width/--height to fit proportionally; omit --x/--y to place in free space.
+  Prints {"board","createdIds","deletedIds","asset"}.
+  --summary prints compact {"createdIds","deletedIds","assetId","width","height"}.`,
   delete: `wb delete <boardId>
   Delete a board permanently.
   Prints {"deleted":true,"id"}`,

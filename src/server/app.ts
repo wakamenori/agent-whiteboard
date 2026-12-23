@@ -18,12 +18,14 @@ import {
   type HealthResponse,
   type ListBoardsResponse,
   type UpdateBoardResponse,
+  type UploadAssetResponse,
 } from '../shared/index';
+import { handleAssetUpload, HttpError, readBodyBuffer, tryHandleAssetGet } from './assetRoutes';
 import { DEFAULT_PORT } from './daemon';
 import { SessionHub } from './hub';
 import { acquireDataDirLock } from './lock';
 import { serveStatic } from './static';
-import { BoardStore, resolveDataDir } from './store';
+import { AssetStore, BoardStore, resolveDataDir } from './store';
 import { startBoardWatcher, type BoardWatcher } from './watcher';
 
 export { DEFAULT_PORT };
@@ -60,7 +62,8 @@ type ApiSuccessBody =
   | BoardStateResponse
   | UpdateBoardResponse
   | ApplyOperationsResponse
-  | DeleteBoardResponse;
+  | DeleteBoardResponse
+  | UploadAssetResponse;
 
 interface ErrorBody {
   error: string;
@@ -79,17 +82,9 @@ interface ApiErrorResponse {
   body: ErrorBody;
 }
 
-class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 interface RouterContext {
   store: BoardStore;
+  assets: AssetStore;
   hub: SessionHub;
   getWatcher: () => BoardWatcher | undefined;
   getBaseUrl: () => string;
@@ -145,6 +140,8 @@ async function handleCollectionRoute(
       ctx.getWatcher()?.noteLocalChange(board.id, board);
       return { status: 201, body: { board, url: `${ctx.getBaseUrl()}/b/${board.id}` } };
     }
+    case 'POST /api/assets':
+      return handleAssetUpload(req, ctx.assets);
     case 'GET /api/boards/focused': {
       const focusedId = ctx.hub.getFocusedBoardId();
       if (!focusedId)
@@ -232,6 +229,7 @@ function createHttpServer(
           await serveStatic(res, webDistDir, pathname);
           return;
         }
+        if (await tryHandleAssetGet(req, res, routerCtx.assets, pathname)) return;
         const { status, body } = await routeApiRequest(routerCtx, req, pathname, searchParams);
         sendJson(status, body);
       } catch (error) {
@@ -282,12 +280,14 @@ export async function createWhiteboardServer(
   const resolvedDataDir = resolveDataDir(dataDir);
   const releaseDataDirLock = await acquireDataDirLock(resolvedDataDir);
   const store = new BoardStore(resolvedDataDir);
+  const assets = new AssetStore(resolvedDataDir);
   const hub = new SessionHub();
   let watcher: BoardWatcher | undefined;
   const webSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
   let url = '';
   const routerCtx: RouterContext = {
     store,
+    assets,
     hub,
     getWatcher: () => watcher,
     getBaseUrl: () => url,
@@ -360,17 +360,9 @@ function decodePath(value: string): string {
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  // Reads an oversized body to its end without keeping it, so the client still receives the 413.
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size <= MAX_BODY_BYTES) chunks.push(chunk);
-  }
-  if (size > MAX_BODY_BYTES)
-    throw new HttpError(413, `request body exceeds ${MAX_BODY_BYTES} bytes`);
+  const buffer = await readBodyBuffer(req, MAX_BODY_BYTES);
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return JSON.parse(buffer.toString('utf8'));
   } catch (error) {
     throw new HttpError(400, `request body is not valid JSON: ${(error as Error).message}`);
   }

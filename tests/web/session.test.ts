@@ -48,6 +48,7 @@ function normalizeElementsForComparison(
   for (const [id, el] of Object.entries(elements)) {
     const copy: Record<string, unknown> = { ...el, sectionId: el.sectionId ?? null };
     if (el.type === 'connector' && !el.label) delete copy.label;
+    if (el.type === 'image' && !el.alt) delete copy.alt;
     if (el.type === 'shape') {
       if (el.fillStyle === 'solid') delete copy.fillStyle;
       if (el.borderStyle === 'solid') delete copy.borderStyle;

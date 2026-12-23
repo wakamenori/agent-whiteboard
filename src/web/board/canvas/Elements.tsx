@@ -8,6 +8,7 @@ import {
   SECTION_HEADER_HEIGHT,
   SECTION_PADDING,
   SHAPE_INSCRIBE_FACTOR,
+  elementPlainText,
   getElement,
   isBox,
   isCard,
@@ -15,6 +16,7 @@ import {
   type BoardElement,
   type BoardElements,
   type BoxElement,
+  type ColoredBoxElement,
   type ConnectorElement,
   type ConnectorHead,
   type Point,
@@ -22,8 +24,8 @@ import {
 import { palette, resolveBoxVisuals, resolveConnectorStroke } from '../../drawing/palette';
 import { RichTextView } from '../../drawing/RichText';
 import { LabelPill, type Labels } from '../LabelEditor';
-import { content } from './actions';
 import { connection, type Rect } from './geometry';
+import { ImageBox } from './ImageBox';
 
 export function position(rect: Rect): JSX.CSSProperties {
   return {
@@ -45,7 +47,7 @@ export function InlineEditor(props: { element: BoardElement; finish: (text?: str
     <textarea
       ref={(el) => {
         input = el;
-        el.value = content(props.element);
+        el.value = elementPlainText(props.element);
       }}
       aria-label={props.element.type === 'section' ? 'Section title' : 'Edit ' + props.element.type}
       placeholder={props.element.type === 'connector' ? 'Label' : 'Type here…'}
@@ -75,7 +77,7 @@ function InlineText(props: {
     <Show
       when={isRichTextElement(props.element)}
       fallback={
-        <Show when={props.editing} fallback={content(props.element)}>
+        <Show when={props.editing} fallback={elementPlainText(props.element)}>
           <InlineEditor element={props.element} finish={props.finish} />
         </Show>
       }
@@ -93,7 +95,9 @@ interface ItemProps {
 
 const DIAMOND_FILL_OPACITY = { solid: 1, soft: 0.32, none: 0 } as const;
 
-export function Box(props: ItemProps & { element: BoxElement; labels: Labels; capture?: boolean }) {
+function ColoredBox(
+  props: ItemProps & { element: ColoredBoxElement; labels: Labels; capture?: boolean },
+) {
   const item = () => props.element;
   const cardLabels = createMemo(() => {
     const e = item();
@@ -161,12 +165,34 @@ export function Box(props: ItemProps & { element: BoxElement; labels: Labels; ca
       <Show when={item().type !== 'section' || props.capture}>
         <div class={['content', { 'rich-text': isRichTextElement(item()) }]}>
           <InlineText element={item()} editing={props.editing} finish={props.finish} />
-          <Show when={item().type === 'section' && !content(item()) && !props.editing}>
+          <Show when={item().type === 'section' && !elementPlainText(item()) && !props.editing}>
             Section
           </Show>
         </div>
       </Show>
     </div>
+  );
+}
+
+export function Box(props: ItemProps & { element: BoxElement; labels: Labels; capture?: boolean }) {
+  const image = () => (props.element.type === 'image' ? props.element : undefined);
+  const colored = () => (props.element.type !== 'image' ? props.element : undefined);
+  return (
+    <>
+      <Show when={image()}>{(el) => <ImageBox element={el()} selected={props.selected} />}</Show>
+      <Show when={colored()}>
+        {(el) => (
+          <ColoredBox
+            element={el()}
+            labels={props.labels}
+            selected={props.selected}
+            editing={props.editing}
+            capture={props.capture}
+            finish={props.finish}
+          />
+        )}
+      </Show>
+    </>
   );
 }
 

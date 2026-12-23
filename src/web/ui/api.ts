@@ -1,5 +1,11 @@
 import type { z } from 'zod';
-import { BOARD_SCHEMA_VERSION, SCHEMA_VERSION_HEADER, type WsClientMessage } from '../../shared';
+import {
+  BOARD_SCHEMA_VERSION,
+  SCHEMA_VERSION_HEADER,
+  UploadAssetResponseSchema,
+  type UploadAssetResponse,
+  type WsClientMessage,
+} from '../../shared';
 
 export class ApiHttpError extends Error {
   readonly status: number;
@@ -26,6 +32,20 @@ function extractErrorMessage(payload: unknown): string | undefined {
   return undefined;
 }
 
+async function parseApiResponse<S extends z.ZodType>(
+  response: Response,
+  schema: S,
+): Promise<z.output<S>> {
+  const result: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ApiHttpError(
+      response.status,
+      extractErrorMessage(result) ?? (response.statusText || `HTTP ${response.status}`),
+    );
+  }
+  return schema.parse(result);
+}
+
 export async function api<S extends z.ZodType>(
   url: string,
   schema: S,
@@ -44,14 +64,19 @@ export async function api<S extends z.ZodType>(
     },
     body: JSON.stringify(body),
   });
-  const result: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw new ApiHttpError(
-      response.status,
-      extractErrorMessage(result) ?? (response.statusText || `HTTP ${response.status}`),
-    );
-  }
-  return schema.parse(result);
+  return parseApiResponse(response, schema);
+}
+
+export async function uploadAsset(file: Blob): Promise<UploadAssetResponse> {
+  const response = await fetch('/api/assets', {
+    method: 'POST',
+    headers: {
+      [SCHEMA_VERSION_HEADER]: String(BOARD_SCHEMA_VERSION),
+      'Content-Type': file.type || 'application/octet-stream',
+    },
+    body: file,
+  });
+  return parseApiResponse(response, UploadAssetResponseSchema);
 }
 
 export function errorMessage(error: unknown) {

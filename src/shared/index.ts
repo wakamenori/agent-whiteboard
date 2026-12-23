@@ -1,3 +1,4 @@
+export * from './imageHeader';
 export * from './richText';
 export * from './schema';
 export * from './protocol';

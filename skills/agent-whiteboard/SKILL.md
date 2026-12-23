@@ -32,6 +32,7 @@ EOF
 - On arranged boards, patch specific fields with `[["update","a",{"text":"Browser"}]]` using `--compact`. Preserve positions, ports and bends. Avoid top-level layout.
 - Omit coordinates for free space and dimensions to fit text. Check `suggestedHeight` on `TEXT_OVERFLOW`.
 - Use `wb layout <boardId> --mode flow --summary` for diagrams or `grid` for cards. Lay out new sections inside first with `--section <id>`.
+- Place local images with `wb image <boardId> <file> [--alt "..."] --summary`, or run `wb upload <file>` first to batch image upserts in `wb apply`.
 - Inspect the PNG at `path` from `wb screenshot <boardId>` with `--selected`, `--ids a,b` or `--section <id>`.
 - Share the exact `url` from create or `wb open <boardId>` after edits. The port can change.
 
