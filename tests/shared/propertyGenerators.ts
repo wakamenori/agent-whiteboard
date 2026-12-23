@@ -39,6 +39,12 @@ export const GENERATED_ELEMENT_IDS = [
 
 const PROP_IDS = ['p_num', 'p_txt', 'p_extra'] as const;
 const LABEL_IDS = ['l_bug', 'l_feat', 'l_chore'] as const;
+const SAMPLE_ASSET_IDS = [
+  '0123456789abcdef0123456789abcdef.png',
+  'abcdef0123456789abcdef0123456789.jpg',
+  'fedcba9876543210fedcba9876543210.webp',
+  '11112222333344445555666677778888.gif',
+] as const;
 
 export interface StepSeed {
   kind: number;
@@ -153,10 +159,26 @@ export function buildValidOperation(board: BoardDocument, step: StepSeed): Board
       const existing = board.elements[id];
       const chosenType = existing
         ? existing.type
-        : pickFrom(['sticky', 'shape', 'text'] as const, step.b);
+        : pickFrom(['sticky', 'shape', 'text', 'image'] as const, step.b);
       if (chosenType === 'section' || chosenType === 'connector') return null;
       const sectionId =
         step.c % 2 === 0 || sections.length === 0 ? null : pickFrom(sections, step.c).id;
+      if (chosenType === 'image') {
+        return {
+          op: 'upsert',
+          element: {
+            id,
+            type: 'image',
+            assetId: pickFrom(SAMPLE_ASSET_IDS, step.b),
+            naturalWidth: 160 + (step.a % 8) * 80,
+            naturalHeight: 120 + (step.c % 8) * 80,
+            sectionId,
+            x: (step.a % 7) * 60,
+            y: (step.b % 7) * 60,
+            ...(step.c % 2 === 0 ? { alt: `Image ${step.c % 20}` } : {}),
+          },
+        };
+      }
       const base = {
         id,
         color,
@@ -280,6 +302,20 @@ export function buildValidOperation(board: BoardDocument, step: StepSeed): Board
       }
       const sectionId =
         step.c % 2 === 0 || sections.length === 0 ? null : pickFrom(sections, step.c).id;
+      if (target.type === 'image') {
+        return {
+          op: 'update',
+          id: target.id,
+          patch: {
+            x: (step.a % 10) * 50,
+            y: (step.b % 10) * 50,
+            width: 120 + (step.a % 5) * 40,
+            height: 90 + (step.b % 5) * 30,
+            alt: `ImageEdited ${Math.abs(step.c) % 30}`,
+            sectionId,
+          },
+        };
+      }
       if (isCard(target)) {
         const propPatch: Record<string, string | number | null> = {};
         if (props.length > 0) {

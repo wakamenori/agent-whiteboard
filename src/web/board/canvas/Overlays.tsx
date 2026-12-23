@@ -3,6 +3,7 @@ import type { JSX } from '@solidjs/web';
 import {
   type AnchorSide,
   BODY_FONT_PX,
+  elementPlainText,
   getElement,
   LINE_HEIGHT,
   SECTION_HEADER_HEIGHT,
@@ -11,7 +12,7 @@ import {
   type Point,
 } from '../../../shared';
 import { resolveBoxVisuals } from '../../drawing/palette';
-import { content } from './actions';
+import { Icon } from '../../ui/icons';
 import { InlineEditor, position } from './Elements';
 import type { Rect } from './geometry';
 
@@ -70,7 +71,7 @@ function SectionHeaderPill(props: {
               class={['section-pill', { editing: props.editing() }]}
               style={pillStyle()}
             >
-              <Show when={props.editing()} fallback={content(el()) || 'Section'}>
+              <Show when={props.editing()} fallback={elementPlainText(el()) || 'Section'}>
                 <InlineEditor element={el()} finish={props.finish} />
               </Show>
             </div>
@@ -158,6 +159,7 @@ export function CanvasOverlays(props: {
   suggest: (side?: AnchorSide) => void;
   add?: (side: AnchorSide) => void;
   showEmptyHint: () => boolean;
+  showDropOverlay?: () => boolean;
 }) {
   return (
     <>
@@ -172,7 +174,15 @@ export function CanvasOverlays(props: {
       </Show>
       <Show when={props.showEmptyHint()}>
         <div class="canvas-hint">
-          Choose a tool below or press <kbd>S</kbd> to add a sticky note
+          Choose a tool below, press <kbd>S</kbd> for a sticky note, or paste/drop an image
+        </div>
+      </Show>
+      <Show when={props.showDropOverlay?.()}>
+        <div class="drop-overlay" aria-hidden="true">
+          <div class="drop-overlay-card">
+            <Icon name="image" size={32} />
+            <span>Drop image to place on board</span>
+          </div>
         </div>
       </Show>
     </>

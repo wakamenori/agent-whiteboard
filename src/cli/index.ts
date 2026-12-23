@@ -9,7 +9,6 @@ import {
   DeleteBoardResponseSchema,
   findTextOverflows,
   ListBoardsResponseSchema,
-  type BoardSummary,
 } from '../shared/index';
 import { runServer, type RunServerFlags } from '../server/run';
 import { collectTouchedIds, prepareOperations } from './apply';
@@ -23,8 +22,9 @@ import {
 } from './captureRegion';
 import { ApiClient } from './client';
 import { CliError, UsageError } from './errors';
-import { parseReadOptions, projectBoardState, type ReadOptions } from './get';
+import { parseReadOptions, projectBoardState, summarizeProjects, type ReadOptions } from './get';
 import { commandHelp, mainHelp } from './help';
+import { imageCommand, uploadCommand } from './image';
 
 type OptionValues = Record<string, string | boolean | undefined>;
 
@@ -37,7 +37,8 @@ interface CommandContext {
 interface Command {
   options: NonNullable<ParseArgsConfig['options']>;
   takesBoardId?: (values: OptionValues) => boolean;
-  prepare?: (values: OptionValues) => Promise<unknown>;
+  takesFilePath?: boolean;
+  prepare?: (values: OptionValues, filePath?: string) => Promise<unknown>;
   run: (context: CommandContext, input: unknown) => Promise<void>;
 }
 
@@ -191,6 +192,8 @@ const commands: Record<string, Command> = {
       print({ board, createdIds, deletedIds });
     },
   },
+  upload: uploadCommand,
+  image: imageCommand,
   delete: {
     options: {},
     takesBoardId: always,
@@ -292,31 +295,45 @@ async function main([name, ...args]: string[]): Promise<void> {
     return;
   }
 
-  const boardId = resolveBoardId(name, command, values, positionals);
-  const input = await command.prepare?.(values);
+  const { boardId, filePath } = resolvePositionals(name, command, values, positionals);
+  const input = await command.prepare?.(values, filePath);
   const client = await ApiClient.connect({ autostart: !values['no-autostart'] });
   await command.run({ client, values, boardId }, input);
 }
 
-function resolveBoardId(
+function resolveSearchPositionals(
+  values: OptionValues,
+  positionals: string[],
+): { boardId: string } {
+  const [first = '', ...extra] = positionals;
+  rejectExtraArguments(extra);
+  if (!first.trim()) throw new UsageError('search needs a non-empty keyword');
+  if (values.board === '') throw new UsageError('--board needs a board id');
+  values.keyword = first;
+  values.focused = values.board === undefined;
+  return { boardId: typeof values.board === 'string' ? values.board : '' };
+}
+
+function resolvePositionals(
   name: string,
   command: Command,
   values: OptionValues,
   positionals: string[],
-) {
-  const [first = '', ...extra] = positionals;
-  if (name === 'search') {
-    rejectExtraArguments(extra);
-    if (!first.trim()) throw new UsageError('search needs a non-empty keyword');
-    if (values.board === '') throw new UsageError('--board needs a board id');
-    values.keyword = first;
-    values.focused = values.board === undefined;
-    return typeof values.board === 'string' ? values.board : '';
+): { boardId: string; filePath?: string } {
+  if (name === 'search') return resolveSearchPositionals(values, positionals);
+  let index = 0;
+  let boardId = '';
+  if (command.takesBoardId?.(values)) {
+    boardId = positionals[index++] ?? '';
+    if (!boardId) throw new UsageError(`"wb ${name}" needs a board id`);
   }
-  const needsBoardId = command.takesBoardId?.(values) ?? false;
-  if (needsBoardId && !first) throw new UsageError(`"wb ${name}" needs a board id`);
-  rejectExtraArguments(needsBoardId ? extra : positionals);
-  return first;
+  let filePath: string | undefined;
+  if (command.takesFilePath) {
+    filePath = positionals[index++] ?? '';
+    if (!filePath) throw new UsageError(`"wb ${name}" needs a file path`);
+  }
+  rejectExtraArguments(positionals.slice(index));
+  return { boardId, filePath };
 }
 
 function parseCommandLine(args: string[], options: Command['options']) {
@@ -363,35 +380,6 @@ function detectCurrentProject(cwd = process.cwd()): string | undefined {
   }
   const fallback = path.basename(path.resolve(cwd));
   return fallback || undefined;
-}
-
-function summarizeProjects(boards: BoardSummary[]) {
-  const byProject = new Map<
-    string,
-    { project: string; boardCount: number; latestUpdatedAt: string }
-  >();
-  let unassignedCount = 0;
-  for (const board of boards) {
-    if (!board.project) {
-      unassignedCount += 1;
-      continue;
-    }
-    const existing = byProject.get(board.project);
-    if (!existing) {
-      byProject.set(board.project, {
-        project: board.project,
-        boardCount: 1,
-        latestUpdatedAt: board.updatedAt,
-      });
-    } else {
-      existing.boardCount += 1;
-      if (board.updatedAt > existing.latestUpdatedAt) existing.latestUpdatedAt = board.updatedAt;
-    }
-  }
-  const projects = [...byProject.values()].sort((a, b) =>
-    b.latestUpdatedAt.localeCompare(a.latestUpdatedAt),
-  );
-  return { projects, unassignedCount };
 }
 
 function openInBrowser(url: string): Promise<void> {

@@ -9,6 +9,8 @@ import {
   BOARD_SCHEMA_VERSION,
   HealthResponseSchema,
   SCHEMA_VERSION_HEADER,
+  UploadAssetResponseSchema,
+  type UploadAssetResponse,
 } from '../shared/index';
 import {
   isProcessAlive,
@@ -104,36 +106,58 @@ export class ApiClient {
       headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const text = await response.text();
-    let payload: unknown;
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      throw new CliError(`unexpected response from ${describeRequest(method, pathname)}`, {
-        status: response.status,
-      });
-    }
-    if (!response.ok) {
-      const parsedError = ApiErrorResponseSchema.safeParse(payload);
-      if (parsedError.success) {
-        const { error, ...details } = parsedError.data;
-        throw new CliError(error ?? `${describeRequest(method, pathname)} failed`, {
-          status: response.status,
-          ...details,
-        });
-      }
-      throw new CliError(`${describeRequest(method, pathname)} failed`, {
-        status: response.status,
-      });
-    }
-    const parsed = schema.safeParse(payload);
-    if (!parsed.success) {
-      throw new CliError(`malformed response from ${describeRequest(method, pathname)}`, {
-        status: response.status,
-      });
-    }
-    return parsed.data;
+    return parseJsonResponse(method, pathname, response, schema);
   }
+
+  async uploadAsset(bytes: Buffer): Promise<UploadAssetResponse> {
+    const pathname = '/api/assets';
+    const response = await fetch(`${this.baseUrl}${pathname}`, {
+      method: 'POST',
+      headers: {
+        [SCHEMA_VERSION_HEADER]: String(BOARD_SCHEMA_VERSION),
+        'content-type': 'application/octet-stream',
+      },
+      body: new Uint8Array(bytes),
+    });
+    return parseJsonResponse('POST', pathname, response, UploadAssetResponseSchema);
+  }
+}
+
+async function parseJsonResponse<S extends z.ZodType>(
+  method: string,
+  pathname: string,
+  response: Response,
+  schema: S,
+): Promise<z.output<S>> {
+  const text = await response.text();
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new CliError(`unexpected response from ${describeRequest(method, pathname)}`, {
+      status: response.status,
+    });
+  }
+  if (!response.ok) {
+    const parsedError = ApiErrorResponseSchema.safeParse(payload);
+    if (parsedError.success) {
+      const { error, ...details } = parsedError.data;
+      throw new CliError(error ?? `${describeRequest(method, pathname)} failed`, {
+        status: response.status,
+        ...details,
+      });
+    }
+    throw new CliError(`${describeRequest(method, pathname)} failed`, {
+      status: response.status,
+    });
+  }
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    throw new CliError(`malformed response from ${describeRequest(method, pathname)}`, {
+      status: response.status,
+    });
+  }
+  return parsed.data;
 }
 
 function describeRequest(method: string, pathname: string): string {

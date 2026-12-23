@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import {
   BoardStateResponseSchema,
+  elementPlainText,
   getAncestorSectionIds,
   getDescendantIds,
   getElement,
@@ -9,6 +10,7 @@ import {
   type BoardDocument,
   type BoardElement,
   type BoardStateResponse,
+  type BoardSummary,
 } from '../shared/index';
 import { parseElementTarget, resolveElementTarget, type ElementTarget } from './elementTarget';
 import { CliError, UsageError } from './errors';
@@ -59,11 +61,6 @@ function normalize(value: string) {
   return value.normalize('NFKC').toLowerCase();
 }
 
-function elementText(element: BoardElement) {
-  if (element.type === 'connector') return element.label ?? '';
-  return element.type === 'section' ? element.title : plainText(element.text);
-}
-
 function summarizeElement(element: BoardElement) {
   const { type, sectionId } = element;
   const base = { type, sectionId: sectionId ?? undefined };
@@ -73,9 +70,22 @@ function summarizeElement(element: BoardElement) {
   }
   const { x, y, width, height } = element;
   const box = { ...base, x, y, width, height };
-  return element.type === 'section'
-    ? { ...box, title: element.title }
-    : { ...box, text: plainText(element.text) };
+  switch (element.type) {
+    case 'section':
+      return { ...box, title: element.title };
+    case 'image':
+      return {
+        ...box,
+        assetId: element.assetId,
+        naturalWidth: element.naturalWidth,
+        naturalHeight: element.naturalHeight,
+        ...(element.alt ? { alt: element.alt } : {}),
+      };
+    case 'sticky':
+    case 'shape':
+    case 'text':
+      return { ...box, text: plainText(element.text) };
+  }
 }
 
 function outline({ id, title, revision, elements }: BoardDocument) {
@@ -149,10 +159,10 @@ export function projectBoardState(state: BoardStateResponse, options: ReadOption
   const entries = new Map<string, unknown>();
   for (const item of items) {
     if (options.view === 'search') {
-      const text = elementText(item);
+      const text = elementPlainText(item);
       if (normalize(text).includes(options.keyword))
         entries.set(item.id, { type: item.type, sectionId: item.sectionId ?? undefined, text });
-    } else if (options.view === 'text') entries.set(item.id, elementText(item));
+    } else if (options.view === 'text') entries.set(item.id, elementPlainText(item));
     else entries.set(item.id, options.view === 'summary' ? summarizeElement(item) : item);
   }
   const elements = Object.fromEntries(entries);
@@ -164,4 +174,33 @@ export function projectBoardState(state: BoardStateResponse, options: ReadOption
         : { id, title, revision, elements },
     selectedIds: selectedIds.filter((key) => entries.has(key)),
   };
+}
+
+export function summarizeProjects(boards: BoardSummary[]) {
+  const byProject = new Map<
+    string,
+    { project: string; boardCount: number; latestUpdatedAt: string }
+  >();
+  let unassignedCount = 0;
+  for (const board of boards) {
+    if (!board.project) {
+      unassignedCount += 1;
+      continue;
+    }
+    const existing = byProject.get(board.project);
+    if (!existing) {
+      byProject.set(board.project, {
+        project: board.project,
+        boardCount: 1,
+        latestUpdatedAt: board.updatedAt,
+      });
+    } else {
+      existing.boardCount += 1;
+      if (board.updatedAt > existing.latestUpdatedAt) existing.latestUpdatedAt = board.updatedAt;
+    }
+  }
+  const projects = [...byProject.values()].sort((a, b) =>
+    b.latestUpdatedAt.localeCompare(a.latestUpdatedAt),
+  );
+  return { projects, unassignedCount };
 }

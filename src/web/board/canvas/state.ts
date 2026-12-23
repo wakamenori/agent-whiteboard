@@ -5,6 +5,7 @@ import { touchesLockedFrame, wrapSelection } from './organize';
 import { createMemo, createSignal } from 'solid-js';
 import { nanoid } from 'nanoid';
 import {
+  elementPlainText,
   getElement,
   connectorBoxIds,
   type BoardOperation,
@@ -14,7 +15,6 @@ import {
   type BoardDocument,
   type BoardElement,
   type BoardElements,
-  type BoxElement,
   type ConnectorEndpoint,
   type ElementPatch,
   type Point,
@@ -23,14 +23,15 @@ import {
 import type { Session } from '../session';
 import {
   buildInsertedBoxOps,
-  content,
   arrange,
+  type InsertableBoxType,
   type Layout,
   editableTextField,
   resolveConnectorSectionId,
 } from './actions';
 import { getBox, resolveEdgeLabelPositions, routeConnectorEndpoints, type Rect } from './geometry';
 import { computeSelectionWorldBounds, type Gesture } from './gestures';
+import { createImagePlacer } from './imageInput';
 import type { Tool } from './shortcuts';
 import type { Viewport } from './viewport';
 
@@ -174,7 +175,7 @@ function createCanvasTools(
     setTool(next);
   }
 
-  function insert(type: BoxElement['type'], at: Point) {
+  function insert(type: InsertableBoxType, at: Point) {
     const id = type + '_' + nanoid(10);
     if (
       selection.commit(buildInsertedBoxOps(elements(), id, type, kind(), at, props.stickyColor()))
@@ -229,6 +230,7 @@ function createCanvasEditing(props: CanvasProps) {
       props.session.startEdit(element.id, 'canvas');
       return;
     }
+    if (editableTextField(element) === null) return;
     setPlainEditing(element);
   }
 
@@ -236,9 +238,9 @@ function createCanvasEditing(props: CanvasProps) {
     const draft = plainEditing();
     if (!draft) return;
     setPlainEditing(undefined);
-    if (value === undefined || content(draft) === value) return;
+    if (value === undefined || elementPlainText(draft) === value) return;
     const live = getElement(elements(), draft.id);
-    if (!live || content(live) !== content(draft)) {
+    if (!live || elementPlainText(live) !== elementPlainText(draft)) {
       props.recover(value);
       return;
     }
@@ -342,6 +344,13 @@ export function createCanvasState(props: CanvasProps) {
   const { visible, gesture } = display;
   const selection = createCanvasSelection(props, visible);
   const tools = createCanvasTools(props, gesture, selection, edit.startEditing);
+  const images = createImagePlacer({
+    board: props.board,
+    session: props.session,
+    viewport: props.viewport,
+    commit: selection.commit,
+    choose: tools.choose,
+  });
   const previewIds = { id: nanoid(12), lineId: nanoid(12) };
   const isEditing = () => edit.isEditing() || !!quick.quickEditing();
   const candidate = createMemo(() => {
@@ -361,6 +370,7 @@ export function createCanvasState(props: CanvasProps) {
     ...edit,
     ...quick,
     ...tools,
+    ...images,
     ...createWrap(props, selection, edit),
     isEditing,
     candidate,

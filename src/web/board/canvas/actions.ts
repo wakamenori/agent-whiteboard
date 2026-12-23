@@ -7,7 +7,6 @@ import {
   translateConnectorPoints,
   sameWaypoint,
   isBox,
-  plainText,
   type BoardElement,
   type ColorToken,
   type BoardElements,
@@ -22,21 +21,10 @@ import {
   type UpsertElementInput,
 } from '../../../shared';
 import { center, sectionAt, type Rect } from './geometry';
+import { resizeAspectLocked } from './imageOps';
 
 export type Layout = 'LR' | 'TB' | 'grid';
-
-export function content(element: BoardElement): string {
-  switch (element.type) {
-    case 'section':
-      return element.title;
-    case 'connector':
-      return element.label ?? '';
-    case 'sticky':
-    case 'shape':
-    case 'text':
-      return plainText(element.text);
-  }
-}
+export type InsertableBoxType = Exclude<BoxElement['type'], 'image'>;
 
 export function editableTextField(element: BoardElement): 'title' | 'label' | 'text' | null {
   switch (element.type) {
@@ -44,6 +32,8 @@ export function editableTextField(element: BoardElement): 'title' | 'label' | 't
       return 'title';
     case 'connector':
       return 'label';
+    case 'image':
+      return null;
     case 'sticky':
     case 'shape':
     case 'text':
@@ -270,14 +260,23 @@ export function arrange(
   return Array.from(groups.values(), (elementIds) => ({ ...op, elementIds }));
 }
 
-export function resize(box: BoxElement, handle: string, delta: Point): BoxElement {
+export function resize(
+  box: BoxElement,
+  handle: string,
+  delta: Point,
+  freeAspect = false,
+): BoxElement {
   const west = handle.includes('w');
   const east = handle.includes('e');
   const north = handle.includes('n');
   const south = handle.includes('s');
-  const width = west || east ? Math.max(32, box.width + (west ? -delta.x : delta.x)) : box.width;
-  const height =
-    north || south ? Math.max(28, box.height + (north ? -delta.y : delta.y)) : box.height;
+  const horizontal = west || east;
+  const vertical = north || south;
+  if (box.type === 'image' && horizontal && vertical && !freeAspect) {
+    return resizeAspectLocked(box, west, north, delta);
+  }
+  const width = horizontal ? Math.max(32, box.width + (west ? -delta.x : delta.x)) : box.width;
+  const height = vertical ? Math.max(28, box.height + (north ? -delta.y : delta.y)) : box.height;
   return {
     ...box,
     width,
@@ -361,7 +360,7 @@ export function moveOperations(
   return operations;
 }
 
-export function defaultInsertedBoxSize(type: BoxElement['type'], kind: ShapeKind): Size {
+export function defaultInsertedBoxSize(type: InsertableBoxType, kind: ShapeKind): Size {
   if (type === 'section') return estimateElementSize('section', '');
   if (type === 'sticky') return { width: 192, height: 176 };
   if (type === 'shape') return { width: 180, height: kind === 'diamond' ? 140 : 104 };
@@ -371,7 +370,7 @@ export function defaultInsertedBoxSize(type: BoxElement['type'], kind: ShapeKind
 export function buildInsertedBoxOps(
   elements: BoardElements,
   id: string,
-  type: BoxElement['type'],
+  type: InsertableBoxType,
   kind: ShapeKind,
   at: Point,
   stickyColor?: ColorToken,

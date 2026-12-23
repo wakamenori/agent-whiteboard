@@ -140,6 +140,8 @@ describe('SKILL.md and package version contract', () => {
       'search',
       'apply',
       'layout',
+      'upload',
+      'image',
       'open',
       'screenshot',
       'delete',

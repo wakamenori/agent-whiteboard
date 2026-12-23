@@ -79,6 +79,7 @@ const PURE_CANVAS_LOGIC_FILES = new Set([
   'src/web/board/canvas/tidy.ts',
   'src/web/board/canvas/quick.ts',
   'src/web/board/canvas/actions.ts',
+  'src/web/board/canvas/imageOps.ts',
   'src/web/board/canvas/geometry.ts',
   'src/web/board/canvas/gestures.ts',
   'src/web/board/canvas/shortcuts.ts',

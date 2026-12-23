@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from 'solid-js';
 import {
   COLOR_TOKENS,
+  hasColor,
   type Point,
   isBox,
   type ColorToken,
@@ -12,7 +13,7 @@ import {
   type ElementPatch,
   type ShapeKind,
 } from '../../../shared';
-import { LineTools, ShapeControls, TextStyleControls } from './StyleControls';
+import { ImageControls, LineTools, ShapeControls, TextStyleControls } from './StyleControls';
 import { AgentRequest } from './AgentRequest';
 import { palette } from '../../drawing/palette';
 import { Icon } from '../../ui/icons';
@@ -72,6 +73,8 @@ export function Toolbar(props: {
   kind: ShapeKind;
   setKind: (kind: ShapeKind) => void;
   layout: (mode: Layout) => void;
+  pickImage: () => void;
+  pasteImage: () => void;
 }) {
   const [picker, setPicker] = createSignal(false);
   return (
@@ -153,6 +156,51 @@ export function Toolbar(props: {
           );
         }}
       </For>
+      <button
+        type="button"
+        title="Image (I) · Paste with ⌘/Ctrl V"
+        aria-label="Insert image (I)"
+        class="tool tool-image"
+        onClick={() => {
+          setPicker(false);
+          props.pickImage();
+        }}
+      >
+        <Icon name="image" size={24} />
+        <kbd>I</kbd>
+      </button>
+      <div class="picker">
+        <button
+          type="button"
+          class="toggle"
+          aria-label="More image options"
+          title="More image options"
+          popovertarget="image-menu"
+        >
+          <Icon name="down" size={14} />
+        </button>
+        <div id="image-menu" class="panel floating-menu" popover="auto">
+          <small>Image</small>
+          <button
+            type="button"
+            popovertarget="image-menu"
+            popovertargetaction="hide"
+            onClick={() => props.pickImage()}
+          >
+            <Icon name="image" />
+            Choose file (I)
+          </button>
+          <button
+            type="button"
+            popovertarget="image-menu"
+            popovertargetaction="hide"
+            onClick={() => props.pasteImage()}
+          >
+            <Icon name="copy" />
+            Paste from clipboard (⌘V)
+          </button>
+        </div>
+      </div>
       <Show when={props.showLayout}>
         <span class="divider" />
         <Organize scope="board" layout={props.layout} />
@@ -184,11 +232,15 @@ export function Properties(props: {
   update: (patch: ElementPatch) => void;
   remove: () => void;
 }) {
-  const color = () =>
-    props.items.every((item) => item.color === props.items[0]?.color)
-      ? props.items[0]?.color
-      : undefined;
+  const coloredItems = () => {
+    const items = props.items;
+    return items.length > 0 && items.every(hasColor) ? items : undefined;
+  };
   const single = () => (props.items.length === 1 ? props.items[0] : undefined);
+  const imageSample = () => {
+    const item = single();
+    return item?.type === 'image' ? item : undefined;
+  };
   const connectorSample = () => {
     const first = props.items[0];
     return first && isConnector(first) && props.items.every(isConnector) ? first : undefined;
@@ -226,30 +278,47 @@ export function Properties(props: {
         '--selection-bottom': props.bottom + 'px',
       }}
     >
-      <button title="Change color" aria-label="Change color" popovertarget="colors">
-        <span
-          class="current-color"
-          style={{ background: palette[color() ?? 'white'].fill }}
-          data-mixed={!color()}
-        />
-        <Icon name="down" size={12} />
-      </button>
-      <div id="colors" popover="auto" class="panel floating-menu swatch-grid">
-        <For each={COLOR_TOKENS}>
-          {(token) => (
-            <button
-              class="swatch"
-              popovertarget="colors"
-              popovertargetaction="hide"
-              title={token}
-              aria-label={token}
-              aria-pressed={props.items.every((item) => item.color === token) ? 'true' : 'false'}
-              style={{ '--color': palette[token].fill }}
-              onClick={() => props.update({ color: token })}
-            />
-          )}
-        </For>
-      </div>
+      <Show when={coloredItems()}>
+        {(colored) => {
+          const color = () => {
+            const first = colored()[0];
+            return first && colored().every((item) => item.color === first.color)
+              ? first.color
+              : undefined;
+          };
+          return (
+            <>
+              <button title="Change color" aria-label="Change color" popovertarget="colors">
+                <span
+                  class="current-color"
+                  style={{ background: palette[color() ?? 'white'].fill }}
+                  data-mixed={!color()}
+                />
+                <Icon name="down" size={12} />
+              </button>
+              <div id="colors" popover="auto" class="panel floating-menu swatch-grid">
+                <For each={COLOR_TOKENS}>
+                  {(token) => (
+                    <button
+                      class="swatch"
+                      popovertarget="colors"
+                      popovertargetaction="hide"
+                      title={token}
+                      aria-label={token}
+                      aria-pressed={color() === token ? 'true' : 'false'}
+                      style={{ '--color': palette[token].fill }}
+                      onClick={() => props.update({ color: token })}
+                    />
+                  )}
+                </For>
+              </div>
+            </>
+          );
+        }}
+      </Show>
+      <Show when={imageSample()}>
+        {(sample) => <ImageControls sample={sample()} update={props.update} />}
+      </Show>
       <Show when={connectorSample()}>
         {(sample) => (
           <LineTools

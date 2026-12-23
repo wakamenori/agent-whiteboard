@@ -1,20 +1,28 @@
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import {
   applyBoardMetaPatch,
   applyOperations,
+  AssetIdSchema,
+  assetMimeType,
+  assetUrl,
   BoardDocumentSchema,
   BoardIdSchema,
   createBoardDocument,
+  inspectImageBytes,
+  MAX_ASSET_BYTES,
   toBoardSummary,
   type ApplyOperationsResult,
   type BoardDocument,
   type BoardOperation,
   type BoardSummary,
   type CreateBoardInput,
+  type ImageMimeType,
   type UpdateBoardMetaInput,
+  type UploadAssetResponse,
 } from '../shared/index';
 
 const BOARD_FILE_SUFFIX = '.json';
@@ -151,15 +159,7 @@ export class BoardStore {
     const file = this.boardFile(board.id);
     // Never replace a good file with one that `get` would refuse to load.
     const content = JSON.stringify(BoardDocumentSchema.parse(board), null, 2);
-    const tempFile = path.join(this.boardsDir, `.${board.id}.${nanoid(8)}.tmp`);
-    await mkdir(this.boardsDir, { recursive: true });
-    try {
-      await writeFile(tempFile, content, { flush: true });
-      await rename(tempFile, file);
-    } catch (error) {
-      await rm(tempFile, { force: true });
-      throw error;
-    }
+    await atomicWriteFile(this.boardsDir, file, board.id, content);
   }
 
   private enqueue<T>(id: string, task: () => Promise<T>): Promise<T> {
@@ -172,6 +172,85 @@ export class BoardStore {
       });
     this.writeQueues.set(id, settled);
     return result;
+  }
+}
+
+export class InvalidImageError extends Error {
+  override readonly name = 'InvalidImageError';
+}
+
+/** Content-addressed binary store for uploaded board images under `<dataDir>/assets`. */
+export class AssetStore {
+  readonly assetsDir: string;
+
+  constructor(dataDir?: string) {
+    this.assetsDir = path.join(resolveDataDir(dataDir), 'assets');
+  }
+
+  async save(bytes: Buffer): Promise<UploadAssetResponse> {
+    if (bytes.length === 0) throw new InvalidImageError('image body is empty');
+    if (bytes.length > MAX_ASSET_BYTES) {
+      throw new InvalidImageError(`image exceeds ${MAX_ASSET_BYTES} bytes`);
+    }
+    const meta = inspectImageBytes(bytes);
+    if (!meta) {
+      throw new InvalidImageError(
+        'unsupported or corrupt image; supported formats: PNG, JPEG, WebP, GIF',
+      );
+    }
+    const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+    const assetId = AssetIdSchema.parse(`${hash}.${meta.ext}`);
+    const target = path.join(this.assetsDir, assetId);
+    if (!(await fileExists(target))) {
+      await atomicWriteFile(this.assetsDir, target, assetId, bytes);
+    }
+    return {
+      assetId,
+      mimeType: meta.mimeType,
+      width: meta.width,
+      height: meta.height,
+      sizeBytes: bytes.length,
+      url: assetUrl(assetId),
+    };
+  }
+
+  async read(assetId: string): Promise<{ bytes: Buffer; mimeType: ImageMimeType } | null> {
+    const parsed = AssetIdSchema.safeParse(assetId);
+    if (!parsed.success) return null;
+    try {
+      const bytes = await readFile(path.join(this.assetsDir, parsed.data));
+      return { bytes, mimeType: assetMimeType(parsed.data) };
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  }
+}
+
+async function atomicWriteFile(
+  dir: string,
+  target: string,
+  prefix: string,
+  data: string | Buffer,
+): Promise<void> {
+  const tempFile = path.join(dir, `.${prefix}.${nanoid(8)}.tmp`);
+  await mkdir(dir, { recursive: true });
+  try {
+    await writeFile(tempFile, data, { flush: true });
+    await rename(tempFile, target);
+  } catch (error) {
+    await rm(tempFile, { force: true });
+    throw error;
+  }
+}
+
+async function fileExists(target: string): Promise<boolean> {
+  try {
+    await access(target);
+    return true;
+  } catch (error) {
+    if (isNotFound(error)) return false;
+    throw error;
   }
 }
 

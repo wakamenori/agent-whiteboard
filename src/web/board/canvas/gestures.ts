@@ -15,7 +15,14 @@ import {
   type ConnectorEndpoint,
   type Point,
 } from '../../../shared';
-import { connectsWithin, adopt, expanded, hasPointEndpoint, resize } from './actions';
+import {
+  connectsWithin,
+  adopt,
+  expanded,
+  hasPointEndpoint,
+  resize,
+  type InsertableBoxType,
+} from './actions';
 import { bounds, connection, getBox, snapTarget, type Rect } from './geometry';
 import { resolveShortcut, type Shortcut, type ShortcutKeyEvent, type Tool } from './shortcuts';
 
@@ -156,7 +163,7 @@ export type PointerDownPlan =
       selectBox: boolean;
       gesture: Gesture;
     }
-  | { kind: 'insert'; boxType: BoxElement['type']; at: Point }
+  | { kind: 'insert'; boxType: InsertableBoxType; at: Point }
   | { kind: 'resize'; gesture: Gesture }
   | { kind: 'marquee'; clearSelection: boolean; gesture: Gesture }
   | { kind: 'selectionOnly'; nextSelection: string[] }
@@ -290,6 +297,7 @@ export function resolveGestureMovePlan(input: {
   action: Gesture;
   current: Point;
   zoom: number;
+  shiftKey?: boolean;
   hasActiveOverlay: boolean;
   locked?: ReadonlySet<string>;
   toWorld: (p: Point) => Point;
@@ -310,7 +318,9 @@ export function resolveGestureMovePlan(input: {
   if (action.type === 'resize') {
     return {
       kind: 'preview',
-      preview: { [action.box.id]: resize(action.box, action.corner, delta) },
+      preview: {
+        [action.box.id]: resize(action.box, action.corner, delta, Boolean(input.shiftKey)),
+      },
     };
   }
   if (action.type === 'move') {

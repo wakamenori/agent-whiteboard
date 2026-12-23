@@ -332,7 +332,7 @@ export function estimateLabelBlockHeight(labelNames: string[], availableWidth: n
 
 /** Outer size that fits `text` (the title, for a section) inside an element of `type`. */
 export function estimateElementSize(
-  type: BoxElement['type'],
+  type: Exclude<BoxElement['type'], 'image'>,
   text: RichText,
   options: EstimateSizeOptions = {},
 ): Size {

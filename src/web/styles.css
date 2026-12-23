@@ -746,6 +746,87 @@ dialog input {
 .text .content {
   padding: 4px;
 }
+.box.image {
+  background: white;
+  border-radius: 6px;
+  overflow: hidden;
+  padding: 0;
+  box-shadow:
+    0 1px 3px #22204014,
+    0 0 0 1px #181b3614;
+}
+.box.image img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.box.image.broken {
+  background: #f3f4f8;
+  border: 1px dashed #c7cbd8;
+  box-shadow: none;
+}
+.image-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 12px;
+  pointer-events: none;
+}
+.image-fallback span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drop-overlay {
+  position: absolute;
+  inset: 16px;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  border-radius: 18px;
+  border: 2px dashed var(--accent);
+  background: #6846e712;
+  pointer-events: none;
+}
+.drop-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 28px;
+  border-radius: 16px;
+  background: #ffffffeb;
+  border: 1px solid #d7cffb;
+  color: #4b2ec2;
+  font-weight: 600;
+  box-shadow: var(--panel-shadow);
+}
+.alt-popover form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 240px;
+}
+.alt-popover input {
+  height: 34px;
+  border-radius: 8px;
+  font-size: 13px;
+  padding: 0 10px;
+}
+.alt-popover button.primary {
+  height: 32px;
+  border-radius: 8px;
+  justify-content: center;
+}
 .editing:not(.editing-rich) .content {
   height: var(--inset);
 }

@@ -1,6 +1,12 @@
-import { getElement, isBox, routeBounds, type BoardElements, type Size } from '../../../shared';
+import {
+  elementPlainText,
+  getElement,
+  isBox,
+  routeBounds,
+  type BoardElements,
+  type Size,
+} from '../../../shared';
 import type { Session } from '../session';
-import { content } from './actions';
 import { bounds, center, connection, type Rect } from './geometry';
 import type { ShortcutKeyEvent } from './shortcuts';
 
@@ -71,7 +77,7 @@ export function findMatches(elements: BoardElements, query: string): string[] {
   if (!needle) return [];
   return Object.values(elements)
     .flatMap((element) => {
-      if (!normalize(content(element)).includes(needle)) return [];
+      if (!normalize(elementPlainText(element)).includes(needle)) return [];
       const rect = elementBounds(elements, element.id);
       return rect ? [{ id: element.id, rect }] : [];
     })

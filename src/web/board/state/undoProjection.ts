@@ -97,6 +97,7 @@ export function resolveSurvivingSectionId(
 function stripDefaultStyleFields(element: BoardElement): BoardElement {
   const copy: Record<string, unknown> = { ...element, sectionId: element.sectionId ?? null };
   if (element.type === 'connector' && !element.label) delete copy.label;
+  if (element.type === 'image' && !element.alt) delete copy.alt;
   if (element.type === 'shape') {
     if (element.fillStyle === 'solid') delete copy.fillStyle;
     if (element.borderStyle === 'solid') delete copy.borderStyle;
@@ -173,6 +174,7 @@ const SCALAR_NORMALIZERS: Record<string, (element: BoardElement) => unknown> = {
   sectionId: (el) => el.sectionId ?? null,
   waypoint: (el) => (el.type === 'connector' ? (el.waypoint ?? null) : undefined),
   label: (el) => (el.type === 'connector' ? (el.label ?? '') : undefined),
+  alt: (el) => (el.type === 'image' ? (el.alt ?? '') : undefined),
   borderColor: (el) => (el.type === 'shape' ? (el.borderColor ?? null) : undefined),
   fillStyle: (el) => (el.type === 'shape' ? (el.fillStyle ?? 'solid') : undefined),
   borderStyle: (el) => (el.type === 'shape' ? (el.borderStyle ?? 'solid') : undefined),

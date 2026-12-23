@@ -4,7 +4,14 @@ import { quickRequest } from './editor';
 import { CreationPreview, EditTools, Endpoints, SnapPorts } from './Previews';
 import { Navigator } from './Navigator';
 import { TidyControls } from './TidyControls';
-import { type AnchorSide, isCard, getElement, isBox, connectorBoxIds } from '../../../shared';
+import {
+  type AnchorSide,
+  IMAGE_MIME_TYPES,
+  isCard,
+  getElement,
+  isBox,
+  connectorBoxIds,
+} from '../../../shared';
 import { createLazyView } from '../../ui/LazyMount';
 import { CanvasItem } from './Elements';
 import { CanvasOverlays, SectionHeaders } from './Overlays';
@@ -27,20 +34,62 @@ function findBoxElement(surface: HTMLDivElement | undefined, id: string): HTMLEl
   return null;
 }
 
+function canvasCursor(state: CanvasState): string {
+  const gesture = state.gesture();
+  if (gesture?.type === 'pan') return 'grabbing';
+  if (gesture?.type === 'wire' && gesture.field === 'segment') {
+    return gesture.axis === 'x' ? 'ew-resize' : 'ns-resize';
+  }
+  if (state.space() || state.tool() === 'hand') return 'grab';
+  return state.tool() === 'select' ? 'default' : 'crosshair';
+}
+
+function onImageFilesSelected(
+  event: Event & { currentTarget: HTMLInputElement },
+  placeImages: CanvasState['placeImages'],
+) {
+  const files = Array.from(event.currentTarget.files ?? []);
+  event.currentTarget.value = '';
+  if (files.length) void placeImages(files);
+}
+
+function CanvasRichEditor(props: {
+  state: CanvasState;
+  board: CanvasProps['board'];
+  session: CanvasProps['session'];
+  view: () => ReturnType<CanvasProps['viewport']['view']>;
+  getBoxEl: (id: string) => HTMLElement | null;
+}) {
+  return (
+    <Show when={props.state.activeRichEdit()}>
+      {(active) => (
+        <RichTextEditor
+          surface="canvas"
+          onAdvance={(id) => props.state.continueFrom(id)}
+          editing={active}
+          session={props.session}
+          element={() => {
+            const el = getElement(props.board().elements, active().elementId);
+            return el && isBox(el) ? el : undefined;
+          }}
+          view={props.view}
+          getBoxEl={() => props.getBoxEl(active().elementId)}
+          previewHeight={props.state.richPreviewHeight}
+          onPreviewHeight={props.state.setRichPreviewHeight}
+        />
+      )}
+    </Show>
+  );
+}
+
 export function Canvas(props: CanvasProps) {
   const labels = createLabels(() => props.board());
   const state = createCanvasState(props);
-  const handlers = bindCanvasInteractions(props, state);
+  let fileInput: HTMLInputElement | undefined;
+  const openImagePicker = () => fileInput?.click();
+  const handlers = bindCanvasInteractions(props, state, openImagePicker);
   const view = () => props.viewport.view();
   const spacing = () => computeCanvasSpacing(view().zoom);
-  const cursor = () => {
-    const gesture = state.gesture();
-    if (gesture?.type === 'pan') return 'grabbing';
-    if (gesture?.type === 'wire' && gesture.field === 'segment')
-      return gesture.axis === 'x' ? 'ew-resize' : 'ns-resize';
-    if (state.space() || state.tool() === 'hand') return 'grab';
-    return state.tool() === 'select' ? 'default' : 'crosshair';
-  };
   const canManage = () =>
     !props.capture &&
     !state.wrap() &&
@@ -74,14 +123,21 @@ export function Canvas(props: CanvasProps) {
         aria-label="Whiteboard canvas"
         onPointerDown={handlers.down}
         onPointerMove={handlers.move}
-        onPointerLeave={() => state.setHoveredWire(undefined)}
+        onPointerLeave={() => {
+          handlers.pointerLeave();
+          state.setHoveredWire(undefined);
+        }}
         onPointerUp={handlers.up}
         onDblClick={handlers.edit}
         onPointerCancel={handlers.pointerCancel}
+        onDragEnter={handlers.dragEnter}
+        onDragOver={handlers.dragOver}
+        onDragLeave={handlers.dragLeave}
+        onDrop={handlers.drop}
         style={{
           'background-position': `${view().x}px ${view().y}px`,
           'background-size': `${spacing()}px ${spacing()}px`,
-          cursor: cursor(),
+          cursor: canvasCursor(state),
         }}
       >
         <div
@@ -130,6 +186,7 @@ export function Canvas(props: CanvasProps) {
           }
           marquee={state.marquee}
           showEmptyHint={() => !props.capture && !state.keys().length && state.tool() === 'select'}
+          showDropOverlay={() => !props.capture && handlers.draggingFiles()}
         />
         <Show when={!props.capture}>
           <SectionHeaders
@@ -140,34 +197,44 @@ export function Canvas(props: CanvasProps) {
             interactive={() => state.tool() === 'select' && !state.gesture() && !state.wire()}
             finish={state.finish}
           />
-        </Show>
-        <Show when={!props.capture ? state.activeRichEdit() : undefined}>
-          {(active) => (
-            <RichTextEditor
-              surface="canvas"
-              onAdvance={(id) => state.continueFrom(id)}
-              editing={active}
-              session={props.session}
-              element={() => {
-                const el = getElement(props.board().elements, active().elementId);
-                return el && isBox(el) ? el : undefined;
-              }}
-              view={view}
-              getBoxEl={() => findBoxElement(surfaceEl, active().elementId)}
-              previewHeight={state.richPreviewHeight}
-              onPreviewHeight={state.setRichPreviewHeight}
-            />
-          )}
+          <CanvasRichEditor
+            state={state}
+            board={props.board}
+            session={props.session}
+            view={view}
+            getBoxEl={(id) => findBoxElement(surfaceEl, id)}
+          />
         </Show>
       </div>
       <Show when={!props.capture}>
-        <CanvasControls {...props} state={state} canManage={canManage} />
+        <input
+          ref={(el) => {
+            fileInput = el;
+          }}
+          type="file"
+          accept={IMAGE_MIME_TYPES.join(',')}
+          multiple
+          hidden
+          onChange={(event) => onImageFilesSelected(event, state.placeImages)}
+        />
+        <CanvasControls
+          {...props}
+          state={state}
+          canManage={canManage}
+          pickImage={openImagePicker}
+        />
       </Show>
     </>
   );
 }
 
-function CanvasControls(props: CanvasProps & { state: CanvasState; canManage: () => boolean }) {
+function CanvasControls(
+  props: CanvasProps & {
+    state: CanvasState;
+    canManage: () => boolean;
+    pickImage: () => void;
+  },
+) {
   const { state, canManage } = props;
   const size = () => ({ width: innerWidth, height: innerHeight });
   const [screenSize, setScreenSize] = createSignal(size());
@@ -198,6 +265,10 @@ function CanvasControls(props: CanvasProps & { state: CanvasState; canManage: ()
         kind={state.kind()}
         setKind={state.setKind}
         layout={state.layout}
+        pickImage={props.pickImage}
+        pasteImage={() => {
+          void state.pasteFromClipboard();
+        }}
       />
       <Show when={canManage() && state.selectionRect()}>
         {(rect) => (
@@ -224,6 +295,11 @@ function CanvasControls(props: CanvasProps & { state: CanvasState; canManage: ()
       <Show when={state.tool() === 'connector'}>
         <div class="panel linking">
           {state.source() !== undefined ? 'Choose the target' : 'Drag from a card or empty space'}
+        </div>
+      </Show>
+      <Show when={state.uploading()}>
+        <div class="panel linking" role="status">
+          Uploading image…
         </div>
       </Show>
       <Show when={canManage() && state.selected().length >= 2}>

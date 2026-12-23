@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
+  elementPlainText,
   getElement,
   type BoardDocument,
   type BoardElement,
@@ -7,7 +8,6 @@ import {
   type Point,
 } from '../../../shared';
 import type { Session } from '../session';
-import { content } from './actions';
 import type { Rect } from './geometry';
 import {
   detectTidyGrid,
@@ -88,7 +88,7 @@ function createTidy(props: TidyControlsProps) {
 
   function reportLocked(id: string) {
     const element = getElement(props.board().elements, id);
-    const name = element ? content(element) || element.type : id;
+    const name = element ? elementPlainText(element) || element.type : id;
     report(`Unlock “${name}” to change this layout.`, true);
   }
 
@@ -266,7 +266,7 @@ function CellHandles(props: {
         };
         const name = () => {
           const element = getElement(props.board().elements, id);
-          const text = (element ? content(element) : '').trim().slice(0, 40) || id;
+          const text = (element ? elementPlainText(element) : '').trim().slice(0, 40) || id;
           return `Move “${text}”, position ${index() + 1} of ${props.guides.cells.length}`;
         };
         return (
