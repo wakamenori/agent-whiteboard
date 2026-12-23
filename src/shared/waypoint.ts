@@ -63,6 +63,25 @@ function keepOutside(target: number, current: number, anchor: number) {
   return (target - anchor) * sign < limit ? anchor + sign * limit : target;
 }
 
+function encodeSegments(route: EdgeRoute, index: number, firstAxis: Axis) {
+  const values: number[] = [];
+  const last = route.points.length - 2;
+  let valueIndex = -1;
+  let movedIndex = index;
+  for (let i = 1; i <= last; i++) {
+    const segment = segmentAt(route, i);
+    if (!segment) return;
+    // A reversal hides a zero-length perpendicular segment in the simplified route.
+    if (segment.axis !== axisAt(firstAxis, values.length)) {
+      values.push(segment.a[segment.along]);
+      if (i === index) movedIndex++;
+    }
+    if (i === index) valueIndex = values.length;
+    if (i < last) values.push(segment.a[segment.axis]);
+  }
+  return { values, valueIndex, movedIndex };
+}
+
 export function moveElbowSegment(route: EdgeRoute, index: number, delta: number) {
   const segment = segmentAt(route, index);
   const first = segmentAt(route, 0);
@@ -70,26 +89,25 @@ export function moveElbowSegment(route: EdgeRoute, index: number, delta: number)
 
   const { a, b, axis, along } = segment;
   const last = route.points.length - 2;
-  const waypoint = {
-    axis: first.along,
-    values: route.points.slice(1, -2).map((point, i) => point[axisAt(first.along, i)]),
-  };
-  const { values } = waypoint;
+  const encoded = encodeSegments(route, index, first.along);
+  if (!encoded) return;
+  const { values, valueIndex, movedIndex } = encoded;
+  const waypoint = { axis: first.along, values };
   let target = a[axis] + delta;
 
   if (index > 0 && index < last) {
-    if (index === 1) target = keepOutside(target, a[axis], route.start[axis]);
-    if (index === last - 1) target = keepOutside(target, a[axis], route.end[axis]);
+    if (valueIndex === 0) target = keepOutside(target, a[axis], route.start[axis]);
+    if (valueIndex === values.length - 1) target = keepOutside(target, a[axis], route.end[axis]);
     if (target === a[axis]) return;
-    values[index - 1] = target;
-    return { waypoint, movedIndex: index };
+    values[valueIndex] = target;
+  } else {
+    const span = b[along] - a[along];
+    const stub = Math.sign(span) * Math.min(ELBOW_STUB, Math.abs(span) / 4);
+    if (index === 0) values.unshift(a[along] + stub, target);
+    else values.push(target);
+    if (index === last) values.push(b[along] - stub);
   }
 
-  const span = b[along] - a[along];
-  const stub = Math.sign(span) * Math.min(ELBOW_STUB, Math.abs(span) / 4);
-  if (index === 0) values.unshift(a[along] + stub, target);
-  else values.push(target);
-  if (index === last) values.push(b[along] - stub);
   if (values.length > MAX_ELBOW_SEGMENTS) return;
-  return { waypoint, movedIndex: index === 0 ? 2 : index };
+  return { waypoint, movedIndex: index === 0 ? 2 : movedIndex };
 }
