@@ -14,8 +14,7 @@ import {
 } from '../../src/shared';
 
 function expectOrthogonalPolyline(route: EdgeRoute | undefined) {
-  expect(route?.kind).toBe('polyline');
-  if (route?.kind !== 'polyline') return;
+  if (!route) throw Error('missing route');
   expect(route.points.length).toBeGreaterThanOrEqual(2);
   for (let i = 0; i < route.points.length - 1; i++) {
     const a = route.points[i]!;
@@ -85,7 +84,7 @@ describe('shared geometry', () => {
       type: 'connector',
       start: { kind: 'box', id: 'a' },
       end: { kind: 'point', x: 250, y: 120 },
-      routing: 'curved',
+      routing: 'elbow',
       strokeStyle: 'solid',
       strokeWidth: 'thin',
       startHead: 'none',
@@ -107,7 +106,6 @@ describe('shared geometry', () => {
   it('computes routes for box-to-box, hybrid, and point-to-point connectors', () => {
     const freeRoute = connectorRoute(elements, elements.free as ConnectorElement);
     expect(freeRoute).toBeDefined();
-    expect(freeRoute?.kind).toBe('polyline');
     expect(freeRoute?.start).toEqual({ x: 50, y: 200 });
     expect(freeRoute?.end).toEqual({ x: 450, y: 200 });
     expect(freeRoute?.mid).toEqual({ x: 250, y: 200 });
@@ -115,7 +113,7 @@ describe('shared geometry', () => {
 
     const hybridRoute = connectorRoute(elements, elements.hybrid as ConnectorElement);
     expect(hybridRoute).toBeDefined();
-    expect(hybridRoute?.kind).toBe('bezier');
+    expectOrthogonalPolyline(hybridRoute);
     expect(hybridRoute?.end).toEqual({ x: 250, y: 120 });
 
     const dangling = makeEdge({ id: 'dangling', start: { kind: 'box', id: 'missing' } });
@@ -129,28 +127,21 @@ describe('shared geometry', () => {
       end: { kind: 'box', id: 'c', side: 'left' },
     });
     const route = connectorRoute(elements, edge);
-    expect(route?.kind).toBe('polyline');
     expect(route?.start).toEqual({ x: 50, y: 0 });
     expect(route?.end).toEqual({ x: 300, y: 190 });
     expect(route?.path).toBe('M50,0 L300,190');
     expect(route?.mid).toEqual({ x: 175, y: 95 });
   });
 
-  it('arches same-side curved connectors cleanly above both boxes', () => {
+  it('rounds only the corners and limits the radius to half a short segment', () => {
     const edge = makeEdge({
-      routing: 'curved',
-      start: { kind: 'box', id: 'a', side: 'top' },
-      end: { kind: 'box', id: 'b', side: 'top' },
+      routing: 'elbow',
+      start: { kind: 'point', x: 0, y: 0 },
+      end: { kind: 'point', x: 100, y: 10 },
     });
     const route = connectorRoute(elements, edge);
-    expect(route?.kind).toBe('bezier');
-    if (route?.kind !== 'bezier') return;
-    expect(route.start).toEqual({ x: 50, y: 0 });
-    expect(route.end).toEqual({ x: 350, y: 0 });
-    expect(route.c1.y).toBeLessThan(-24);
-    expect(route.c2.y).toBeLessThan(-24);
-    expect(route.mid.y).toBeLessThan(-24);
-    expect(routeBounds(route).y).toBeLessThan(-24);
+    expect(route?.path).toBe('M0,0 L45,0 Q50,0 50,5 L50,5 Q50,10 55,10 L100,10');
+    expect(route && routeBounds(route)).toEqual({ x: 0, y: 0, width: 100, height: 10 });
   });
 
   it('routes elbow connectors orthogonally for opposite, perpendicular, same-side, and free-point endpoints', () => {
@@ -164,7 +155,7 @@ describe('shared geometry', () => {
       }),
     );
     expectOrthogonalPolyline(aligned);
-    expect(aligned?.kind === 'polyline' && aligned.points).toEqual([
+    expect(aligned?.points).toEqual([
       { x: 100, y: 30 },
       { x: 300, y: 30 },
     ]);
@@ -179,7 +170,7 @@ describe('shared geometry', () => {
       }),
     );
     expectOrthogonalPolyline(zBend);
-    expect(zBend?.kind === 'polyline' && zBend.points.length).toBe(4);
+    expect(zBend?.points.length).toBe(4);
 
     // Opposite behind -> wrap-around exiting right and entering left
     const behind = connectorRoute(
@@ -191,7 +182,7 @@ describe('shared geometry', () => {
       }),
     );
     expectOrthogonalPolyline(behind);
-    expect(behind?.kind === 'polyline' && behind.points[1]!.x).toBeGreaterThanOrEqual(424);
+    expect(behind?.points[1]!.x).toBeGreaterThanOrEqual(424);
 
     // Perpendicular forward -> clean L-bend
     const lBend = connectorRoute(
@@ -203,7 +194,7 @@ describe('shared geometry', () => {
       }),
     );
     expectOrthogonalPolyline(lBend);
-    expect(lBend?.kind === 'polyline' && lBend.points).toEqual([
+    expect(lBend?.points).toEqual([
       { x: 100, y: 30 },
       { x: 350, y: 30 },
       { x: 350, y: 160 },
@@ -219,7 +210,7 @@ describe('shared geometry', () => {
       }),
     );
     expectOrthogonalPolyline(perpBehind);
-    expect(perpBehind?.kind === 'polyline' && perpBehind.points[1]!.x).toBeGreaterThanOrEqual(424);
+    expect(perpBehind?.points[1]!.x).toBeGreaterThanOrEqual(424);
 
     // Same-side top->top U-loop above both boxes
     const topLoopEdge = makeEdge({
@@ -229,7 +220,7 @@ describe('shared geometry', () => {
     });
     const topLoop = connectorRoute(elements, topLoopEdge);
     expectOrthogonalPolyline(topLoop);
-    expect(topLoop?.kind === 'polyline' && topLoop.points).toEqual([
+    expect(topLoop?.points).toEqual([
       { x: 50, y: 0 },
       { x: 50, y: -24 },
       { x: 350, y: -24 },
@@ -248,7 +239,7 @@ describe('shared geometry', () => {
       }),
     );
     expectOrthogonalPolyline(bottomLoop);
-    expect(bottomLoop?.kind === 'polyline' && bottomLoop.points[1]!.y).toBe(84);
+    expect(bottomLoop?.points[1]!.y).toBe(84);
 
     // Free-point elbow
     const freeElbow = connectorRoute(

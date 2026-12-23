@@ -1,4 +1,5 @@
 import { nanoid } from 'nanoid';
+import { defaultConnectorRouting } from './geometry';
 import {
   CARD_ONLY_FIELDS,
   LABEL_EDIT_FIELDS,
@@ -110,7 +111,7 @@ function createConnector(elements: BoardElements, id: string, input: ConnectorIn
     start: input.start,
     end: input.end,
     ...(input.waypoint ? { waypoint: input.waypoint } : {}),
-    routing: input.routing ?? 'curved',
+    routing: input.routing ?? defaultConnectorRouting(input.start, input.end),
     strokeStyle: input.strokeStyle ?? 'solid',
     strokeWidth: input.strokeWidth ?? 'thin',
     label: input.label,

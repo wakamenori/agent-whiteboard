@@ -55,7 +55,7 @@ describe('search results', () => {
     expect(findMatches(dangling, '審査待ち')).toEqual([]);
   });
 
-  it('gives a connector-only result the bounds of its curve', () => {
+  it('gives a connector-only result the bounds of its path', () => {
     const rect = elementBounds(board, 'ab');
     expect(rect).toBeDefined();
     expect(rect?.x).toBeLessThanOrEqual(100);

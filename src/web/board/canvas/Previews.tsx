@@ -1,6 +1,8 @@
+import { arrowStep } from './shortcuts';
+import { segmentHandles } from './segments';
 import { QuickPreview } from './QuickPreview';
 import { For, Show, createMemo } from 'solid-js';
-import { sides, startWire, stepHandle, bendPosition } from './connector';
+import { sides, startWire, stepHandle, wireUpdate, bendPosition } from './connector';
 import {
   portPoint,
   getElement,
@@ -180,26 +182,34 @@ export function SnapPorts(props: WireProps) {
 }
 function handleKey(event: KeyboardEvent, props: WireProps) {
   if (!(event.currentTarget instanceof HTMLElement) || event.isComposing) return;
+  const step = arrowStep(event);
+  if (!step) return;
   const { wire, endpoint } = event.currentTarget.dataset;
   const elements = props.state.visible();
   const edit = startWire(elements, wire, endpoint);
   if (!edit) return;
-  const direction = {
-    ArrowLeft: 'left',
-    ArrowRight: 'right',
-    ArrowDown: 'bottom',
-    ArrowUp: 'top',
-  } as const;
-  const key = event.key;
-  if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'ArrowUp' && key !== 'ArrowDown')
-    return;
   event.stopPropagation();
   event.preventDefault();
-  const side = direction[key],
-    distance = (event.shiftKey ? 10 : 1) / props.viewport.view().zoom;
-  const op = stepHandle(elements, edit, side, distance);
-  if (op) props.state.commit([op]);
+  const draft = stepHandle(edit, step.side, step.distance / props.viewport.view().zoom);
+  const op = wireUpdate(elements, { ...edit, draft });
+  const surface = event.currentTarget.parentElement;
+  const index = draft?.movedIndex;
+  if (!op || !props.state.commit([op])) return;
+  if (index !== undefined && surface)
+    queueMicrotask(() => focusSegment(surface, edit.line.id, index));
 }
+
+function focusSegment(surface: HTMLElement, wire: string, index: number) {
+  const handles = surface.querySelectorAll<HTMLButtonElement>(
+    `.segment-handle[data-wire="${CSS.escape(wire)}"]`,
+  );
+  const next =
+    handles.length === 1
+      ? handles[0]
+      : Array.from(handles).find((h) => h.dataset.endpoint === 'segment-' + index);
+  next?.focus({ preventScroll: true });
+}
+
 export function Endpoints(props: WireProps) {
   const s = props.state;
   const active = createMemo(() => {
@@ -218,7 +228,16 @@ export function Endpoints(props: WireProps) {
       {(line) => {
         const selected = () => s.selected()[0]?.id === line().item.id && s.selected().length === 1;
         const pos = (p: Point) => handlePosition(props.viewport.screen(p));
-        const bend = () => bendPosition(line().item, line().route);
+        const handles = createMemo(() => {
+          const { item, route } = line();
+          if (!selected() || item.routing !== 'elbow') return [];
+          return segmentHandles(
+            route,
+            props.viewport.view().zoom,
+            item.label,
+            s.labelPositions()[item.id],
+          );
+        });
         return (
           <>
             <For each={['start', 'end'] as const}>
@@ -234,7 +253,28 @@ export function Endpoints(props: WireProps) {
                 />
               )}
             </For>
-            <Show when={selected()}>
+            <For each={handles()} keyed={(handle) => handle.index}>
+              {(handle) => {
+                const hint = () =>
+                  handle().vertical ? 'Move segment left or right' : 'Move segment up or down';
+                return (
+                  <button
+                    class={['segment-handle', { vertical: handle().vertical }]}
+                    onKeyDown={(event) => handleKey(event, props)}
+                    data-wire={line().item.id}
+                    data-endpoint={'segment-' + handle().index}
+                    title={hint()}
+                    aria-label={hint()}
+                    style={{
+                      ...pos(handle().point),
+                      '--length': handle().length + 'px',
+                      '--offset': handle().offset + 'px',
+                    }}
+                  />
+                );
+              }}
+            </For>
+            <Show when={selected() && line().item.routing !== 'elbow'}>
               <button
                 class="endpoint bend"
                 onKeyDown={(event) => handleKey(event, props)}
@@ -242,7 +282,7 @@ export function Endpoints(props: WireProps) {
                 data-endpoint="waypoint"
                 title="Drag to bend the connector"
                 aria-label="Move bend"
-                style={pos(bend())}
+                style={pos(bendPosition(line().item, line().route))}
               />
             </Show>
           </>

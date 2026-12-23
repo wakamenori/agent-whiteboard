@@ -54,7 +54,11 @@ export const ColorTokenSchema = z.enum(COLOR_TOKENS);
 export const ShapeKindSchema = z.enum(['rectangle', 'rounded', 'ellipse', 'diamond']);
 export const FontSizeSchema = z.enum(['sm', 'md', 'lg', 'xl']);
 export const AnchorSideSchema = z.enum(['top', 'right', 'bottom', 'left']);
-export const ConnectorRoutingSchema = z.enum(['curved', 'elbow', 'straight']);
+export const ConnectorRoutingSchema = z.enum(['elbow', 'straight']);
+export const ConnectorRoutingInputSchema = z.union([
+  ConnectorRoutingSchema,
+  z.literal('curved').transform(() => 'elbow' as const),
+]);
 export const StrokeStyleSchema = z.enum(['solid', 'dashed', 'dotted']);
 /** Named stroke widths. A connector may also store a number of board pixels; see `StrokeWidthValueSchema`. */
 export const StrokeWidthSchema = z.enum(['thin', 'thick']);
@@ -88,8 +92,15 @@ export const ConnectorEndpointSchema = z.discriminatedUnion('kind', [
   PointConnectorEndpointSchema,
 ]);
 
-/** A board point the connector's route passes through. */
-export const ConnectorWaypointSchema = z.strictObject({ x: coordinate, y: coordinate });
+export const MAX_ELBOW_SEGMENTS = 64;
+export const ConnectorWaypointSchema = z.union([
+  z.strictObject({ x: coordinate, y: coordinate }),
+  z.strictObject({
+    axis: z.enum(['x', 'y']),
+    values: z.array(coordinate).min(1).max(MAX_ELBOW_SEGMENTS),
+  }),
+]);
+export type ConnectorWaypoint = z.infer<typeof ConnectorWaypointSchema>;
 
 export const PropertyTypeSchema = z.enum(['text', 'number']);
 /** A column the user defines for the cards of one board. */
@@ -173,7 +184,7 @@ export const ConnectorElementSchema = z.object({
   start: ConnectorEndpointSchema,
   end: ConnectorEndpointSchema,
   waypoint: ConnectorWaypointSchema.optional(),
-  routing: ConnectorRoutingSchema,
+  routing: ConnectorRoutingInputSchema,
   strokeStyle: StrokeStyleSchema,
   strokeWidth: StrokeWidthValueSchema,
   label,

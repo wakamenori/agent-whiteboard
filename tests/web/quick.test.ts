@@ -191,6 +191,7 @@ describe('planQuick', () => {
     expect(committed.next).toEqual(result.box);
     expect(committed.line).toMatchObject({
       type: 'connector',
+      routing: 'elbow',
       start: { kind: 'box', id: 'a', side },
       end: { kind: 'box', id: 'next' },
     });

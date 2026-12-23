@@ -15,13 +15,13 @@ import {
 } from '../../src/web/drawing/palette';
 
 describe('resolveEdgeLabelPositions', () => {
-  it('keeps an unobstructed connector label at the curve midpoint', () => {
+  it('keeps an unobstructed connector label at the path midpoint', () => {
     const c1: ConnectorElement = {
       id: 'c1',
       type: 'connector',
       start: { kind: 'box', id: 'a' },
       end: { kind: 'box', id: 'b' },
-      routing: 'curved',
+      routing: 'elbow',
       strokeStyle: 'solid',
       strokeWidth: 'thin',
       label: '通常ラベル',
@@ -132,7 +132,7 @@ describe('resolveEdgeLabelPositions', () => {
         type: 'connector',
         start: { kind: 'box', id: 'tl' },
         end: { kind: 'box', id: 'br' },
-        routing: 'curved',
+        routing: 'elbow',
         strokeStyle: 'solid',
         strokeWidth: 'thin',
         label: '確認時間を圧縮',
@@ -147,7 +147,7 @@ describe('resolveEdgeLabelPositions', () => {
         type: 'connector',
         start: { kind: 'box', id: 'bl' },
         end: { kind: 'box', id: 'tr' },
-        routing: 'curved',
+        routing: 'elbow',
         strokeStyle: 'solid',
         strokeWidth: 'thin',
         label: '素通り63.4%も保護',
@@ -166,12 +166,12 @@ describe('resolveEdgeLabelPositions', () => {
     expect(positions).toMatchInlineSnapshot(`
       {
         "c1": {
-          "x": 250.81856,
-          "y": 81.73696000000001,
+          "x": 332,
+          "y": 318,
         },
         "c2": {
-          "x": 250.81856,
-          "y": 242.26304,
+          "x": 332,
+          "y": 6,
         },
       }
     `);
@@ -210,7 +210,7 @@ describe('resolveEdgeLabelPositions', () => {
         type: 'connector',
         start: { kind: 'box', id: 'a' },
         end: { kind: 'box', id: 'b' },
-        routing: 'curved',
+        routing: 'elbow',
         strokeStyle: 'solid',
         strokeWidth: 'thin',
         label: 'リクエスト',
@@ -225,7 +225,7 @@ describe('resolveEdgeLabelPositions', () => {
         type: 'connector',
         start: { kind: 'box', id: 'b' },
         end: { kind: 'box', id: 'a' },
-        routing: 'curved',
+        routing: 'elbow',
         strokeStyle: 'solid',
         strokeWidth: 'thin',
         label: 'レスポンス',
@@ -260,7 +260,7 @@ describe('resolveEdgeLabelPositions', () => {
       type: 'connector',
       start: { kind: 'box', id: 'a' },
       end: { kind: 'box', id: 'b' },
-      routing: 'curved',
+      routing: 'elbow',
       strokeStyle: 'solid',
       strokeWidth: 'thin',
       label: '遷移',

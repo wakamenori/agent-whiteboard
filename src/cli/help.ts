@@ -33,6 +33,8 @@ Elements for "upsert":
   {"type":"section","title":"..."}
   {"type":"connector","start":{"kind":"box","id":"a","side":"${AnchorSideSchema.options.join('|')}","offset":0.5}|{"kind":"point","x":0,"y":0},"end":{...},"waypoint":{"x":100,"y":50},"routing":"${ConnectorRoutingSchema.options.join('|')}","strokeStyle":"${StrokeStyleSchema.options.join('|')}","strokeWidth":"${StrokeWidthSchema.options.join('|')}"|1..8,"label":"...","startHead":"${ConnectorHeadSchema.options.join('|')}","endHead":"${ConnectorHeadSchema.options.join('|')}"}
   Box endpoints accept offset (0..1) only with side, measured from the left or top.
+  For elbow routing, waypoint can also be {"axis":"x","values":[100,50]}.
+  Values position successive interior segments, alternating x (vertical) and y (horizontal), starting on axis.
   Set waypoint, borderColor or sectionId to null to clear that field.
   Optional on all:               id, color, sectionId, zIndex
   Optional on all but connector: x, y, width, height

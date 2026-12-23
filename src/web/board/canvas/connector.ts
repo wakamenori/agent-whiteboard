@@ -1,5 +1,8 @@
 import {
   connectorRoute,
+  moveElbowSegment,
+  sameWaypoint,
+  segmentAt,
   getBox,
   getElement,
   portPoint,
@@ -11,6 +14,7 @@ import {
   type BoxElement,
   type ConnectorElement,
   type ConnectorEndpoint,
+  type ConnectorWaypoint,
   type EdgeRoute,
   type Point,
   type Port,
@@ -22,30 +26,44 @@ import { snapDistance, snapTarget } from './geometry';
 export const sides = ['top', 'right', 'bottom', 'left'] as const satisfies readonly AnchorSide[];
 export type Snap = { box: BoxElement; port: Port };
 type End = 'start' | 'end';
-type WirePatch = Partial<Pick<ConnectorElement, 'start' | 'end' | 'waypoint'>>;
+type WireDraft = {
+  patch: Pick<ConnectorElement, 'start' | 'end'> | { waypoint: ConnectorWaypoint };
+  snap?: Snap;
+  movedIndex?: number;
+};
 export type WireEdit = {
   type: 'wire';
   line: ConnectorElement;
-  field: End | 'waypoint';
   route: EdgeRoute;
-  draft?: { patch: WirePatch; snap?: Snap };
-};
+  draft?: WireDraft;
+} & (
+  | { field: End | 'waypoint' }
+  | { field: 'segment'; index: number; axis: 'x' | 'y'; origin: number }
+);
 
 const SNAP_RADIUS = 32;
 const RELEASE_RADIUS = 42;
 const SWITCH_MARGIN = 6;
-const isField = (field?: string): field is WireEdit['field'] =>
-  field === 'start' || field === 'end' || field === 'waypoint';
 
 export function startWire(
   elements: BoardElements,
   id?: string,
   field?: string,
+  grab?: Point,
 ): WireEdit | undefined {
   const line = id ? getElement(elements, id) : undefined;
-  if (line?.type !== 'connector' || !isField(field)) return;
+  if (line?.type !== 'connector') return;
   const route = connectorRoute(elements, line);
-  return route ? { type: 'wire', field, line, route } : undefined;
+  if (!route) return;
+  if (field === 'start' || field === 'end' || (field === 'waypoint' && line.routing === 'straight'))
+    return { type: 'wire', field, line, route };
+  if (line.routing !== 'elbow') return;
+  const match = /^segment-(\d+)$/.exec(field ?? '');
+  if (!match) return;
+  const segment = segmentAt(route, Number(match[1]));
+  if (!segment) return;
+  const { axis, index, a } = segment;
+  return { type: 'wire', field: 'segment', line, route, index, axis, origin: (grab ?? a)[axis] };
 }
 
 function portOnSide(box: BoxElement, p: Point, side: AnchorSide, zoom: number, previous?: Port) {
@@ -98,8 +116,7 @@ function boxEnd(id: string, port: Port): ConnectorEndpoint {
   return port.offset === 0.5 ? { kind: 'box', id, side: port.side } : { kind: 'box', id, ...port };
 }
 
-function sameEnd(a?: ConnectorEndpoint, b?: ConnectorEndpoint): boolean {
-  if (!a || !b) return a === b;
+function sameEnd(a: ConnectorEndpoint, b: ConnectorEndpoint): boolean {
   if (a.kind === 'point') return b.kind === 'point' && a.x === b.x && a.y === b.y;
   return (
     b.kind === 'box' &&
@@ -108,9 +125,6 @@ function sameEnd(a?: ConnectorEndpoint, b?: ConnectorEndpoint): boolean {
     (a.offset ?? 0.5) === (b.offset ?? 0.5)
   );
 }
-
-const samePoint = (a?: Point | null, b?: Point | null) =>
-  a && b ? a.x === b.x && a.y === b.y : !a === !b;
 
 function pinned(edit: WireEdit, end: End): ConnectorEndpoint {
   const endpoint = edit.line[end];
@@ -137,7 +151,9 @@ export function currentWire(elements: BoardElements, edit: WireEdit): ConnectorE
     live?.type !== 'connector' ||
     !sameEnd(live.start, line.start) ||
     !sameEnd(live.end, line.end) ||
-    !samePoint(live.waypoint, line.waypoint) ||
+    !sameWaypoint(live.waypoint, line.waypoint) ||
+    live.routing !== line.routing ||
+    (edit.field === 'segment' && connectorRoute(elements, live)?.path !== edit.route.path) ||
     (snap && !sameBox(elements, snap.box))
   )
     return;
@@ -152,6 +168,12 @@ function endpointDraft(edit: WireEdit, end: End, endpoint: ConnectorEndpoint, sn
   return { patch, snap };
 }
 
+function segmentDraft(edit: Extract<WireEdit, { field: 'segment' }>, delta: number) {
+  const move = moveElbowSegment(edit.route, edit.index, delta);
+  if (!move) return;
+  return { patch: { waypoint: move.waypoint }, movedIndex: move.movedIndex };
+}
+
 export function moveWire(
   elements: BoardElements,
   edit: WireEdit,
@@ -159,6 +181,7 @@ export function moveWire(
   zoom: number,
 ): WireEdit['draft'] {
   const { field, line } = edit;
+  if (field === 'segment') return segmentDraft(edit, p[edit.axis] - edit.origin);
   if (field === 'waypoint') return { patch: { waypoint: { x: p.x, y: p.y } } };
   const other = line[field === 'start' ? 'end' : 'start'];
   const fixed = other.kind === 'box' ? other.id : null;
@@ -172,47 +195,36 @@ export function moveWire(
 }
 
 export function bendPosition(line: ConnectorElement, route: EdgeRoute): Point {
-  return line.waypoint ?? routePointAndTangent(route, line.label ? 0.32 : 0.5).point;
+  if (line.waypoint && 'x' in line.waypoint) return line.waypoint;
+  return routePointAndTangent(route, line.label ? 0.32 : 0.5).point;
 }
 
-export function stepHandle(
-  elements: BoardElements,
-  edit: WireEdit,
-  side: AnchorSide,
-  distance: number,
-) {
+export function stepHandle(edit: WireEdit, side: AnchorSide, distance: number): WireEdit['draft'] {
   const { field, route, line } = edit;
   const n = SIDE_NORMALS[side];
   const delta = (p: Point) => ({ x: p.x + n.x * distance, y: p.y + n.y * distance });
-  if (field === 'waypoint')
-    return wireUpdate(elements, {
-      ...edit,
-      draft: { patch: { waypoint: delta(bendPosition(line, route)) } },
-    });
+  if (field === 'segment') return segmentDraft(edit, n[edit.axis] * distance);
+  if (field === 'waypoint') return { patch: { waypoint: delta(bendPosition(line, route)) } };
   const endpoint = line[field];
   const next: ConnectorEndpoint =
     endpoint.kind === 'box'
       ? boxEnd(endpoint.id, { side, offset: 0.5 })
-      : { kind: 'point', ...delta(field === 'start' ? route.start : route.end) };
-  return wireUpdate(elements, { ...edit, draft: endpointDraft(edit, field, next) });
+      : { kind: 'point', ...delta(endpoint) };
+  return endpointDraft(edit, field, next);
 }
 
 export function wireUpdate(elements: BoardElements, edit: WireEdit) {
   const live = currentWire(elements, edit);
-  const draft = edit.draft;
-  if (!live || !draft) return;
-  const unchanged =
-    edit.field === 'waypoint'
-      ? samePoint(live.waypoint, draft.patch.waypoint)
-      : sameEnd(pinned(edit, edit.field), draft.patch[edit.field]);
-  if (unchanged) return;
-  const patch = draft.patch;
-  if (patch.start && patch.end) {
-    const sectionId = resolveConnectorSectionId(elements, patch.start, patch.end);
-    if (sectionId !== (live.sectionId ?? null))
-      return { op: 'update' as const, id: live.id, patch: { ...patch, sectionId } };
-  }
-  return { op: 'update' as const, id: live.id, patch };
+  const patch = edit.draft?.patch;
+  if (!live || !patch) return;
+  const update = { op: 'update' as const, id: live.id, patch };
+  if ('waypoint' in patch) return sameWaypoint(live.waypoint, patch.waypoint) ? undefined : update;
+  if (sameEnd(pinned(edit, 'start'), patch.start) && sameEnd(pinned(edit, 'end'), patch.end))
+    return;
+  const sectionId = resolveConnectorSectionId(elements, patch.start, patch.end);
+  return sectionId === (live.sectionId ?? null)
+    ? update
+    : { ...update, patch: { ...patch, sectionId } };
 }
 
 export function linePanel(

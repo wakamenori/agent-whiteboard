@@ -188,7 +188,7 @@ describe('scripts/migrate-v1-to-v2.mjs', () => {
       type: 'connector',
       start: { kind: 'box', id: 's1' },
       end: { kind: 'box', id: 'n1' },
-      routing: 'curved',
+      routing: 'elbow',
       strokeStyle: 'solid',
       strokeWidth: 'thin',
       startHead: 'none',
@@ -245,7 +245,7 @@ describe('scripts/migrate-v1-to-v2.mjs', () => {
     expect({ code: res.code, stderr: res.stderr }).toEqual({ code: 0, stderr: '' });
     const migratedRaw = await readFile(boardPath, 'utf8');
     const migrated = BoardDocumentSchema.parse(JSON.parse(migratedRaw));
-    const common = { routing: 'curved', color: 'gray', sectionId: null, zIndex: 10 };
+    const common = { routing: 'elbow', color: 'gray', sectionId: null, zIndex: 10 };
     expect(migrated.elements.pinned).toEqual({
       ...common,
       id: 'pinned',

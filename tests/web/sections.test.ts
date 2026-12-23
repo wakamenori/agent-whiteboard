@@ -226,7 +226,7 @@ describe('section contents', () => {
           type: 'connector',
           start: { kind: 'box', id: 'outside' },
           end: { kind: 'point', x: 180, y: 180 },
-          routing: 'curved',
+          routing: 'elbow',
           sectionId: null,
         },
       },

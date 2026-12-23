@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   applyOperations,
   BoardDocumentSchema,
+  connectorRoute,
+  moveElbowSegment,
+  MAX_ELBOW_SEGMENTS,
   BoardOperationError,
   BoardOperationSchema,
   type BoardDocument,
@@ -28,6 +31,32 @@ function stores(fields: object): boolean {
   const elements = { ...board.elements, l: { ...board.elements.l, ...fields } };
   return BoardDocumentSchema.safeParse({ ...board, elements }).success;
 }
+
+describe('connector routing', () => {
+  it('reads legacy curves as rounded elbows without losing attachments or styling', () => {
+    const board = base();
+    const legacy = { ...line(board), routing: 'curved', label: 'old', waypoint: { x: 15, y: 32 } };
+    const loaded = BoardDocumentSchema.parse({
+      ...board,
+      elements: { ...board.elements, l: legacy },
+    });
+    expect(line(loaded)).toEqual({ ...legacy, routing: 'elbow' });
+    expect(line(patch(board, { routing: 'curved' })).routing).toBe('elbow');
+    expect(line(apply(board, connector('l', 'a', 'b', { routing: 'curved' }))).routing).toBe(
+      'elbow',
+    );
+    expect(accepts({ routing: 'invalid' })).toBe(false);
+  });
+
+  it('defaults attached connectors to elbow and unattached connectors to straight', () => {
+    const start = { kind: 'point', x: 1, y: 2 };
+    const end = { kind: 'point', x: 33, y: 20 };
+    for (const extra of [{}, { start }, { end }, { start, end }]) {
+      const board = boardWith(sticky('a'), sticky('b'), connector('l', 'a', 'b', extra));
+      expect(line(board).routing).toBe('start' in extra && 'end' in extra ? 'straight' : 'elbow');
+    }
+  });
+});
 
 describe('connector endpoints', () => {
   it('pins an end along a side, then moves and resets the pin', () => {
@@ -80,7 +109,16 @@ describe('connector waypoint', () => {
   });
 
   it('rejects malformed waypoints, a stored null, and a waypoint on a box', () => {
-    const waypoints = [{ x: 1 }, { x: 1, y: 2, hover: true }, { x: '1', y: 2 }];
+    const waypoints = [
+      { x: 1 },
+      { x: 1, y: 2, hover: true },
+      { x: '1', y: 2 },
+      { axis: 'z', values: [4] },
+      { axis: 'x', values: [] },
+      { axis: 'y', values: [1, Infinity] },
+      { axis: 'x', values: [1], x: 1, y: 2 },
+      { axis: 'x', values: Array.from({ length: MAX_ELBOW_SEGMENTS + 1 }, () => 1) },
+    ];
     expect(waypoints.filter((waypoint) => accepts({ waypoint }) || stores({ waypoint }))).toEqual(
       [],
     );
@@ -117,5 +155,93 @@ describe('connector stroke', () => {
       { strokeStyle: null },
     ];
     expect(invalid.filter((fields) => accepts(fields) || stores(fields))).toEqual([]);
+  });
+});
+
+describe('manual elbow routing', () => {
+  function connect(y: number, start = 'right', end = 'left') {
+    return boardWith(
+      sticky('a', { x: 0, y: 0, width: 120, height: 100 }),
+      sticky('b', { x: 400, y, width: 120, height: 100 }),
+      connector('l', 'a', 'b', {
+        routing: 'elbow',
+        start: { kind: 'box', id: 'a', side: start },
+        end: { kind: 'box', id: 'b', side: end },
+      }),
+    );
+  }
+  function route(board: BoardDocument) {
+    const result = connectorRoute(board.elements, line(board));
+    if (!result) throw Error('expected orthogonal line');
+    return result;
+  }
+  function move(board: BoardDocument, index: number, delta: number) {
+    const waypoint = moveElbowSegment(route(board), index, delta)?.waypoint;
+    if (!waypoint) throw Error('missing segment movement');
+    return patch(board, { waypoint });
+  }
+
+  it('lifts a horizontal segment above two top ports without changing either attachment', () => {
+    const board = connect(0, 'top', 'top');
+    const lifted = move(board, 1, -56);
+    expect(route(lifted).points).toEqual([
+      { x: 60, y: 0 },
+      { x: 60, y: -80 },
+      { x: 460, y: -80 },
+      { x: 460, y: 0 },
+    ]);
+    const moved = apply(lifted, { op: 'update', id: 'b', patch: { y: 90 } });
+    expect(route(moved).points).toEqual([
+      { x: 60, y: 0 },
+      { x: 60, y: -80 },
+      { x: 460, y: -80 },
+      { x: 460, y: 90 },
+    ]);
+  });
+
+  it('pulls out a detour from a straight connection and collapses it when aligned again', () => {
+    const board = connect(0);
+    const lifted = move(board, 0, -80);
+    expect(route(lifted).points).toEqual([
+      { x: 120, y: 50 },
+      { x: 144, y: 50 },
+      { x: 144, y: -30 },
+      { x: 376, y: -30 },
+      { x: 376, y: 50 },
+      { x: 400, y: 50 },
+    ]);
+    expect(route(move(lifted, 2, 80)).points).toEqual(route(board).points);
+    const changed = move(lifted, 1, 30);
+    expect(route(changed).points.slice(1, 5)).toEqual([
+      { x: 174, y: 50 },
+      { x: 174, y: -30 },
+      { x: 376, y: -30 },
+      { x: 376, y: 50 },
+    ]);
+  });
+
+  it('adds two corners when either leg of an L is moved', () => {
+    const board = connect(200, 'right', 'top');
+    expect(route(board).points).toHaveLength(3);
+    expect(route(move(board, 0, 50)).points).toEqual([
+      { x: 120, y: 50 },
+      { x: 144, y: 50 },
+      { x: 144, y: 100 },
+      { x: 460, y: 100 },
+      { x: 460, y: 200 },
+    ]);
+    expect(route(move(board, 1, -40)).points).toEqual([
+      { x: 120, y: 50 },
+      { x: 420, y: 50 },
+      { x: 420, y: 176 },
+      { x: 460, y: 176 },
+      { x: 460, y: 200 },
+    ]);
+  });
+
+  it('keeps the line outside both boxes when the middle segment is dragged past a port', () => {
+    const board = connect(140);
+    expect(route(move(board, 1, -300)).points[1]?.x).toBeGreaterThan(120);
+    expect(route(move(board, 1, 300)).points[2]?.x).toBeLessThan(400);
   });
 });

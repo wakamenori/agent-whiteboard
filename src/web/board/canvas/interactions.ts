@@ -137,7 +137,12 @@ function buildPointerDownPlanForEvent(
   const start = point(event);
   const target = event.target instanceof HTMLElement ? event.target : undefined;
   const at = props.viewport.world(start);
-  const edit = startWire(props.board().elements, target?.dataset.wire, target?.dataset.endpoint);
+  const edit = startWire(
+    props.board().elements,
+    target?.dataset.wire,
+    target?.dataset.endpoint,
+    at,
+  );
   if (edit && !state.space() && event.button === 0)
     return {
       kind: 'selectAndMove',
@@ -169,8 +174,11 @@ function buildPointerDownPlanForEvent(
 
 function applyGestureMove(action: Gesture, current: Point, props: CanvasProps, state: CanvasState) {
   if (action.type === 'wire') {
-    if (!action.draft && Math.hypot(current.x - action.start.x, current.y - action.start.y) < 4)
-      return;
+    const distance =
+      action.field === 'segment'
+        ? Math.abs(current[action.axis] - action.start[action.axis])
+        : Math.hypot(current.x - action.start.x, current.y - action.start.y);
+    if (!action.draft && distance < 4) return;
     const elements = props.board().elements;
     if (currentWire(elements, action))
       state.setGesture({

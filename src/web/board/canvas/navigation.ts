@@ -48,12 +48,12 @@ export function elementBounds(elements: BoardElements, id: string): Rect | undef
   if (isBox(element)) return element;
   const route = connection(elements, element);
   if (!route) return undefined;
-  const curve = routeBounds(route);
+  const box = routeBounds(route);
   return {
-    x: curve.x - CONNECTOR_PADDING,
-    y: curve.y - CONNECTOR_PADDING,
-    width: curve.width + CONNECTOR_PADDING * 2,
-    height: curve.height + CONNECTOR_PADDING * 2,
+    x: box.x - CONNECTOR_PADDING,
+    y: box.y - CONNECTOR_PADDING,
+    width: box.width + CONNECTOR_PADDING * 2,
+    height: box.height + CONNECTOR_PADDING * 2,
   };
 }
 

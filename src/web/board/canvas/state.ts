@@ -151,12 +151,7 @@ function createConnectorPreview(props: CanvasProps, gesture: () => Gesture | und
     const to: ConnectorEndpoint = target
       ? { kind: 'box', id: target.box.id, ...target.port }
       : { kind: 'point', x: end.x, y: end.y };
-    return routeConnectorEndpoints(
-      elements(),
-      from,
-      to,
-      from.kind === 'point' && to.kind === 'point' ? 'straight' : 'curved',
-    );
+    return routeConnectorEndpoints(elements(), from, to);
   });
   const snapRect = createMemo(() => toScreenRect(viewport, snappedTarget()));
   return { source, setSource, cursor, setCursor, snap, dragged, snappedTarget, wire, snapRect };
@@ -206,9 +201,7 @@ function createCanvasTools(
     if (!self) {
       const id = 'connector_' + nanoid(10);
       const sectionId = resolveConnectorSectionId(elements(), start, end);
-      const routing =
-        start.kind === 'point' && end.kind === 'point' ? ('straight' as const) : undefined;
-      const element = { id, type: 'connector' as const, start, end, sectionId, routing };
+      const element = { id, type: 'connector' as const, start, end, sectionId };
       if (selection.commit([{ op: 'upsert', element }])) props.session.select([id]);
     }
     choose('select');

@@ -13,7 +13,6 @@ import {
   type Size,
 } from '../../../shared';
 import {
-  bezierPoint,
   bounds,
   center,
   connection,
@@ -25,16 +24,7 @@ import {
   type Rect,
 } from '../../drawing/previewGeometry';
 
-export {
-  bezierPoint,
-  bounds,
-  center,
-  connection,
-  getBox,
-  routeConnectorEndpoints,
-  type EdgeRoute,
-  type Rect,
-};
+export { bounds, center, connection, getBox, routeConnectorEndpoints, type EdgeRoute, type Rect };
 
 const LABEL_PAD_X = 20;
 const LABEL_PAD_Y = 10;
@@ -74,7 +64,7 @@ function pointInRect(p: Point, r: Rect, margin = 4): boolean {
   );
 }
 
-function estimateLabelSize(label: string): Size {
+export function estimateLabelSize(label: string): Size {
   const measured = measureText(label, LABEL_FONT_PX, 260);
   return {
     width: Math.max(36, measured.width + LABEL_PAD_X),
@@ -132,7 +122,7 @@ function labelCost(
 
 /**
  * Computes non-overlapping label positions for all labeled connectors.
- * Labels prefer t = 0.5 on their curve, and slide along the curve (or offset
+ * Labels prefer t = 0.5 on their path, and slide along the path (or offset
  * perpendicularly) when another label, box, or crossing wire occupies that spot.
  */
 export function resolveEdgeLabelPositions(elements: BoardElements): Record<string, Point> {

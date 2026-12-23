@@ -5,3 +5,4 @@ export * from './sizing';
 export * from './geometry';
 export * from './layout';
 export * from './operations';
+export { moveElbowSegment, sameWaypoint, segmentAt } from './waypoint';
