@@ -220,6 +220,49 @@ describe('manual elbow routing', () => {
     ]);
   });
 
+  it('unfolds a horizontal reversal and keeps the return leg attached', () => {
+    const board = connect(0, 'right', 'right');
+    const moved = move(board, 0, 80);
+    expect(route(moved).points).toEqual([
+      { x: 120, y: 50 },
+      { x: 144, y: 50 },
+      { x: 144, y: 130 },
+      { x: 544, y: 130 },
+      { x: 544, y: 50 },
+      { x: 520, y: 50 },
+    ]);
+    expect(route(move(moved, 2, -80)).points).toEqual(route(board).points);
+  });
+
+  it('identifies the moved segment for the next key press after a vertical reversal unfolds', () => {
+    const board = apply(connect(400, 'top', 'top'), { op: 'update', id: 'b', patch: { x: 0 } });
+    const edit = moveElbowSegment(route(board), 1, 80);
+    expect(edit?.movedIndex).toBe(2);
+    if (!edit) throw Error('missing segment movement');
+    const moved = patch(board, { waypoint: edit.waypoint });
+    expect(route(moved).points).toEqual([
+      { x: 60, y: 0 },
+      { x: 60, y: -24 },
+      { x: 140, y: -24 },
+      { x: 140, y: 376 },
+      { x: 60, y: 376 },
+      { x: 60, y: 400 },
+    ]);
+    expect(route(move(moved, edit.movedIndex, 1)).points[2]).toEqual({ x: 141, y: -24 });
+  });
+
+  it('moves an interior leg out of a reversal without clamping it to the start port', () => {
+    const board = patch(connect(140), { waypoint: { axis: 'x', values: [300, 50, 220] } });
+    expect(route(move(board, 1, -40)).points).toEqual([
+      { x: 120, y: 50 },
+      { x: 300, y: 50 },
+      { x: 300, y: 10 },
+      { x: 220, y: 10 },
+      { x: 220, y: 190 },
+      { x: 400, y: 190 },
+    ]);
+  });
+
   it('adds two corners when either leg of an L is moved', () => {
     const board = connect(200, 'right', 'top');
     expect(route(board).points).toHaveLength(3);
