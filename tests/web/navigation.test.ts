@@ -244,4 +244,23 @@ describe('viewport culling and world bounds index', () => {
     expect(selectMountedKeys(keys, index, cullRect, new Set())).toBe(keys);
     expect(selectMountedKeys(keys, index, undefined, new Set())).toBe(keys);
   });
+
+  it('expands connector culling bounds for long and multiline edge labels', () => {
+    const count = CULL_ELEMENT_THRESHOLD + 5;
+    const filler = Array.from({ length: count }, (_, i) =>
+      sticky(`f${i}`, at(9000 + i * 200, 9000, `F${i}`)),
+    );
+    const longLabel = `${'very long connector label '.repeat(8)}\nline 2\nline 3\nline 4\nline 5`;
+    const elements = boardWith(
+      ...filler,
+      sticky('a', at(-1600, 0, 'A')),
+      sticky('b', at(-1500, 0, 'B')),
+      connector('edge', 'a', 'b', { label: longLabel }),
+    ).elements;
+    const keys = Object.keys(elements);
+    const index = buildWorldBounds(elements, { edge: { x: -1550, y: 40 } });
+    // Cull rect starts at x = -1200; the route ends at x = -1500, but the long label extends past -1200.
+    const cullRect = { x: -1200, y: -800, width: 3600, height: 2400 };
+    expect(selectMountedKeys(keys, index, cullRect, new Set())).toContain('edge');
+  });
 });

@@ -2,6 +2,8 @@ import {
   elementPlainText,
   getElement,
   isBox,
+  LABEL_FONT_PX,
+  measureText,
   routeBounds,
   type BoardElements,
   type Point,
@@ -152,8 +154,8 @@ const CULL_PAD_FACTOR = 1;
 const CULL_SAFE_MARGIN = 0.25;
 const CULL_MAX_RATIO = 4.5;
 const ELEMENT_CULL_BLEED = 32;
-const EDGE_LABEL_HALF_W = 140;
-const EDGE_LABEL_HALF_H = 36;
+const EDGE_LABEL_PAD_X = 32;
+const EDGE_LABEL_PAD_Y = 16;
 
 function rectsIntersect(a: Rect, b: Rect, pad = 0): boolean {
   return (
@@ -194,13 +196,20 @@ export function viewWorldRect(view: View, screen: Size): Rect {
   };
 }
 
-function includeEdgeLabel(rect: Rect, labelPos: Point | undefined): Rect {
-  if (!labelPos) return rect;
+function includeEdgeLabel(
+  rect: Rect,
+  label: string | undefined,
+  labelPos: Point | undefined,
+): Rect {
+  if (!label || !labelPos) return rect;
+  const measured = measureText(label, LABEL_FONT_PX);
+  const width = measured.width + EDGE_LABEL_PAD_X;
+  const height = measured.height + EDGE_LABEL_PAD_Y;
   const labelRect: Rect = {
-    x: labelPos.x - EDGE_LABEL_HALF_W,
-    y: labelPos.y - EDGE_LABEL_HALF_H,
-    width: EDGE_LABEL_HALF_W * 2,
-    height: EDGE_LABEL_HALF_H * 2,
+    x: labelPos.x - width / 2,
+    y: labelPos.y - height / 2,
+    width,
+    height,
   };
   return bounds([rect, labelRect]) ?? rect;
 }
@@ -215,7 +224,9 @@ export function buildWorldBounds(
     const base = elementBounds(elements, item.id);
     if (!base) continue;
     const rect =
-      item.type === 'connector' ? includeEdgeLabel(base, labelPositions?.[item.id]) : base;
+      item.type === 'connector'
+        ? includeEdgeLabel(base, item.label, labelPositions?.[item.id])
+        : base;
     rects.set(item.id, rect);
     list.push(rect);
   }
