@@ -34,6 +34,7 @@ export interface RichTextEditorProps {
   readonly commitOnEnter?: boolean;
   readonly element?: () => BoxElement | undefined;
   readonly view?: () => { x: number; y: number; zoom: number };
+  readonly layoutZoom?: () => number;
   readonly getBoxEl?: () => HTMLElement | null;
   readonly previewHeight?: () => number | undefined;
   readonly onPreviewHeight?: (worldHeight: number | undefined) => void;
@@ -179,7 +180,7 @@ export function RichTextEditor(props: RichTextEditorProps) {
   createEffect(
     () =>
       props.surface === 'canvas'
-        ? [props.element?.(), props.view?.(), props.previewHeight?.()]
+        ? [props.element?.(), props.view?.(), props.layoutZoom?.(), props.previewHeight?.()]
         : undefined,
     () => {
       syncLayout();

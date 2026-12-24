@@ -11,14 +11,17 @@ import {
   getElement,
   isBox,
   connectorBoxIds,
+  type Point,
+  type Size,
 } from '../../../shared';
 import { createLazyView } from '../../ui/LazyMount';
 import { CanvasItem } from './Elements';
 import { CanvasOverlays, SectionHeaders } from './Overlays';
 import { linePanel } from './connector';
-import { center, connection, getBox } from './geometry';
+import { center, connection, getBox, type Rect } from './geometry';
 import { computeCanvasSpacing } from './gestures';
 import { bindCanvasInteractions } from './interactions';
+import { buildWorldBounds, resolveCullRect, selectMountedKeys, type View } from './navigation';
 import { toScreenRect, createCanvasState, type CanvasProps, type CanvasState } from './state';
 import { Properties, Toolbar } from './Toolbar';
 
@@ -58,6 +61,7 @@ function CanvasRichEditor(props: {
   board: CanvasProps['board'];
   session: CanvasProps['session'];
   view: () => ReturnType<CanvasProps['viewport']['view']>;
+  layoutZoom: () => number;
   getBoxEl: (id: string) => HTMLElement | null;
 }) {
   return (
@@ -73,6 +77,7 @@ function CanvasRichEditor(props: {
             return el && isBox(el) ? el : undefined;
           }}
           view={props.view}
+          layoutZoom={props.layoutZoom}
           getBoxEl={() => props.getBoxEl(active().elementId)}
           previewHeight={props.state.richPreviewHeight}
           onPreviewHeight={props.state.setRichPreviewHeight}
@@ -82,14 +87,89 @@ function CanvasRichEditor(props: {
   );
 }
 
+const readScreenSize = (): Size => ({ width: innerWidth, height: innerHeight });
+
+const sameKeyList = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, index) => id === b[index]);
+
+function computeCameraTransform(
+  v: View,
+  layoutZoom: number,
+  pinching: boolean,
+  capture: boolean,
+): string {
+  if (capture) return `translate(${v.x}px, ${v.y}px)`;
+  if (pinching) return `translate3d(${v.x}px, ${v.y}px, 0) scale(${v.zoom / layoutZoom})`;
+  return `translate3d(${Math.round(v.x)}px, ${Math.round(v.y)}px, 0)`;
+}
+
+function computeDotLayerStyle(v: Point, spacing: number) {
+  const ox = ((v.x % spacing) + spacing) % spacing;
+  const oy = ((v.y % spacing) + spacing) % spacing;
+  return {
+    'background-size': `${spacing}px ${spacing}px`,
+    transform: `translate3d(${ox - spacing}px, ${oy - spacing}px, 0)`,
+  };
+}
+
+function createCanvasRenderModel(props: CanvasProps, state: CanvasState) {
+  const [screenSize, setScreenSize] = createSignal(readScreenSize());
+  onSettled(() => {
+    const resize = () => setScreenSize(readScreenSize());
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  });
+  const view = () => props.viewport.view();
+  const layoutZoom = () => (props.capture ? view().zoom : props.viewport.layoutZoom());
+  const outlineZoom = () => (props.capture ? view().zoom : props.viewport.outlineZoom());
+  const pinching = () => !props.capture && props.viewport.pinching();
+  const spacing = () => computeCanvasSpacing(view().zoom);
+  const cameraTransform = () =>
+    computeCameraTransform(view(), layoutZoom(), pinching(), Boolean(props.capture));
+  const dotStyle = () => computeDotLayerStyle(view(), spacing());
+  const worldBounds = createMemo(() => buildWorldBounds(state.visible(), state.labelPositions()));
+  const cullRect = createMemo<Rect | undefined>((prev) =>
+    props.capture ? undefined : resolveCullRect(prev, view(), screenSize(), pinching()),
+  );
+  const pinnedIds = createMemo(() => {
+    const ids = new Set(props.session.selection());
+    const editing = state.editingId();
+    if (editing) ids.add(editing);
+    for (const id of state.wrap()?.members ?? []) ids.add(id);
+    return ids;
+  });
+  const mountedKeys = createMemo((prev: readonly string[] | undefined) => {
+    const next = selectMountedKeys(state.keys(), worldBounds(), cullRect(), pinnedIds());
+    return prev && sameKeyList(prev, next) ? prev : next;
+  });
+  const surfaceStyle = () =>
+    props.capture
+      ? {
+          'background-position': `${view().x}px ${view().y}px`,
+          'background-size': `${spacing()}px ${spacing()}px`,
+          cursor: canvasCursor(state),
+        }
+      : { cursor: canvasCursor(state) };
+  return {
+    screenSize,
+    view,
+    layoutZoom,
+    outlineZoom,
+    pinching,
+    cameraTransform,
+    dotStyle,
+    surfaceStyle,
+    mountedKeys,
+  };
+}
+
 export function Canvas(props: CanvasProps) {
   const labels = createLabels(() => props.board());
   const state = createCanvasState(props);
   let fileInput: HTMLInputElement | undefined;
   const openImagePicker = () => fileInput?.click();
   const handlers = bindCanvasInteractions(props, state, openImagePicker);
-  const view = () => props.viewport.view();
-  const spacing = () => computeCanvasSpacing(view().zoom);
+  const render = createCanvasRenderModel(props, state);
   const canManage = () =>
     !props.capture &&
     !state.wrap() &&
@@ -114,7 +194,7 @@ export function Canvas(props: CanvasProps) {
   return (
     <>
       <div
-        class="surface dotted"
+        class={['surface', { dotted: Boolean(props.capture) }]}
         ref={(el) => {
           surfaceEl = el;
           handlers.setSurface(el);
@@ -134,26 +214,20 @@ export function Canvas(props: CanvasProps) {
         onDragOver={handlers.dragOver}
         onDragLeave={handlers.dragLeave}
         onDrop={handlers.drop}
-        style={{
-          'background-position': `${view().x}px ${view().y}px`,
-          'background-size': `${spacing()}px ${spacing()}px`,
-          cursor: canvasCursor(state),
-        }}
+        style={render.surfaceStyle()}
       >
+        <Show when={!props.capture}>
+          <div class="surface-dots" aria-hidden="true" style={render.dotStyle()} />
+        </Show>
         <div
-          class="camera"
-          style={{
-            transform: `translate(${props.capture ? view().x : Math.round(view().x)}px, ${props.capture ? view().y : Math.round(view().y)}px)`,
-          }}
+          class={['camera', { capture: Boolean(props.capture) }]}
+          style={{ transform: render.cameraTransform() }}
         >
           <div
             class={['layer', { capture: Boolean(props.capture) }]}
-            style={{
-              zoom: view().zoom,
-              '--zoom': view().zoom,
-            }}
+            style={{ zoom: render.layoutZoom(), '--zoom': render.outlineZoom() }}
           >
-            <For each={state.keys()}>
+            <For each={render.mountedKeys()}>
               {(id) => (
                 <CanvasItem
                   id={id}
@@ -167,7 +241,6 @@ export function Canvas(props: CanvasProps) {
                 />
               )}
             </For>
-
             <Show when={!props.capture}>
               <CreationPreview state={state} labels={labels()} />
             </Show>
@@ -192,7 +265,10 @@ export function Canvas(props: CanvasProps) {
           <SectionHeaders
             keys={state.keys}
             visible={state.visible}
-            view={view}
+            view={render.view}
+            outlineZoom={render.outlineZoom}
+            pinching={render.pinching}
+            screenSize={render.screenSize}
             editingId={state.editingId}
             interactive={() => state.tool() === 'select' && !state.gesture() && !state.wire()}
             finish={state.finish}
@@ -201,7 +277,8 @@ export function Canvas(props: CanvasProps) {
             state={state}
             board={props.board}
             session={props.session}
-            view={view}
+            view={render.view}
+            layoutZoom={render.layoutZoom}
             getBoxEl={(id) => findBoxElement(surfaceEl, id)}
           />
         </Show>
@@ -220,6 +297,7 @@ export function Canvas(props: CanvasProps) {
         <CanvasControls
           {...props}
           state={state}
+          screenSize={render.screenSize}
           canManage={canManage}
           pickImage={openImagePicker}
         />
@@ -231,18 +309,12 @@ export function Canvas(props: CanvasProps) {
 function CanvasControls(
   props: CanvasProps & {
     state: CanvasState;
+    screenSize: () => Size;
     canManage: () => boolean;
     pickImage: () => void;
   },
 ) {
   const { state, canManage } = props;
-  const size = () => ({ width: innerWidth, height: innerHeight });
-  const [screenSize, setScreenSize] = createSignal(size());
-  onSettled(() => {
-    const resize = () => setScreenSize(size());
-    window.addEventListener('resize', resize);
-    return () => window.removeEventListener('resize', resize);
-  });
   const panel = createMemo(() => {
     const [item] = state.selected();
     if (item?.type !== 'connector' || state.selected().length !== 1 || !canManage()) return;
@@ -251,7 +323,13 @@ function CanvasControls(
       (id) => toScreenRect(props.viewport, getBox(state.visible(), id)) ?? [],
     );
     return route
-      ? linePanel(route, props.viewport.screen, screenSize().width, screenSize().height, cards)
+      ? linePanel(
+          route,
+          props.viewport.screen,
+          props.screenSize().width,
+          props.screenSize().height,
+          cards,
+        )
       : undefined;
   });
   return (

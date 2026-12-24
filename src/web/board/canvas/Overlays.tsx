@@ -10,6 +10,8 @@ import {
   SECTION_PADDING,
   type BoardElements,
   type Point,
+  type SectionElement,
+  type Size,
 } from '../../../shared';
 import { resolveBoxVisuals } from '../../drawing/palette';
 import { Icon } from '../../ui/icons';
@@ -19,11 +21,91 @@ import type { Rect } from './geometry';
 const MIN_SECTION_PILL_SCALE = 13 / BODY_FONT_PX;
 const MIN_SECTION_PILL_WIDTH = 28;
 const SECTION_HEADER_ANCHOR_Y = (SECTION_HEADER_HEIGHT + 34) / 2;
+const SECTION_PILL_CULL_MARGIN = 160;
+
+function isPillOffscreen(
+  left: number,
+  bottom: number,
+  maxWidth: number,
+  scale: number,
+  screen: Size,
+): boolean {
+  return (
+    left > screen.width + SECTION_PILL_CULL_MARGIN ||
+    left + maxWidth < -SECTION_PILL_CULL_MARGIN ||
+    bottom < -SECTION_PILL_CULL_MARGIN ||
+    bottom - 48 * scale > screen.height + SECTION_PILL_CULL_MARGIN
+  );
+}
+
+function pillTransform(left: number, bottom: number, pillScale: number, pinching: boolean): string {
+  const tx = pinching ? left : Math.round(left);
+  const ty = pinching ? bottom : Math.round(bottom);
+  return pillScale === 1
+    ? `translate3d(${tx}px, ${ty}px, 0) translateY(-100%)`
+    : `translate3d(${tx}px, ${ty}px, 0) scale(${pillScale}) translateY(-100%)`;
+}
+
+function pillMaxWidth(
+  innerWidth: number,
+  maxWidth: number,
+  baseZoom: number,
+  pinching: boolean,
+): string {
+  const baseWidth = innerWidth * baseZoom;
+  const width = pinching && baseWidth >= MIN_SECTION_PILL_WIDTH ? baseWidth : maxWidth;
+  return `${Math.round(width)}px`;
+}
+
+const round1 = (value: number) => Math.round(value * 10) / 10;
+
+function computeSectionPillStyle(input: {
+  el: SectionElement;
+  view: Point & { zoom: number };
+  outlineZoom: number;
+  pinching: boolean;
+  screen: Size;
+  editing: boolean;
+  interactive: boolean;
+}): JSX.CSSProperties | undefined {
+  const { el, view: v, screen, editing, interactive } = input;
+  const z = v.zoom;
+  const innerWidth = Math.max(0, el.width - SECTION_PADDING);
+  const maxWidth = innerWidth * z;
+  if (!editing && maxWidth < MIN_SECTION_PILL_WIDTH) return undefined;
+
+  const pinching = input.pinching && !editing;
+  const baseZoom = pinching ? input.outlineZoom : z;
+  const scale = Math.max(z, MIN_SECTION_PILL_SCALE);
+  const baseScale = Math.max(baseZoom, MIN_SECTION_PILL_SCALE);
+  const left = (pinching ? v.x : Math.round(v.x)) + (el.x + SECTION_PADDING / 2) * z;
+  const bottom = (pinching ? v.y : Math.round(v.y)) + (el.y + SECTION_HEADER_ANCHOR_Y) * z;
+  if (!editing && isPillOffscreen(left, bottom, maxWidth, scale, screen)) return undefined;
+
+  const visuals = resolveBoxVisuals(el);
+  const pillScale = pinching ? scale / baseScale : 1;
+  return {
+    transform: pillTransform(left, bottom, pillScale, pinching),
+    width: editing ? `${Math.round(Math.max(maxWidth, 220))}px` : undefined,
+    height: editing ? `${Math.round(34 * scale)}px` : undefined,
+    'max-width': editing ? undefined : pillMaxWidth(innerWidth, maxWidth, baseZoom, pinching),
+    'font-size': `${round1(BODY_FONT_PX * baseScale)}px`,
+    'line-height': LINE_HEIGHT,
+    padding: `${round1(5 * baseScale)}px ${round1(12 * baseScale)}px`,
+    'border-radius': `${round1(9 * baseScale)}px`,
+    background: visuals.fill,
+    color: visuals.text,
+    'pointer-events': editing || interactive ? 'auto' : 'none',
+  };
+}
 
 function SectionHeaderPill(props: {
   id: string;
   visible: () => BoardElements;
   view: () => Point & { zoom: number };
+  outlineZoom: () => number;
+  pinching: () => boolean;
+  screenSize: () => Size;
   editing: () => boolean;
   interactive: () => boolean;
   finish: (value?: string) => void;
@@ -32,34 +114,18 @@ function SectionHeaderPill(props: {
     const el = getElement(props.visible(), props.id);
     return el?.type === 'section' ? el : undefined;
   });
-  const style = createMemo((): JSX.CSSProperties | undefined => {
+  const style = createMemo(() => {
     const el = section();
     if (!el) return undefined;
-    const v = props.view();
-    const z = v.zoom;
-    const maxWidth = Math.max(0, (el.width - SECTION_PADDING) * z);
-    const editing = props.editing();
-    if (!editing && maxWidth < MIN_SECTION_PILL_WIDTH) return undefined;
-    const scale = Math.max(z, MIN_SECTION_PILL_SCALE);
-    const visuals = resolveBoxVisuals(el);
-    const left = Math.round(Math.round(v.x) + (el.x + SECTION_PADDING / 2) * z);
-    const bottom = Math.round(Math.round(v.y) + (el.y + SECTION_HEADER_ANCHOR_Y) * z);
-    const padY = Math.round(5 * scale * 10) / 10;
-    const padX = Math.round(12 * scale * 10) / 10;
-    return {
-      left: `${left}px`,
-      top: `${bottom}px`,
-      width: editing ? `${Math.round(Math.max(maxWidth, 220))}px` : undefined,
-      height: editing ? `${Math.round(34 * scale)}px` : undefined,
-      'max-width': editing ? undefined : `${Math.round(maxWidth)}px`,
-      'font-size': `${Math.round(BODY_FONT_PX * scale * 10) / 10}px`,
-      'line-height': LINE_HEIGHT,
-      padding: `${padY}px ${padX}px`,
-      'border-radius': `${Math.round(9 * scale * 10) / 10}px`,
-      background: visuals.fill,
-      color: visuals.text,
-      'pointer-events': editing || props.interactive() ? 'auto' : 'none',
-    };
+    return computeSectionPillStyle({
+      el,
+      view: props.view(),
+      outlineZoom: props.outlineZoom(),
+      pinching: props.pinching(),
+      screen: props.screenSize(),
+      editing: props.editing(),
+      interactive: props.interactive(),
+    });
   });
   return (
     <Show when={section()}>
@@ -86,6 +152,9 @@ export function SectionHeaders(props: {
   keys: () => string[];
   visible: () => BoardElements;
   view: () => Point & { zoom: number };
+  outlineZoom: () => number;
+  pinching: () => boolean;
+  screenSize: () => Size;
   editingId: () => string | undefined;
   interactive: () => boolean;
   finish: (value?: string) => void;
@@ -101,6 +170,9 @@ export function SectionHeaders(props: {
             id={id}
             visible={props.visible}
             view={props.view}
+            outlineZoom={props.outlineZoom}
+            pinching={props.pinching}
+            screenSize={props.screenSize}
             editing={() => props.editingId() === id}
             interactive={props.interactive}
             finish={props.finish}

@@ -63,7 +63,7 @@ function handleTouchPinch(
   touches.set(event.pointerId, current);
   const after = computePinch(touches.values());
   if (!before || !after || !before.distance) return false;
-  viewport.zoomBy(after.distance / before.distance, before);
+  viewport.pinchZoomBy(after.distance / before.distance, before);
   flush();
   viewport.setView((v) => ({ ...v, x: v.x + after.x - before.x, y: v.y + after.y - before.y }));
   return true;
@@ -81,7 +81,7 @@ function handleWheelEvent(event: WheelEvent, viewport: Viewport) {
     pageHeight: innerHeight,
   });
   if (plan.kind === 'zoom') {
-    viewport.zoomBy(plan.factor, point(event));
+    viewport.pinchZoomBy(plan.factor, point(event));
   } else {
     viewport.setView((v) => ({ ...v, x: v.x - plan.dx, y: v.y - plan.dy }));
   }

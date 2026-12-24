@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildWorldBounds,
+  CULL_ELEMENT_THRESHOLD,
   describeInspection,
   describeResults,
   elementBounds,
@@ -7,7 +9,10 @@ import {
   focusView,
   isFindShortcut,
   isViewEmpty,
+  isViewEmptyForBounds,
   originOf,
+  resolveCullRect,
+  selectMountedKeys,
   stepMatch,
   summarizeExternalChanges,
   unionBounds,
@@ -185,5 +190,58 @@ describe('external change notice', () => {
   it('labels the inspection', () => {
     expect(describeInspection(['a'])).toBe('Viewing 1 external change');
     expect(describeInspection(['a', 'b'])).toBe('Viewing 2 external changes');
+  });
+});
+
+describe('viewport culling and world bounds index', () => {
+  it('reuses the buffered cull window across small pans and shrinks after zooming in', () => {
+    const initial = resolveCullRect(undefined, { x: 0, y: 0, zoom: 1 }, SCREEN, false);
+    expect(initial).toEqual({ x: -1200, y: -800, width: 3600, height: 2400 });
+
+    // Small pan stays inside the safe inner margin and reuses the same rect reference.
+    expect(resolveCullRect(initial, { x: -200, y: -100, zoom: 1 }, SCREEN, false)).toBe(initial);
+
+    // During a pinch, zooming in never shrinks or unmounts.
+    expect(resolveCullRect(initial, { x: 0, y: 0, zoom: 4 }, SCREEN, true)).toBe(initial);
+
+    // Zooming way out past the buffer during a pinch expands by union without dropping prior area.
+    const expanded = resolveCullRect(initial, { x: 0, y: 0, zoom: 0.1 }, SCREEN, true);
+    expect(expanded.x).toBeLessThanOrEqual(initial.x);
+    expect(expanded.x + expanded.width).toBeGreaterThanOrEqual(initial.x + initial.width);
+
+    // Once settled at high zoom, the oversized window shrinks to the current overscan budget.
+    const shrunk = resolveCullRect(expanded, { x: 0, y: 0, zoom: 2 }, SCREEN, false);
+    expect(shrunk.width).toBeLessThan(expanded.width);
+    expect(shrunk).toEqual({ x: -600, y: -400, width: 1800, height: 1200 });
+  });
+
+  it('culls only large boards while keeping visible and pinned elements mounted', () => {
+    const count = CULL_ELEMENT_THRESHOLD + 20;
+    const stickies = Array.from({ length: count }, (_, i) =>
+      sticky(`s${i}`, at(i * 500, 0, `Card ${i}`)),
+    );
+    const elements = boardWith(...stickies).elements;
+    const keys = Object.keys(elements);
+    const index = buildWorldBounds(elements);
+    const cullRect = resolveCullRect(undefined, { x: 0, y: 0, zoom: 1 }, SCREEN, false);
+    const farId = `s${count - 1}`;
+
+    const mounted = selectMountedKeys(keys, index, cullRect, new Set([farId]));
+    expect(mounted.length).toBeLessThan(keys.length);
+    expect(mounted).toContain('s0');
+    expect(mounted).toContain(farId);
+    expect(mounted).not.toContain(`s${count - 2}`);
+    expect(isViewEmptyForBounds(index, { x: 0, y: 0, zoom: 1 }, SCREEN)).toBe(false);
+    expect(isViewEmptyForBounds(index, { x: 5000, y: 5000, zoom: 1 }, SCREEN)).toBe(true);
+  });
+
+  it('keeps all keys mounted when below the threshold or in capture mode', () => {
+    const elements = boardWith(sticky('a', at(0, 0, 'A')), sticky('b', at(99999, 0, 'B'))).elements;
+    const keys = Object.keys(elements);
+    const index = buildWorldBounds(elements);
+    const cullRect = resolveCullRect(undefined, { x: 0, y: 0, zoom: 1 }, SCREEN, false);
+
+    expect(selectMountedKeys(keys, index, cullRect, new Set())).toBe(keys);
+    expect(selectMountedKeys(keys, index, undefined, new Set())).toBe(keys);
   });
 });
