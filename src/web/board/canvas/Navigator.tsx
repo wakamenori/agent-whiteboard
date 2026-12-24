@@ -5,13 +5,14 @@ import { position } from './Elements';
 import type { Rect } from './geometry';
 import {
   activeIndex,
+  buildWorldBounds,
   describeInspection,
   describeResults,
   elementBounds,
   findMatches,
   focusView,
   isFindShortcut,
-  isViewEmpty,
+  isViewEmptyForBounds,
   originOf,
   stepMatch,
   summarizeExternalChanges,
@@ -31,6 +32,7 @@ function createNavigation(props: CanvasProps) {
   const [query, setQuery] = createSignal('');
   const [cursor, setCursor] = createSignal<SearchCursor>({ index: 0 });
   const [screen, setScreen] = createSignal(readScreen());
+  const worldBounds = createMemo(() => buildWorldBounds(elements()));
   const matches = createMemo(() =>
     mode().kind === 'search' ? findMatches(elements(), query()) : [],
   );
@@ -134,7 +136,7 @@ function createNavigation(props: CanvasProps) {
       const changes = props.session.externalChanges();
       return changes && summarizeExternalChanges(elements(), changes);
     }),
-    empty: createMemo(() => isViewEmpty(elements(), props.viewport.view(), screen())),
+    empty: createMemo(() => isViewEmptyForBounds(worldBounds(), props.viewport.view(), screen())),
     setRoot: (el: HTMLElement) => {
       root = el;
     },

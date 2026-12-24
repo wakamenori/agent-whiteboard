@@ -2,8 +2,11 @@ import {
   elementPlainText,
   getElement,
   isBox,
+  LABEL_FONT_PX,
+  measureText,
   routeBounds,
   type BoardElements,
+  type Point,
   type Size,
 } from '../../../shared';
 import type { Session } from '../session';
@@ -141,24 +144,151 @@ export function focusView(view: View, target: Rect, screen: Size): View {
   };
 }
 
-export function isViewEmpty(elements: BoardElements, view: View, screen: Size): boolean {
-  let hasContent = false;
+export interface WorldBoundsIndex {
+  readonly rects: ReadonlyMap<string, Rect>;
+  readonly all: Rect | undefined;
+}
+
+export const CULL_ELEMENT_THRESHOLD = 80;
+const CULL_PAD_FACTOR = 1;
+const CULL_SAFE_MARGIN = 0.25;
+const CULL_MAX_RATIO = 4.5;
+const ELEMENT_CULL_BLEED = 32;
+const EDGE_LABEL_PAD_X = 32;
+const EDGE_LABEL_PAD_Y = 16;
+
+function rectsIntersect(a: Rect, b: Rect, pad = 0): boolean {
+  return (
+    a.x - pad < b.x + b.width &&
+    a.y - pad < b.y + b.height &&
+    a.x + a.width + pad > b.x &&
+    a.y + a.height + pad > b.y
+  );
+}
+
+function rectContains(outer: Rect, inner: Rect): boolean {
+  return (
+    outer.x <= inner.x &&
+    outer.y <= inner.y &&
+    outer.x + outer.width >= inner.x + inner.width &&
+    outer.y + outer.height >= inner.y + inner.height
+  );
+}
+
+function padRectByRatio(rect: Rect, ratio: number): Rect {
+  const padX = rect.width * ratio;
+  const padY = rect.height * ratio;
+  return {
+    x: rect.x - padX,
+    y: rect.y - padY,
+    width: rect.width + padX * 2,
+    height: rect.height + padY * 2,
+  };
+}
+
+export function viewWorldRect(view: View, screen: Size): Rect {
+  const zoom = Math.max(1e-6, view.zoom);
+  return {
+    x: -view.x / zoom,
+    y: -view.y / zoom,
+    width: Math.max(1, screen.width) / zoom,
+    height: Math.max(1, screen.height) / zoom,
+  };
+}
+
+function includeEdgeLabel(
+  rect: Rect,
+  label: string | undefined,
+  labelPos: Point | undefined,
+): Rect {
+  if (!label || !labelPos) return rect;
+  const measured = measureText(label, LABEL_FONT_PX);
+  const width = measured.width + EDGE_LABEL_PAD_X;
+  const height = measured.height + EDGE_LABEL_PAD_Y;
+  const labelRect: Rect = {
+    x: labelPos.x - width / 2,
+    y: labelPos.y - height / 2,
+    width,
+    height,
+  };
+  return bounds([rect, labelRect]) ?? rect;
+}
+
+export function buildWorldBounds(
+  elements: BoardElements,
+  labelPositions?: Readonly<Record<string, Point>>,
+): WorldBoundsIndex {
+  const rects = new Map<string, Rect>();
+  const list: Rect[] = [];
   for (const item of Object.values(elements)) {
-    const element = elementBounds(elements, item.id);
-    if (!element) continue;
-    hasContent = true;
-    const left = element.x * view.zoom + view.x;
-    const top = element.y * view.zoom + view.y;
-    if (
-      left < screen.width &&
-      top < screen.height &&
-      left + element.width * view.zoom > 0 &&
-      top + element.height * view.zoom > 0
-    ) {
-      return false;
+    const base = elementBounds(elements, item.id);
+    if (!base) continue;
+    const rect =
+      item.type === 'connector'
+        ? includeEdgeLabel(base, item.label, labelPositions?.[item.id])
+        : base;
+    rects.set(item.id, rect);
+    list.push(rect);
+  }
+  return { rects, all: list.length ? bounds(list) : undefined };
+}
+
+export function isViewEmptyForBounds(index: WorldBoundsIndex, view: View, screen: Size): boolean {
+  if (!index.all) return false;
+  const worldScreen = viewWorldRect(view, screen);
+  if (!rectsIntersect(index.all, worldScreen)) return true;
+  for (const rect of index.rects.values()) {
+    if (rectsIntersect(rect, worldScreen)) return false;
+  }
+  return true;
+}
+
+export function isViewEmpty(elements: BoardElements, view: View, screen: Size): boolean {
+  return isViewEmptyForBounds(buildWorldBounds(elements), view, screen);
+}
+
+export function resolveCullRect(
+  prev: Rect | undefined,
+  view: View,
+  screen: Size,
+  pinching: boolean,
+): Rect {
+  const worldScreen = viewWorldRect(view, screen);
+  if (pinching && prev) {
+    if (rectContains(prev, worldScreen)) return prev;
+    const expanded = padRectByRatio(worldScreen, CULL_PAD_FACTOR);
+    return bounds([prev, expanded]) ?? expanded;
+  }
+  if (
+    prev &&
+    rectContains(prev, padRectByRatio(worldScreen, CULL_SAFE_MARGIN)) &&
+    prev.width <= worldScreen.width * CULL_MAX_RATIO &&
+    prev.height <= worldScreen.height * CULL_MAX_RATIO
+  ) {
+    return prev;
+  }
+  return padRectByRatio(worldScreen, CULL_PAD_FACTOR);
+}
+
+export function selectMountedKeys(
+  keys: readonly string[],
+  index: WorldBoundsIndex,
+  cullRect: Rect | undefined,
+  pinned: ReadonlySet<string>,
+): readonly string[] {
+  if (!cullRect || keys.length <= CULL_ELEMENT_THRESHOLD) return keys;
+  const mounted: string[] = [];
+  for (const id of keys) {
+    if (pinned.has(id)) {
+      mounted.push(id);
+      continue;
+    }
+    const rect = index.rects.get(id);
+    if (!rect || rectsIntersect(rect, cullRect, ELEMENT_CULL_BLEED)) {
+      mounted.push(id);
     }
   }
-  return hasContent;
+  return mounted;
 }
 
 export function summarizeExternalChanges(
