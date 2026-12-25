@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
+import { findChromiumBinary } from './browserDiscovery';
 import { CliError } from './errors';
 
 const LAUNCH_TIMEOUT_MS = 15_000;
@@ -13,30 +13,6 @@ const CAPTURE_TIMEOUT_MS = 15_000;
 const POLL_INTERVAL_MS = 40;
 const CLOSE_GRACE_MS = 500;
 const SHUTDOWN_WAIT_MS = 2_000;
-
-const MAC_CANDIDATES = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-];
-
-const LINUX_NAMES = [
-  'google-chrome',
-  'google-chrome-stable',
-  'chromium',
-  'chromium-browser',
-  'brave-browser',
-  'microsoft-edge',
-];
-
-const WIN_RELATIVE_PATHS = [
-  'Google/Chrome/Application/chrome.exe',
-  'Chromium/Application/chrome.exe',
-  'BraveSoftware/Brave-Browser/Application/brave.exe',
-  'Microsoft/Edge/Application/msedge.exe',
-];
 
 const CAPTURE_READY_EXPRESSION = `(() => {
   if (location.href === 'about:blank') return { status: 'pending' };
@@ -82,52 +58,6 @@ export interface ScreenshotRequest {
   scale: number;
   outPath: string;
   chromePath?: string;
-}
-
-function findInPath(names: string[]): string | undefined {
-  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
-  for (const name of names) {
-    for (const dir of dirs) {
-      const candidate = path.join(dir, name);
-      if (existsSync(candidate)) return candidate;
-    }
-  }
-  return undefined;
-}
-
-function findWindowsBrowser(): string | undefined {
-  const roots = [
-    process.env.PROGRAMFILES,
-    process.env['PROGRAMFILES(X86)'],
-    process.env.LOCALAPPDATA,
-  ].filter((value): value is string => Boolean(value));
-  for (const root of roots) {
-    for (const rel of WIN_RELATIVE_PATHS) {
-      const candidate = path.join(root, rel);
-      if (existsSync(candidate)) return candidate;
-    }
-  }
-  return undefined;
-}
-
-export function findChromiumBinary(explicitPath?: string): string {
-  const requested = explicitPath ?? process.env.WB_CHROME_PATH;
-  if (requested !== undefined) {
-    if (!existsSync(requested)) {
-      throw new CliError(`Chrome/Chromium executable not found at "${requested}"`);
-    }
-    return requested;
-  }
-  const found =
-    process.platform === 'darwin'
-      ? MAC_CANDIDATES.find((candidate) => existsSync(candidate))
-      : process.platform === 'win32'
-        ? findWindowsBrowser()
-        : findInPath(LINUX_NAMES);
-  if (found) return found;
-  throw new CliError(
-    'no Chrome/Chromium browser found; install Chrome or pass --chrome-path / WB_CHROME_PATH',
-  );
 }
 
 function buildChromeArgs(userDataDir: string): string[] {
