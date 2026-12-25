@@ -1,11 +1,22 @@
 import { spawn } from 'node:child_process';
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
+import {
+  findChromiumBinary,
+  headlessShellRelativePaths,
+  LINUX_SYSTEM_NAMES,
+  MAC_SYSTEM_BROWSERS,
+  orderMacSystemBrowsers,
+  readMacChromeDefaultBrowserPolicy,
+  testingChromeRelativePaths,
+  WIN_SYSTEM_RELATIVE_PATHS,
+} from '../../src/cli/browserDiscovery';
 import {
   buildCaptureUrl,
   computeCaptureViewport,
@@ -469,5 +480,399 @@ describe('wb screenshot CLI', () => {
     expect(JSON.parse(failed.stderr)).toEqual({
       error: 'failed to load board page: net::ERR_CONNECTION_REFUSED',
     });
+  });
+});
+
+async function touchFile(
+  filePath: string,
+  options: { content?: string; executable?: boolean } = {},
+): Promise<string> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, options.content ?? '', 'utf8');
+  await chmod(filePath, options.executable ? 0o755 : 0o644);
+  return filePath;
+}
+
+async function touchExecutable(filePath: string): Promise<string> {
+  return touchFile(filePath, { executable: true });
+}
+
+describe('browserDiscovery pure ordering', () => {
+  it('demotes both Google Chrome and Google Chrome Canary when macOS Chrome policy is enabled', () => {
+    expect(MAC_SYSTEM_BROWSERS.map((b) => path.basename(b.path))).toEqual([
+      'Chromium',
+      'Google Chrome',
+      'Google Chrome Canary',
+      'Brave Browser',
+      'Microsoft Edge',
+    ]);
+    expect(orderMacSystemBrowsers(MAC_SYSTEM_BROWSERS, false)).toEqual(MAC_SYSTEM_BROWSERS);
+    expect(
+      orderMacSystemBrowsers(MAC_SYSTEM_BROWSERS, true).map((b) => path.basename(b.path)),
+    ).toEqual([
+      'Chromium',
+      'Brave Browser',
+      'Microsoft Edge',
+      'Google Chrome',
+      'Google Chrome Canary',
+    ]);
+  });
+
+  it('keeps Google Chrome first in Linux and Windows system browser tables', () => {
+    expect(LINUX_SYSTEM_NAMES[0]).toBe('google-chrome');
+    expect(WIN_SYSTEM_RELATIVE_PATHS[0]).toBe('Google/Chrome/Application/chrome.exe');
+  });
+
+  it('matches only host-compatible architectures for cached headless and testing binaries', () => {
+    expect(headlessShellRelativePaths('darwin', 'x64').join('\n')).not.toContain('arm64');
+    expect(headlessShellRelativePaths('darwin', 'arm64').join('\n')).not.toContain('x64');
+    expect(testingChromeRelativePaths('darwin', 'x64').join('\n')).not.toContain('arm64');
+    expect(testingChromeRelativePaths('darwin', 'arm64').join('\n')).not.toContain('x64');
+
+    expect(headlessShellRelativePaths('linux', 'arm64')).toEqual([
+      'chrome-headless-shell-linux-arm64/chrome-headless-shell',
+      'chrome-linux/headless_shell',
+    ]);
+    expect(testingChromeRelativePaths('linux', 'arm64')).toEqual([
+      'chrome-linux-arm64/chrome',
+      'chrome-linux/chrome',
+    ]);
+    expect(headlessShellRelativePaths('linux', 'x64')).toEqual([
+      'chrome-headless-shell-linux64/chrome-headless-shell',
+      'chrome-linux/headless_shell',
+    ]);
+    expect(testingChromeRelativePaths('linux', 'x64')).toEqual([
+      'chrome-linux64/chrome',
+      'chrome-linux/chrome',
+    ]);
+  });
+});
+
+describe('findChromiumBinary', () => {
+  it('prefers dedicated headless shells and Chrome for Testing over macOS system browsers, picking newest complete versions', async () => {
+    const root = await makeTempDir();
+    const homeDir = path.join(root, 'home');
+    const appsDir = path.join(root, 'Applications');
+    const chrome = await touchExecutable(
+      path.join(appsDir, 'Google Chrome.app/Contents/MacOS/Google Chrome'),
+    );
+    const brave = await touchExecutable(
+      path.join(appsDir, 'Brave Browser.app/Contents/MacOS/Brave Browser'),
+    );
+    const macSystemBrowsers = [
+      { path: chrome, usesGoogleChromePolicy: true },
+      { path: brave, usesGoogleChromePolicy: false },
+    ];
+    const baseOpts = {
+      platform: 'darwin' as const,
+      arch: 'arm64',
+      env: { PATH: '' },
+      homeDir,
+      managedPrefsRoot: path.join(root, 'managed'),
+      macSystemBrowsers,
+      isChromeDefaultBrowserPolicyEnabled: () => false,
+    };
+
+    // Only system browsers present: picks Google Chrome.
+    expect(findChromiumBinary(undefined, baseOpts)).toBe(chrome);
+
+    // Puppeteer Chrome for Testing beats system Google Chrome; newest version wins.
+    await touchExecutable(
+      path.join(
+        homeDir,
+        '.cache/puppeteer/chrome/mac_arm-122.0.6261.111/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+      ),
+    );
+    const puppeteerNewChrome = await touchExecutable(
+      path.join(
+        homeDir,
+        '.cache/puppeteer/chrome/mac_arm-131.0.6778.204/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+      ),
+    );
+    expect(findChromiumBinary(undefined, baseOpts)).toBe(puppeteerNewChrome);
+
+    // Incomplete Playwright dir (missing INSTALLATION_COMPLETE) is ignored.
+    const incompletePwDir = path.join(homeDir, 'Library/Caches/ms-playwright/chromium-1300');
+    await touchExecutable(
+      path.join(
+        incompletePwDir,
+        'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+      ),
+    );
+    expect(findChromiumBinary(undefined, baseOpts)).toBe(puppeteerNewChrome);
+
+    // Complete Playwright Chrome for Testing beats Puppeteer Chrome for Testing.
+    const pwChromeDir = path.join(homeDir, 'Library/Caches/ms-playwright/chromium-1259');
+    await touchFile(path.join(pwChromeDir, 'INSTALLATION_COMPLETE'));
+    const pwChrome = await touchExecutable(
+      path.join(
+        pwChromeDir,
+        'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+      ),
+    );
+    expect(findChromiumBinary(undefined, baseOpts)).toBe(pwChrome);
+
+    // Puppeteer chrome-headless-shell beats Chrome for Testing; newest version wins.
+    await touchExecutable(
+      path.join(
+        homeDir,
+        '.cache/puppeteer/chrome-headless-shell/mac_arm-122.0.6261.111/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+      ),
+    );
+    const puppeteerNewShell = await touchExecutable(
+      path.join(
+        homeDir,
+        '.cache/puppeteer/chrome-headless-shell/mac_arm-156.0.8078.47/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+      ),
+    );
+    expect(findChromiumBinary(undefined, baseOpts)).toBe(puppeteerNewShell);
+
+    // Complete Playwright headless shell beats Puppeteer headless shell; numeric sort beats lexicographic (1259 > 999).
+    const pwOldShellDir = path.join(
+      homeDir,
+      'Library/Caches/ms-playwright/chromium_headless_shell-999',
+    );
+    await touchFile(path.join(pwOldShellDir, 'INSTALLATION_COMPLETE'));
+    await touchExecutable(
+      path.join(pwOldShellDir, 'chrome-headless-shell-mac-arm64/chrome-headless-shell'),
+    );
+    const pwNewShellDir = path.join(
+      homeDir,
+      'Library/Caches/ms-playwright/chromium_headless_shell-1259',
+    );
+    await touchFile(path.join(pwNewShellDir, 'INSTALLATION_COMPLETE'));
+    const pwNewShell = await touchExecutable(
+      path.join(pwNewShellDir, 'chrome-headless-shell-mac-arm64/chrome-headless-shell'),
+    );
+    expect(findChromiumBinary(undefined, baseOpts)).toBe(pwNewShell);
+
+    // PLAYWRIGHT_BROWSERS_PATH=0 skips shared Playwright cache and falls through to Puppeteer.
+    expect(
+      findChromiumBinary(undefined, {
+        ...baseOpts,
+        env: { PATH: '', PLAYWRIGHT_BROWSERS_PATH: '0' },
+      }),
+    ).toBe(puppeteerNewShell);
+
+    // chrome-headless-shell in PATH beats caches.
+    const binDir = path.join(root, 'bin');
+    const pathShell = await touchExecutable(path.join(binDir, 'chrome-headless-shell'));
+    expect(findChromiumBinary(undefined, { ...baseOpts, env: { PATH: binDir } })).toBe(pathShell);
+
+    // Explicit path / WB_CHROME_PATH always wins.
+    expect(findChromiumBinary(brave, { ...baseOpts, env: { PATH: binDir } })).toBe(brave);
+    expect(
+      findChromiumBinary(undefined, { ...baseOpts, env: { PATH: binDir, WB_CHROME_PATH: chrome } }),
+    ).toBe(chrome);
+  });
+
+  it('skips directories, non-executable files, and mismatched-architecture binaries', async () => {
+    const root = await makeTempDir();
+    const homeDir = path.join(root, 'home');
+    const binDir = path.join(root, 'bin');
+
+    // Directory with the same name as chrome-headless-shell in PATH must be skipped.
+    await mkdir(path.join(binDir, 'chrome-headless-shell'), { recursive: true });
+
+    // Non-executable cached binary must be skipped (POSIX).
+    const pwDir = path.join(homeDir, 'Library/Caches/ms-playwright/chromium_headless_shell-1300');
+    await touchFile(path.join(pwDir, 'INSTALLATION_COMPLETE'));
+    await touchFile(path.join(pwDir, 'chrome-headless-shell-mac-x64/chrome-headless-shell'), {
+      executable: false,
+    });
+
+    // Newer arm64 cache on Intel Mac must be skipped in favor of older x64 cache.
+    await touchExecutable(
+      path.join(
+        homeDir,
+        '.cache/puppeteer/chrome-headless-shell/mac_arm-156.0.0.0/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+      ),
+    );
+    const x64Shell = await touchExecutable(
+      path.join(
+        homeDir,
+        '.cache/puppeteer/chrome-headless-shell/mac-131.0.0.0/chrome-headless-shell-mac-x64/chrome-headless-shell',
+      ),
+    );
+
+    expect(
+      findChromiumBinary(undefined, {
+        platform: 'darwin',
+        arch: 'x64',
+        env: { PATH: binDir },
+        homeDir,
+        macSystemBrowsers: [],
+      }),
+    ).toBe(x64Shell);
+  });
+
+  it('demotes macOS Google Chrome and Canary behind other browsers when DefaultBrowserSettingEnabled policy is true', async () => {
+    const root = await makeTempDir();
+    const homeDir = path.join(root, 'home');
+    const appsDir = path.join(root, 'Applications');
+    const chrome = await touchExecutable(
+      path.join(appsDir, 'Google Chrome.app/Contents/MacOS/Google Chrome'),
+    );
+    const canary = await touchExecutable(
+      path.join(appsDir, 'Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary'),
+    );
+    const brave = await touchExecutable(
+      path.join(appsDir, 'Brave Browser.app/Contents/MacOS/Brave Browser'),
+    );
+    const managedPrefsRoot = path.join(root, 'Managed Preferences');
+
+    const observedPlistPaths: string[] = [];
+    const baseOpts = {
+      platform: 'darwin' as const,
+      arch: 'arm64',
+      env: { PATH: '' },
+      homeDir,
+      username: 'alice',
+      managedPrefsRoot,
+      macSystemBrowsers: [
+        { path: chrome, usesGoogleChromePolicy: true },
+        { path: canary, usesGoogleChromePolicy: true },
+        { path: brave, usesGoogleChromePolicy: false },
+      ],
+    };
+
+    expect(
+      findChromiumBinary(undefined, {
+        ...baseOpts,
+        isChromeDefaultBrowserPolicyEnabled: (paths) => {
+          observedPlistPaths.push(...paths);
+          return true;
+        },
+      }),
+    ).toBe(brave);
+    expect(observedPlistPaths).toEqual([
+      path.join(managedPrefsRoot, 'com.google.Chrome.plist'),
+      path.join(managedPrefsRoot, 'alice', 'com.google.Chrome.plist'),
+    ]);
+
+    // Still falls back to Google Chrome if only Chrome-policy browsers exist.
+    expect(
+      findChromiumBinary(undefined, {
+        ...baseOpts,
+        macSystemBrowsers: [
+          { path: chrome, usesGoogleChromePolicy: true },
+          { path: canary, usesGoogleChromePolicy: true },
+        ],
+        isChromeDefaultBrowserPolicyEnabled: () => true,
+      }),
+    ).toBe(chrome);
+  });
+
+  it('reads macOS managed preference plists (machine and user) for true, false, and missing keys', async () => {
+    const root = await makeTempDir();
+    const machinePlist = path.join(root, 'com.google.Chrome.plist');
+    const userPlist = path.join(root, 'alice', 'com.google.Chrome.plist');
+
+    // Use real /usr/bin/plutil on macOS; use an in-process XML extractor on non-macOS CI.
+    const reader =
+      process.platform === 'darwin'
+        ? undefined
+        : (plistPath: string) => {
+            const xml = readFileSync(plistPath, 'utf8');
+            return /<key>DefaultBrowserSettingEnabled<\/key>\s*<(true|false)\/>/.exec(xml)?.[1];
+          };
+
+    // Missing plists -> false.
+    expect(readMacChromeDefaultBrowserPolicy([machinePlist, userPlist], reader)).toBe(false);
+
+    // Machine plist false, user plist true -> true.
+    await touchFile(machinePlist, {
+      content: `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>DefaultBrowserSettingEnabled</key><false/>
+</dict></plist>`,
+    });
+    await touchFile(userPlist, {
+      content: `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>DefaultBrowserSettingEnabled</key><true/>
+  <key>UnrelatedDate</key><date>2026-01-01T00:00:00Z</date>
+</dict></plist>`,
+    });
+    expect(readMacChromeDefaultBrowserPolicy([machinePlist, userPlist], reader)).toBe(true);
+
+    // Missing key in both plists -> false.
+    const emptyPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict/></plist>`;
+    await touchFile(machinePlist, { content: emptyPlist });
+    await touchFile(userPlist, { content: emptyPlist });
+    expect(readMacChromeDefaultBrowserPolicy([machinePlist, userPlist], reader)).toBe(false);
+  });
+
+  it('keeps system browsers first on Linux and Windows and falls back to caches when absent', async () => {
+    const root = await makeTempDir();
+    const homeDir = path.join(root, 'home');
+    const binDir = path.join(root, 'bin');
+    const pwDir = path.join(root, 'custom-pw');
+    const pupDir = path.join(root, 'custom-pup');
+
+    // Linux arm64: cached linux-arm64 works as fallback when no system browser is in PATH.
+    const linuxArmPw = path.join(pwDir, 'chromium_headless_shell-1200');
+    await touchFile(path.join(linuxArmPw, 'INSTALLATION_COMPLETE'));
+    const linuxArmShell = await touchExecutable(
+      path.join(linuxArmPw, 'chrome-headless-shell-linux-arm64/chrome-headless-shell'),
+    );
+    expect(
+      findChromiumBinary(undefined, {
+        platform: 'linux',
+        arch: 'arm64',
+        homeDir,
+        env: { PATH: binDir, PLAYWRIGHT_BROWSERS_PATH: pwDir },
+      }),
+    ).toBe(linuxArmShell);
+
+    // Once system google-chrome is present on Linux, system browser wins over cache.
+    const systemChrome = await touchExecutable(path.join(binDir, 'google-chrome'));
+    expect(
+      findChromiumBinary(undefined, {
+        platform: 'linux',
+        arch: 'arm64',
+        homeDir,
+        env: { PATH: binDir, PLAYWRIGHT_BROWSERS_PATH: pwDir },
+      }),
+    ).toBe(systemChrome);
+
+    // Windows x64: falls back to Puppeteer cache when no system Chrome is installed.
+    const winShell = await touchExecutable(
+      path.join(
+        pupDir,
+        'chrome-headless-shell/win64-131.0.0.0/chrome-headless-shell-win64/chrome-headless-shell.exe',
+      ),
+    );
+    expect(
+      findChromiumBinary(undefined, {
+        platform: 'win32',
+        arch: 'x64',
+        homeDir,
+        env: { PATH: '', PLAYWRIGHT_BROWSERS_PATH: '0', PUPPETEER_CACHE_DIR: pupDir },
+      }),
+    ).toBe(winShell);
+
+    // Once system Chrome is present on Windows, system Chrome wins over cache.
+    const programFiles = path.join(root, 'ProgramFiles');
+    const winChrome = await touchExecutable(
+      path.join(programFiles, 'Google/Chrome/Application/chrome.exe'),
+    );
+    expect(
+      findChromiumBinary(undefined, {
+        platform: 'win32',
+        arch: 'x64',
+        homeDir,
+        env: {
+          PATH: '',
+          PROGRAMFILES: programFiles,
+          PLAYWRIGHT_BROWSERS_PATH: '0',
+          PUPPETEER_CACHE_DIR: pupDir,
+        },
+      }),
+    ).toBe(winChrome);
   });
 });
