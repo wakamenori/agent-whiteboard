@@ -3,6 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  parseLaunchctlSummary,
+  renderPlist,
+  resolveTarget,
+  runCli,
+  type LaunchdRuntime,
+} from '../scripts/launchd';
 
 const tempDirs: string[] = [];
 
@@ -28,6 +35,16 @@ function runLaunchd(args: string[], env?: NodeJS.ProcessEnv): { stdout: string; 
     const err = error as { status?: number; stderr?: string; stdout?: string };
     return { stdout: String(err.stderr ?? err.stdout ?? ''), status: err.status ?? 1 };
   }
+}
+
+/**
+ * Use real launchctl on macOS; inject a darwin runtime stub on non-macOS CI
+ * so launchd logic is exercised on every platform without skipping tests.
+ */
+function makeLaunchdRuntime(homeDir: string): LaunchdRuntime {
+  return process.platform === 'darwin'
+    ? { homeDir }
+    : { platform: 'darwin', homeDir, uid: 501, runLaunchctl: () => null };
 }
 
 afterEach(() => {
@@ -63,15 +80,58 @@ describe('launchd script contract', () => {
     }
   });
 
-  it('reports unloaded status JSON for an isolated label and dataDir', () => {
+  it('rejects daemon actions on non-macOS platforms', async () => {
+    for (const args of [['status'], ['uninstall'], ['install', '--port', '47817'], ['restart']]) {
+      await expect(runCli(args, { platform: 'linux' })).rejects.toThrow(
+        'scripts/launchd.ts only supports macOS',
+      );
+    }
+  });
+
+  it('renders a plist XML with escaped values', () => {
+    const home = '/Users/a&b<"test">';
+    const dataDir = "/tmp/wb's&data";
+    const target = resolveTarget('com.agent-whiteboard.test<&>', dataDir, {
+      homeDir: home,
+      uid: 501,
+    });
+
+    const xml = renderPlist(target, '/opt/homebrew/bin/node', 47817, home);
+    expect(xml).toContain('<string>com.agent-whiteboard.test&lt;&amp;&gt;</string>');
+    expect(xml).toContain('<string>/Users/a&amp;b&lt;&quot;test&quot;&gt;</string>');
+    expect(xml).toContain('<string>/tmp/wb&apos;s&amp;data</string>');
+    expect(xml).toContain('<string>47817</string>');
+
+    if (process.platform === 'darwin') {
+      execFileSync('plutil', ['-lint', '-'], { input: xml, stdio: ['pipe', 'ignore', 'pipe'] });
+    }
+  });
+
+  it('parses launchctl print output for unloaded and loaded services', () => {
+    expect(parseLaunchctlSummary(null)).toEqual({ loaded: false, state: null, pid: null });
+    expect(parseLaunchctlSummary('\tstate = running\n\tpid = 4242\n')).toEqual({
+      loaded: true,
+      state: 'running',
+      pid: 4242,
+    });
+    expect(parseLaunchctlSummary('\tstate = waiting\n')).toEqual({
+      loaded: true,
+      state: 'waiting',
+      pid: null,
+    });
+  });
+
+  it('reports unloaded status JSON for an isolated label and dataDir', async () => {
     const home = makeTempDir();
     const dataDir = path.join(home, 'data');
     const label = 'com.agent-whiteboard.test-nonexistent';
 
-    const result = runLaunchd(['status', '--label', label, '--data-dir', dataDir], { HOME: home });
-    expect(result.status).toBe(0);
+    const output = await runCli(
+      ['status', '--label', label, '--data-dir', dataDir],
+      makeLaunchdRuntime(home),
+    );
 
-    const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
+    const parsed = JSON.parse(output) as Record<string, unknown>;
     expect(parsed).toEqual({
       label,
       plistPath: path.join(home, 'Library/LaunchAgents', `${label}.plist`),
@@ -82,7 +142,7 @@ describe('launchd script contract', () => {
     });
   });
 
-  it('reads serverInfo from dataDir in status even when daemon is unloaded', () => {
+  it('reads serverInfo from dataDir in status even when daemon is unloaded', async () => {
     const home = makeTempDir();
     const dataDir = makeTempDir();
     const label = 'com.agent-whiteboard.test-nonexistent';
@@ -91,15 +151,17 @@ describe('launchd script contract', () => {
       JSON.stringify({ url: 'http://127.0.0.1:1', port: 1, pid: 999999 }),
     );
 
-    const result = runLaunchd(['status', '--label', label, '--data-dir', dataDir], { HOME: home });
-    expect(result.status).toBe(0);
+    const output = await runCli(
+      ['status', '--label', label, '--data-dir', dataDir],
+      makeLaunchdRuntime(home),
+    );
 
-    const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
+    const parsed = JSON.parse(output) as Record<string, unknown>;
     expect(parsed.serverInfo).toEqual({ url: 'http://127.0.0.1:1', port: 1, pid: 999999 });
     expect(parsed.health).toBeNull();
   });
 
-  it('removes plist idempotently on uninstall for an isolated label', () => {
+  it('removes plist idempotently on uninstall for an isolated label', async () => {
     const home = makeTempDir();
     const label = 'com.agent-whiteboard.test-uninstall';
     const agentsDir = path.join(home, 'Library/LaunchAgents');
@@ -107,13 +169,11 @@ describe('launchd script contract', () => {
     mkdirSync(agentsDir, { recursive: true });
     writeFileSync(plistPath, '<plist/>');
 
-    const first = runLaunchd(['uninstall', '--label', label], { HOME: home });
-    expect(first.status).toBe(0);
-    expect(JSON.parse(first.stdout)).toEqual({ action: 'uninstall', label, plistPath });
+    const first = await runCli(['uninstall', '--label', label], makeLaunchdRuntime(home));
+    expect(JSON.parse(first)).toEqual({ action: 'uninstall', label, plistPath });
     expect(existsSync(plistPath)).toBe(false);
 
-    const second = runLaunchd(['uninstall', '--label', label], { HOME: home });
-    expect(second.status).toBe(0);
-    expect(JSON.parse(second.stdout)).toEqual({ action: 'uninstall', label, plistPath });
+    const second = await runCli(['uninstall', '--label', label], makeLaunchdRuntime(home));
+    expect(JSON.parse(second)).toEqual({ action: 'uninstall', label, plistPath });
   });
 });

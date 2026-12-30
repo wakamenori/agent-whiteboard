@@ -1342,6 +1342,7 @@ async function loadRealWorkspace(rootDir: string): Promise<WorkspaceFiles> {
   }
 
   await walkDir('src');
+  await walkDir('scripts');
   await walkDir('tests');
   return { files };
 }
