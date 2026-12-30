@@ -239,7 +239,8 @@ export function Edge(
   const edge = () => props.element;
   const route = createMemo(() => connection(props.elements, edge()));
   const markerPrefix = 'head-' + createUniqueId();
-  const stroke = () => palette[edge().color].ink;
+  const color = () => palette[edge().color];
+  const stroke = () => color().ink;
   const strokeSpec = createMemo(() => resolveConnectorStroke(edge()));
   const usedHeads = createMemo((): VisibleHead[] => {
     const heads = new Set<VisibleHead>();
@@ -293,13 +294,19 @@ export function Edge(
           <Show when={edge().label || props.editing}>
             <div
               data-id={edge().id}
-              class={['edge-label', { editing: props.editing, selected: props.selected }]}
+              class={[
+                'edge-label',
+                { bold: !!color().bold, editing: props.editing, selected: props.selected },
+              ]}
               style={{
                 left: (props.labelPos ?? line().mid).x + 'px',
                 top: (props.labelPos ?? line().mid).y + 'px',
                 'z-index': props.editing ? 2147483647 : 100000 + edge().zIndex,
                 'font-size': LABEL_FONT_PX + 'px',
                 'line-height': LINE_HEIGHT,
+                '--fill': color().fill,
+                '--ink': color().ink,
+                '--text': color().text,
               }}
             >
               <InlineText element={edge()} editing={props.editing} finish={props.finish} />
