@@ -14,6 +14,7 @@ import {
 } from '../shared/index';
 import {
   isProcessAlive,
+  localServerUrl,
   readServerInfo,
   resolveDataDir,
   resolvePortConfig,
@@ -44,7 +45,7 @@ export class ApiClient {
     const fixedUrl = serverUrl
       ? serverUrl.replace(/\/+$/, '')
       : portConfig?.explicit
-        ? `http://127.0.0.1:${portConfig.port}`
+        ? localServerUrl(portConfig.port)
         : null;
 
     if (fixedUrl) {

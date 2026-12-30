@@ -24,12 +24,13 @@ import {
   type UpdateBoardMetaInput,
   type UploadAssetResponse,
 } from '../shared/index';
+import { DEFAULT_DATA_DIR_NAME } from './defaults';
 
 const BOARD_FILE_SUFFIX = '.json';
 
 export function resolveDataDir(dataDir?: string): string {
   return path.resolve(
-    dataDir || process.env.WB_DATA_DIR || path.join(os.homedir(), '.agent-whiteboard'),
+    dataDir || process.env.WB_DATA_DIR || path.join(os.homedir(), DEFAULT_DATA_DIR_NAME),
   );
 }
 

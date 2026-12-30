@@ -21,7 +21,7 @@ import {
   type UploadAssetResponse,
 } from '../shared/index';
 import { handleAssetUpload, HttpError, readBodyBuffer, tryHandleAssetGet } from './assetRoutes';
-import { DEFAULT_PORT } from './daemon';
+import { DEFAULT_PORT, LOCAL_HOST, localServerUrl } from './daemon';
 import { SessionHub } from './hub';
 import { acquireDataDirLock } from './lock';
 import { serveStatic } from './static';
@@ -33,7 +33,7 @@ const MAX_PORT_FALLBACK_ATTEMPTS = 20;
 const MAX_REGISTERED_PORT = 49151;
 export const SERVER_VERSION = '0.1.0';
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
-const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]'];
+const LOOPBACK_HOSTNAMES = [LOCAL_HOST, 'localhost', '[::1]'];
 const IS_BUILT_MODULE = fileURLToPath(import.meta.url).endsWith('.js');
 const DEFAULT_WEB_DIST_DIR = fileURLToPath(
   new URL(IS_BUILT_MODULE ? '../web' : '../../dist/web', import.meta.url),
@@ -273,7 +273,7 @@ export async function createWhiteboardServer(
   const {
     port = DEFAULT_PORT,
     allowPortFallback = false,
-    host = '127.0.0.1',
+    host = LOCAL_HOST,
     dataDir,
     webDistDir = DEFAULT_WEB_DIST_DIR,
   } = options;
@@ -297,7 +297,7 @@ export async function createWhiteboardServer(
   try {
     await listenWithFallback(server, host, port, allowPortFallback);
     const { port: boundPort } = server.address() as AddressInfo;
-    url = `http://127.0.0.1:${boundPort}`;
+    url = localServerUrl(boundPort);
     watcher = await startBoardWatcher(store, hub);
 
     return {

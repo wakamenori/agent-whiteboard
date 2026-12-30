@@ -6,13 +6,20 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { isProcessAlive, readServerInfo, resolveDataDir } from '../src/server/daemon';
+import {
+  DEFAULT_DAEMON_PORT,
+  DEFAULT_DATA_DIR_NAME,
+  isProcessAlive,
+  localServerUrl,
+  readServerInfo,
+  resolveDaemonPort,
+  resolveDataDir,
+} from '../src/server/daemon';
 import { HealthResponseSchema, type HealthResponse } from '../src/shared/index';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const SERVER_ENTRY = path.join(ROOT_DIR, 'dist/server/index.js');
 const DEFAULT_LABEL = 'com.agent-whiteboard.server';
-const DEFAULT_DAEMON_PORT = 47817;
 const WAIT_TIMEOUT_MS = 5000;
 const POLL_MS = 100;
 
@@ -50,7 +57,7 @@ Commands:
 
 Options:
   --port <n>        Fixed server port (default: ${DEFAULT_DAEMON_PORT}, or WB_LAUNCHD_PORT)
-  --data-dir <dir>  Data directory (default: WB_DATA_DIR or ~/.agent-whiteboard)
+  --data-dir <dir>  Data directory (default: WB_DATA_DIR or ~/${DEFAULT_DATA_DIR_NAME})
   --label <name>    LaunchAgent label (default: ${DEFAULT_LABEL})
   --node <path>     Node executable path (default: /opt/homebrew/bin/node or current node)
   -h, --help        Show this help`;
@@ -63,15 +70,6 @@ function escapeXml(value: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;');
-}
-
-function resolveDaemonPort(flag?: string): number {
-  const raw = flag ?? process.env.WB_LAUNCHD_PORT ?? String(DEFAULT_DAEMON_PORT);
-  const port = Number(raw);
-  if (!/^\d+$/.test(raw) || port < 1 || port > 65535) {
-    throw new Error(`invalid port "${raw}" (expected 1..65535)`);
-  }
-  return port;
 }
 
 function resolveNodePath(flag?: string): string {
@@ -227,7 +225,7 @@ async function install(
   await stopExistingServer(target.dataDir);
   execLaunchctl(['bootstrap', target.domain, target.plistPath]);
 
-  const url = `http://127.0.0.1:${port}`;
+  const url = localServerUrl(port);
   const health = await pollUntil(
     WAIT_TIMEOUT_MS,
     () => probeHealth(url),

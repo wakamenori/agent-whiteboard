@@ -1,4 +1,4 @@
-import { DEFAULT_PORT } from '../server/daemon';
+import { DEFAULT_DATA_DIR_NAME, DEFAULT_PORT } from '../server/daemon';
 import {
   AnchorSideSchema,
   BorderStyleSchema,
@@ -149,7 +149,7 @@ const GLOBAL_HELP = `Every command but "serve" starts a background server if non
 <data-dir>/server.log, including the pid to stop it with.
   --no-autostart  fail instead of starting a server
   WB_PORT         server port (default ${DEFAULT_PORT}; falls back to a free port when unset)
-  WB_DATA_DIR     where boards are stored (default ~/.agent-whiteboard)
+  WB_DATA_DIR     where boards are stored (default ~/${DEFAULT_DATA_DIR_NAME})
   WB_SERVER_URL   use the server at this URL and never start one
   WB_CHROME_PATH  Chrome/Chromium executable used by "wb screenshot"
 

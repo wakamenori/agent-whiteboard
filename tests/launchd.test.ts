@@ -10,6 +10,7 @@ import {
   runCli,
   type LaunchdRuntime,
 } from '../scripts/launchd';
+import { DEFAULT_DAEMON_PORT } from '../src/server/daemon';
 
 const tempDirs: string[] = [];
 
@@ -81,7 +82,12 @@ describe('launchd script contract', () => {
   });
 
   it('rejects daemon actions on non-macOS platforms', async () => {
-    for (const args of [['status'], ['uninstall'], ['install', '--port', '47817'], ['restart']]) {
+    for (const args of [
+      ['status'],
+      ['uninstall'],
+      ['install', '--port', String(DEFAULT_DAEMON_PORT)],
+      ['restart'],
+    ]) {
       await expect(runCli(args, { platform: 'linux' })).rejects.toThrow(
         'scripts/launchd.ts only supports macOS',
       );
@@ -96,11 +102,11 @@ describe('launchd script contract', () => {
       uid: 501,
     });
 
-    const xml = renderPlist(target, '/opt/homebrew/bin/node', 47817, home);
+    const xml = renderPlist(target, '/opt/homebrew/bin/node', DEFAULT_DAEMON_PORT, home);
     expect(xml).toContain('<string>com.agent-whiteboard.test&lt;&amp;&gt;</string>');
     expect(xml).toContain('<string>/Users/a&amp;b&lt;&quot;test&quot;&gt;</string>');
     expect(xml).toContain('<string>/tmp/wb&apos;s&amp;data</string>');
-    expect(xml).toContain('<string>47817</string>');
+    expect(xml).toContain(`<string>${DEFAULT_DAEMON_PORT}</string>`);
 
     if (process.platform === 'darwin') {
       execFileSync('plutil', ['-lint', '-'], { input: xml, stdio: ['pipe', 'ignore', 'pipe'] });
