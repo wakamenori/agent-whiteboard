@@ -16,6 +16,7 @@ import {
   isProcessAlive,
   localServerUrl,
   readServerInfo,
+  resolveBuildId,
   resolveDataDir,
   resolvePortConfig,
   withStartLock,
@@ -32,6 +33,7 @@ const HEALTH_TIMEOUT_MS = 2000;
 type ProbeStatus =
   | { kind: 'whiteboard' }
   | { kind: 'incompatible'; schemaVersion?: unknown }
+  | { kind: 'stale'; expectedBuildId: string; serverBuildId?: string }
   | { kind: 'other' }
   | { kind: 'down' };
 
@@ -181,6 +183,16 @@ function incompatibleServerError(baseUrl: string, found: unknown): CliError {
   );
 }
 
+function staleServerError(
+  baseUrl: string,
+  expectedBuildId: string,
+  serverBuildId?: string,
+): CliError {
+  return new CliError(
+    `stale whiteboard server at ${baseUrl} (CLI build ${expectedBuildId}, server build ${serverBuildId ?? 'legacy'}); restart the server (e.g. "pnpm daemon:restart") so CLI and server match`,
+  );
+}
+
 async function probeServer(baseUrl: string): Promise<ProbeStatus> {
   let response: Response;
   try {
@@ -191,20 +203,34 @@ async function probeServer(baseUrl: string): Promise<ProbeStatus> {
     return { kind: 'down' };
   }
   const health: unknown = await response.json().catch(() => null);
-  if (HealthResponseSchema.safeParse(health).success) return { kind: 'whiteboard' };
+  const parsed = HealthResponseSchema.safeParse(health);
+  if (parsed.success) {
+    const expectedBuildId = resolveBuildId();
+    if (expectedBuildId && parsed.data.buildId !== expectedBuildId) {
+      return { kind: 'stale', expectedBuildId, serverBuildId: parsed.data.buildId };
+    }
+    return { kind: 'whiteboard' };
+  }
   if (isMismatchedWhiteboardHealth(health)) {
     return { kind: 'incompatible', schemaVersion: health.schemaVersion };
   }
   return { kind: 'other' };
 }
 
+function assertProbeCompatible(baseUrl: string, status: ProbeStatus): void {
+  if (status.kind === 'incompatible') {
+    throw incompatibleServerError(baseUrl, status.schemaVersion);
+  }
+  if (status.kind === 'stale') {
+    throw staleServerError(baseUrl, status.expectedBuildId, status.serverBuildId);
+  }
+}
+
 /** Throws if something other than a compatible whiteboard server answers. */
 async function isFixedServerUp(baseUrl: string): Promise<boolean> {
   const status = await probeServer(baseUrl);
   if (status.kind === 'whiteboard') return true;
-  if (status.kind === 'incompatible') {
-    throw incompatibleServerError(baseUrl, status.schemaVersion);
-  }
+  assertProbeCompatible(baseUrl, status);
   if (status.kind === 'other') {
     throw new CliError(`${baseUrl} is in use by something else; choose another port with WB_PORT`);
   }
@@ -217,9 +243,7 @@ async function discoverRunningServer(dataDir: string): Promise<string | null> {
   const baseUrl = info.url.replace(/\/+$/, '');
   const status = await probeServer(baseUrl);
   if (status.kind === 'whiteboard') return baseUrl;
-  if (status.kind === 'incompatible') {
-    throw incompatibleServerError(baseUrl, status.schemaVersion);
-  }
+  assertProbeCompatible(baseUrl, status);
   return null;
 }
 

@@ -322,6 +322,7 @@ export function updateElement(
 function hasTextMetricsChanged(current: BoardElement, updated: BoardElement): boolean {
   if (current.type !== updated.type) return false;
   if (!isRichTextElement(current) || !isRichTextElement(updated)) return false;
+  if (current.width !== updated.width) return true;
   if (!richTextEqual(current.text, updated.text)) return true;
   if (current.fontSize !== updated.fontSize) return true;
   if (current.type === 'shape' && updated.type === 'shape') return current.shape !== updated.shape;

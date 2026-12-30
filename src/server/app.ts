@@ -21,7 +21,7 @@ import {
   type UploadAssetResponse,
 } from '../shared/index';
 import { handleAssetUpload, HttpError, readBodyBuffer, tryHandleAssetGet } from './assetRoutes';
-import { DEFAULT_PORT, LOCAL_HOST, localServerUrl } from './daemon';
+import { DEFAULT_PORT, LOCAL_HOST, localServerUrl, resolveBuildId } from './daemon';
 import { SessionHub } from './hub';
 import { acquireDataDirLock } from './lock';
 import { serveStatic } from './static';
@@ -121,13 +121,16 @@ async function handleCollectionRoute(
   query: URLSearchParams,
 ): Promise<ApiResponse | null> {
   switch (route) {
-    case 'GET /api/health':
+    case 'GET /api/health': {
+      const buildId = resolveBuildId();
       return ok({
         ok: true,
         version: SERVER_VERSION,
         schemaVersion: BOARD_SCHEMA_VERSION,
         focusedBoardId: ctx.hub.getFocusedBoardId(),
+        ...(buildId ? { buildId } : {}),
       });
+    }
     case 'GET /api/boards': {
       const project = CreateBoardInputSchema.shape.project.parse(query.get('project') ?? undefined);
       return ok({

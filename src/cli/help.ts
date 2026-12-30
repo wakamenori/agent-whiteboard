@@ -18,7 +18,7 @@ const OPERATIONS_HELP = `Operations (JSON):
   {"op":"upsert","element":{...}}                  create an element, or patch it if its id exists
   {"op":"update","id":"a","patch":{"text":"New"}}  change fields of an existing element
   {"op":"delete","id":"a"}                         also deletes attached connectors
-  {"op":"layout","mode":"flow|grid","direction":"LR|TB","sectionId":"s","elementIds":["a"],"gap":48}
+  {"op":"layout","mode":"flow|grid","direction":"LR|TB","sectionId":"s","elementIds":["a"],"gap":48,"columns":1}
   {"op":"defineProperty","property":{"id":"effort","name":"Effort","type":"${PropertyTypeSchema.options.join('|')}"}}
                                                    add a custom property to the board, or rename it if its id exists
   {"op":"deleteProperty","id":"effort"}            also removes its value from every card
@@ -96,21 +96,26 @@ wb get --focused [options]
   Search text, section titles, connector labels and image alt on the focused or specified board.
   Matches literal substrings after Unicode NFKC normalization and lowercasing.
   Prints board.elements keyed by matching ID with type, parent and text, plus selectedIds.`,
-  apply: `wb apply <boardId> [--summary] [--compact] [--file <path> | --ops '<json>']
+  apply: `wb apply <boardId> [--dry-run] [--summary] [--compact] [--file <path> | --ops '<json>']
   Apply operations: [...] or {"operations":[...]}. Reads stdin without --file or --ops.
-  Prints {"board","createdIds","deletedIds"} with warnings when present.
-  --summary prints only {"createdIds","deletedIds","warnings"} as compact JSON.
+  Prints {"board","createdIds","deletedIds"} with warnings when present
+  (TEXT_OVERFLOW, OVERLAP, OUTSIDE_SECTION, CONNECTOR_CROSSING, LABEL_OVERLAP).
+  --dry-run validates and computes diagnostics locally without saving the board.
+  --summary prints only {"createdIds","deletedIds","warnings"} as compact JSON
+  (with --dry-run, also includes "dryRun":true and resolved "bounds" for touched boxes).
   All three arrays are present even when empty.
   --compact also accepts these arrays mixed with ordinary operations in a batch:
     ["sticky"|"shape"|"text"|"section",id,textOrTitle]
     ["connector",id,startBoxId,endBoxId]
     ["update",id,patch]
     ["delete",id]
-  The first two forms upsert. Append an optional object of additional element
-  fields, e.g. [["sticky","a","Idea",{"x":20,"y":10}]]. Do not repeat fields.`,
-  layout: `wb layout <boardId> --mode <flow|grid> [--direction <LR|TB>] [--section <id>] [--gap <n>] [--summary]
+  The first two forms upsert (sticky/shape/text accept plain string or RichText blocks).
+  Append an optional object of additional element fields, e.g. [["sticky","a","Idea",{"x":20,"y":10}]].
+  For connectors, extras may merge port fields via {"start":{"side":"right","offset":0.5},"end":{"side":"left"}}. Do not repeat other fields.`,
+  layout: `wb layout <boardId> --mode <flow|grid> [--direction <LR|TB>] [--section <id>] [--gap <n>] [--columns <n>] [--summary]
   Arrange the top-level elements, or the children of --section. "flow" follows
-  the connectors, left to right unless --direction is TB. "grid" ignores them.
+  the connectors, left to right unless --direction is TB. "grid" ignores them
+  (set --columns 1 for a vertical stack, or N for an N-column table/row).
   Prints {"board","createdIds","deletedIds"}.
   --summary prints only {"boardId","revision","elementCount"} as compact JSON.`,
   upload: `wb upload <filePath>

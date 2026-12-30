@@ -851,5 +851,115 @@ describe('server start', () => {
     const legacyErr = await wbError(['list'], { env: { WB_SERVER_URL: legacyUrl } });
     expect(legacyErr.exitCode).toBe(1);
     expect(legacyErr.error).toContain('incompatible whiteboard server');
+
+    const staleErr = await wbError(['list'], {
+      env: { WB_SERVER_URL: stubUrl, WB_BUILD_ID: 'new-build-123' },
+    });
+    expect(staleErr.exitCode).toBe(1);
+    expect(staleErr.error).toContain('stale whiteboard server');
+  });
+
+  it('supports RichText in --compact, layout --columns, and apply --dry-run with spatial warnings', async () => {
+    const { url } = await startTestServer();
+    const env = { WB_SERVER_URL: url };
+    const {
+      board: { id },
+    } = await wb(['create', '--title', 'Efficiency', '--project', 'demo'], { env });
+
+    // RichText blocks pass directly through --compact shorthand.
+    const richApplied = await wb(['apply', id, '--compact', '--summary'], {
+      env,
+      stdin: JSON.stringify([
+        ['shape', 'a', [{ runs: [{ text: 'Bold', bold: true }, ' item'] }], { x: 0, y: 0 }],
+        ['shape', 'b', 'Second', { x: 0, y: 0 }],
+        ['shape', 'c', 'Third', { x: 0, y: 0 }],
+      ]),
+    });
+    expect(richApplied).toMatchObject({
+      createdIds: ['a', 'b', 'c'],
+      deletedIds: [],
+      warnings: expect.arrayContaining([expect.objectContaining({ code: 'OVERLAP' })]),
+    });
+
+    // layout --columns 1 stacks vertically and eliminates overlaps.
+    await wb(['layout', id, '--mode', 'grid', '--columns', '1', '--gap', '20', '--summary'], {
+      env,
+    });
+    const stacked = await wb(['get', id], { env });
+    const a = stacked.board.elements.a;
+    const b = stacked.board.elements.b;
+    const c = stacked.board.elements.c;
+    if (!a || !b || !c || a.type !== 'shape' || b.type !== 'shape' || c.type !== 'shape') {
+      throw new Error('expected shape elements a, b, c');
+    }
+    expect(a.x).toBe(b.x);
+    expect(b.y).toBeGreaterThan(a.y);
+    expect(c.y).toBeGreaterThan(b.y);
+    const revBeforeDryRun = stacked.board.revision;
+
+    // --dry-run validates and reports diagnostics plus resolved bounds without mutating the board.
+    const dryRun = await wb(['apply', id, '--dry-run', '--compact', '--summary'], {
+      env,
+      stdin: JSON.stringify([
+        ['shape', 'd', 'Overlapping draft', { x: a.x, y: a.y, width: 240 }],
+        [
+          'connector',
+          'ac',
+          'a',
+          'c',
+          { start: { side: 'right', offset: 0.25 }, end: { side: 'left' } },
+        ],
+      ]),
+    });
+    expect(dryRun).toMatchObject({
+      dryRun: true,
+      createdIds: ['d', 'ac'],
+      deletedIds: [],
+      bounds: {
+        d: { x: a.x, y: a.y, width: 240, height: expect.any(Number) },
+      },
+      warnings: expect.arrayContaining([
+        expect.objectContaining({ code: 'OVERLAP', ids: ['a', 'd'] }),
+      ]),
+    });
+    const afterDryRun = await wb(['get', id], { env });
+    expect(afterDryRun.board.revision).toBe(revBeforeDryRun);
+    expect(afterDryRun.board.elements.d).toBeUndefined();
+
+    // Compact connector port overrides apply cleanly and reject conflicting id/kind.
+    const linked = await wb(['apply', id, '--compact'], {
+      env,
+      stdin: JSON.stringify([
+        [
+          'connector',
+          'ab_port',
+          'a',
+          'b',
+          {
+            start: { side: 'right', offset: 0.25 },
+            end: { side: 'left', offset: 0.75 },
+            label: 'go',
+          },
+        ],
+      ]),
+    });
+    expect(linked.board.elements.ab_port).toMatchObject({
+      start: { kind: 'box', id: 'a', side: 'right', offset: 0.25 },
+      end: { kind: 'box', id: 'b', side: 'left', offset: 0.75 },
+      label: 'go',
+    });
+    const badConnectorOverride = await wbError(['apply', id, '--compact'], {
+      env,
+      stdin: JSON.stringify([['connector', 'bad', 'a', 'b', { start: { id: 'c' } }]]),
+    });
+    expect(badConnectorOverride.exitCode).toBe(2);
+
+    // Helpful error on malformed compact shorthand.
+    const badCompact = await wbError(['apply', id, '--compact'], {
+      env,
+      stdin: JSON.stringify([['sticky', 'only-two']]),
+    });
+    expect(badCompact.exitCode).toBe(2);
+    expect(badCompact.error).toContain('expected ["sticky", id, textOrTitle, fields?]');
   });
 });

@@ -1,6 +1,8 @@
 import {
+  bounds,
   elementsWorldBounds,
   getElement,
+  resolveEdgeLabelRects,
   type BoardDocument,
   type BoardElement,
   type BoardElements,
@@ -157,6 +159,26 @@ function collectSectionElements(elements: BoardElements, sectionId: string): Boa
   return items;
 }
 
+function resolveItemsBounds(
+  elements: BoardElements,
+  items: readonly BoardElement[],
+): CaptureRect | undefined {
+  const base = elementsWorldBounds(elements, items);
+  if (!base) return undefined;
+  const labeledIds = items
+    .filter((el) => el.type === 'connector' && Boolean(el.label))
+    .map((el) => el.id);
+  if (labeledIds.length === 0) return base;
+
+  const labelRects = resolveEdgeLabelRects(elements);
+  const rects: CaptureRect[] = [base];
+  for (const id of labeledIds) {
+    const rect = labelRects[id];
+    if (rect) rects.push(rect);
+  }
+  return bounds(rects);
+}
+
 export function resolveCaptureRegion(
   board: BoardDocument,
   selectedIds: string[],
@@ -168,7 +190,7 @@ export function resolveCaptureRegion(
     case 'rect':
       return padRect(target.rect, padding ?? 0);
     case 'section': {
-      const region = elementsWorldBounds(
+      const region = resolveItemsBounds(
         board.elements,
         collectSectionElements(board.elements, target.sectionId),
       );
@@ -177,7 +199,7 @@ export function resolveCaptureRegion(
     case 'ids':
     case 'selected': {
       const items = resolveElementTarget(board.elements, selectedIds, target);
-      const region = elementsWorldBounds(board.elements, items);
+      const region = resolveItemsBounds(board.elements, items);
       if (!region)
         throw new CliError(
           target.kind === 'selected'
@@ -187,7 +209,7 @@ export function resolveCaptureRegion(
       return padRect(region, effectivePadding);
     }
     case 'all': {
-      const region = elementsWorldBounds(board.elements, Object.values(board.elements));
+      const region = resolveItemsBounds(board.elements, Object.values(board.elements));
       return region ? padRect(region, effectivePadding) : EMPTY_BOARD_RECT;
     }
   }

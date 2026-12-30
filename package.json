@@ -15,6 +15,7 @@
     "daemon:restart": "tsx scripts/launchd.ts restart",
     "daemon:status": "tsx scripts/launchd.ts status",
     "daemon:uninstall": "tsx scripts/launchd.ts uninstall",
+    "skill:install": "tsx scripts/install-skill.ts",
     "test": "vitest run --allowOnly=false",
     "check": "pnpm run --sequential \"/^check:/\"",
     "check:format": "if [ -n \"$CI\" ]; then oxfmt --check; else oxfmt --write; fi",

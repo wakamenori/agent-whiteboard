@@ -7,11 +7,10 @@ import {
   BoardStateResponseSchema,
   CreateBoardResponseSchema,
   DeleteBoardResponseSchema,
-  findTextOverflows,
   ListBoardsResponseSchema,
 } from '../shared/index';
 import { runServer, type RunServerFlags } from '../server/run';
-import { collectTouchedIds, prepareOperations } from './apply';
+import { executeApplyCommand, prepareLayoutOptions, prepareOperations } from './apply';
 import { capturePageScreenshot } from './browser';
 import {
   buildCaptureUrl,
@@ -143,19 +142,17 @@ const commands: Record<string, Command> = {
       ops: { type: 'string' },
       summary: { type: 'boolean' },
       compact: { type: 'boolean' },
+      'dry-run': { type: 'boolean' },
     },
     takesBoardId: always,
     prepare: prepareOperations,
     async run({ client, boardId, values }, input) {
-      const { board, createdIds, deletedIds } = await client.request(
-        'POST',
-        `${boardPath(boardId)}/operations`,
-        ApplyOperationsResponseSchema,
-        input,
-      );
-      const warnings = findTextOverflows(board, collectTouchedIds(input, createdIds, deletedIds));
-      if (values.summary) return print({ createdIds, deletedIds, warnings }, 0);
-      print({ board, createdIds, deletedIds, ...(warnings.length > 0 ? { warnings } : {}) });
+      const summary = Boolean(values.summary);
+      const output = await executeApplyCommand(client, boardPath(boardId), input, {
+        summary,
+        dryRun: Boolean(values['dry-run']),
+      });
+      print(output, summary ? 0 : 2);
     },
   },
   layout: {
@@ -164,15 +161,11 @@ const commands: Record<string, Command> = {
       direction: { type: 'string' },
       section: { type: 'string' },
       gap: { type: 'string' },
+      columns: { type: 'string' },
       summary: { type: 'boolean' },
     },
     takesBoardId: always,
-    async prepare({ mode, direction, section, gap }) {
-      if (mode === undefined) throw new UsageError('--mode is required');
-      const gapPx = gap === undefined ? undefined : Number(gap);
-      if (gap === '' || Number.isNaN(gapPx)) throw new UsageError('--gap must be a number');
-      return { operations: [{ op: 'layout', mode, direction, sectionId: section, gap: gapPx }] };
-    },
+    prepare: async (values) => prepareLayoutOptions(values),
     async run({ client, boardId, values }, input) {
       const { board, createdIds, deletedIds } = await client.request(
         'POST',

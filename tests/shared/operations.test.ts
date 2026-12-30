@@ -386,4 +386,54 @@ describe('input schemas', () => {
       false,
     );
   });
+
+  it('grows height when narrowing width without an explicit height, and preserves explicit height', () => {
+    const initial = boardWith(section('s', { x: 0, y: 0, width: 520, height: 180 }), {
+      op: 'upsert',
+      element: {
+        id: 'hdr',
+        type: 'text',
+        text: '長い見出しテキストが幅を狭めたときに折り返される検証',
+        width: 480,
+        x: 24,
+        y: 60,
+        sectionId: 's',
+      },
+    });
+    const originalHeight = element(initial, 'hdr', 'text').height;
+
+    const narrowed = applyOperations(initial, [
+      { op: 'update', id: 'hdr', patch: { width: 180 } },
+    ]).board;
+    expect(element(narrowed, 'hdr', 'text').height).toBeGreaterThan(originalHeight);
+    expect(findTextOverflows(narrowed, ['hdr'])).toEqual([]);
+
+    const explicit = applyOperations(initial, [
+      { op: 'update', id: 'hdr', patch: { width: 180, height: originalHeight } },
+    ]).board;
+    expect(element(explicit, 'hdr', 'text').height).toBe(originalHeight);
+  });
+
+  it('accepts grid columns on layout operations for local vertical stacks', () => {
+    const initial = boardWith(
+      sticky('banner', { x: 0, y: 0, width: 600, height: 60, text: 'Full-width banner' }),
+      sticky('c1', { x: 40, y: 100, width: 200, height: 80, text: 'Card 1' }),
+      sticky('c2', { x: 40, y: 100, width: 200, height: 100, text: 'Card 2' }),
+      sticky('c3', { x: 40, y: 100, width: 200, height: 80, text: 'Card 3' }),
+    );
+    const { board } = applyOperations(initial, [
+      { op: 'layout', mode: 'grid', columns: 1, elementIds: ['c1', 'c2', 'c3'], gap: 16 },
+    ]);
+    // Banner stays untouched while c1..c3 stack vertically in place.
+    expect(element(board, 'banner', 'sticky')).toMatchObject({ x: 0, y: 0, width: 600 });
+    expect([
+      element(board, 'c1', 'sticky'),
+      element(board, 'c2', 'sticky'),
+      element(board, 'c3', 'sticky'),
+    ]).toMatchObject([
+      { x: 40, y: 100 },
+      { x: 40, y: 196 },
+      { x: 40, y: 312 },
+    ]);
+  });
 });

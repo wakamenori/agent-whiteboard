@@ -34,3 +34,8 @@ export function resolveDaemonPort(flag?: string): number {
   const raw = flag ?? (process.env.WB_LAUNCHD_PORT || undefined) ?? String(DEFAULT_DAEMON_PORT);
   return parsePortValue(raw, 1);
 }
+
+/** Build fingerprint injected at bundle time (or via `WB_BUILD_ID` in tests) to detect stale servers. */
+export function resolveBuildId(): string | undefined {
+  return process.env.WB_BUILD_ID || undefined;
+}

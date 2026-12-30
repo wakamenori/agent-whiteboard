@@ -30,7 +30,11 @@ ln -sf "$PWD/dist/cli/index.js" ~/.local/bin/wb
 wb --help
 ```
 
-エージェント向けスキル定義は [skills/agent-whiteboard/SKILL.md](skills/agent-whiteboard/SKILL.md) にあります。
+エージェント向けスキル定義は [skills/agent-whiteboard/SKILL.md](skills/agent-whiteboard/SKILL.md) にあります。各エージェント（Claude / Codex / Gemini）のスキルディレクトリへシンボリックリンクを貼るには次を実行します。
+
+```bash
+pnpm skill:install
+```
 
 ## 常時起動（macOS launchd）
 

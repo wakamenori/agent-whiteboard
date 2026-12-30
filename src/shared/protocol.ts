@@ -45,6 +45,7 @@ export const HealthResponseSchema = z.object({
   version: z.string(),
   schemaVersion: z.literal(BOARD_SCHEMA_VERSION),
   focusedBoardId: BoardIdSchema.nullable(),
+  buildId: z.string().optional(),
 });
 
 export const ListBoardsResponseSchema = z.object({
@@ -246,6 +247,7 @@ export const BoardOperationSchema = z.discriminatedUnion('op', [
     sectionId,
     elementIds: z.array(ElementIdSchema).min(1).optional(),
     gap: z.number().nonnegative().optional(),
+    columns: z.number().int().positive().optional(),
   }),
   /** Creates a property, or renames the one that already has this id. */
   z.strictObject({

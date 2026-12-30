@@ -4,6 +4,7 @@ export {
   DEFAULT_PORT,
   LOCAL_HOST,
   localServerUrl,
+  resolveBuildId,
   resolveDaemonPort,
   resolvePortConfig,
   type PortConfig,

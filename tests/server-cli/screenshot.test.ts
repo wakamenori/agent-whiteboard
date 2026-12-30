@@ -214,6 +214,41 @@ describe('captureRegion pure logic', () => {
     ).toEqual({ x: 10, y: 20, width: 300, height: 200 });
   });
 
+  it('expands capture region to keep outer connector labels from being clipped', () => {
+    const { board: corridorBoard } = applyOperations(createBoardDocument({ title: 'Corridor' }), [
+      {
+        op: 'upsert',
+        element: { id: 'top', type: 'shape', text: 'Top', x: 100, y: 0, width: 160, height: 80 },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'bottom',
+          type: 'shape',
+          text: 'Bottom',
+          x: 100,
+          y: 300,
+          width: 160,
+          height: 80,
+        },
+      },
+      {
+        op: 'upsert',
+        element: {
+          id: 'outer_edge',
+          type: 'connector',
+          start: { kind: 'box', id: 'top', side: 'left' },
+          end: { kind: 'box', id: 'bottom', side: 'left' },
+          waypoint: { axis: 'x', values: [20] },
+          label: 'Wide Left Label',
+        },
+      },
+    ]);
+    const region = resolveCaptureRegion(corridorBoard, [], { kind: 'all' }, 0);
+    // The vertical corridor sits at x=20, so the centered label extends to the left of x=20.
+    expect(region.x).toBeLessThan(20);
+  });
+
   it('includes free-point connectors in all, ids, selected, and section capture regions', () => {
     const { board: freeBoard } = applyOperations(createBoardDocument({ title: 'Axes' }), [
       {

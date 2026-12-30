@@ -4,6 +4,8 @@ export * from './schema';
 export * from './protocol';
 export * from './sizing';
 export * from './geometry';
+export * from './labelLayout';
+export * from './diagnostics';
 export * from './layout';
 export * from './operations';
 export { moveElbowSegment, sameWaypoint, segmentAt } from './waypoint';
