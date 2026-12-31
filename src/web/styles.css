@@ -548,20 +548,15 @@ dialog input {
 }
 
 /* Canvas content */
-.camera {
-  position: absolute;
-  left: 0;
-  top: 0;
-  transform-origin: 0 0;
-}
-.camera:not(.capture) {
-  will-change: transform;
-}
 .layer {
   position: absolute;
   left: 0;
   top: 0;
+  transform-origin: 0 0;
   isolation: isolate;
+}
+.layer.interacting {
+  will-change: transform;
 }
 .box,
 .wire,
@@ -1516,6 +1511,7 @@ dialog input {
 .rich-canvas-overlay {
   position: fixed;
   z-index: 20;
+  transform-origin: 0 0;
   display: flex;
   flex-direction: column;
   pointer-events: auto;
@@ -1533,7 +1529,7 @@ dialog input {
   user-select: text;
   -webkit-user-select: text;
   white-space: pre-wrap;
-  word-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 .rich-floating-chrome {
   position: fixed;

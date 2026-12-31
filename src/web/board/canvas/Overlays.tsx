@@ -78,8 +78,8 @@ function computeSectionPillStyle(input: {
   const baseZoom = pinching ? input.outlineZoom : z;
   const scale = Math.max(z, MIN_SECTION_PILL_SCALE);
   const baseScale = Math.max(baseZoom, MIN_SECTION_PILL_SCALE);
-  const left = (pinching ? v.x : Math.round(v.x)) + (el.x + SECTION_PADDING / 2) * z;
-  const bottom = (pinching ? v.y : Math.round(v.y)) + (el.y + SECTION_HEADER_ANCHOR_Y) * z;
+  const left = v.x + (el.x + SECTION_PADDING / 2) * z;
+  const bottom = v.y + (el.y + SECTION_HEADER_ANCHOR_Y) * z;
   if (!editing && isPillOffscreen(left, bottom, maxWidth, scale, screen)) return undefined;
 
   const visuals = resolveBoxVisuals(el);

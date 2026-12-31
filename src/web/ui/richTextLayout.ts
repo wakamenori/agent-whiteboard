@@ -39,7 +39,7 @@ export interface CanvasMetrics {
   readonly hasLabels: boolean;
 }
 
-const px = (value: string, zoom: number) => (parseFloat(value) || 0) * zoom;
+const parsePx = (value: string) => parseFloat(value) || 0;
 
 export function measureCanvasMetrics(
   boxEl: HTMLElement,
@@ -55,31 +55,30 @@ export function measureCanvasMetrics(
   const hasLabels = boxEl.classList.contains('has-labels');
   const labelsEl = hasLabels ? boxEl.querySelector<HTMLElement>('.card-labels') : null;
   const labelsWorldH = labelsEl ? labelsEl.getBoundingClientRect().height / zoom : 0;
-  const bTop = px(bCs.borderTopWidth, zoom);
-  const bBot = px(bCs.borderBottomWidth, zoom);
+  const borderWorldTop = parsePx(bCs.borderTopWidth);
+  const borderWorldV = borderWorldTop + parsePx(bCs.borderBottomWidth);
   let top = cRect.top;
-  let minHeight = Math.max(cRect.height, bRect.bottom - cRect.top);
+  let minWorldH = Math.max(cRect.height, bRect.bottom - cRect.top) / zoom;
   const isShape = element.type === 'shape';
   if (isShape && hasLabels) {
-    minHeight = cRect.height;
+    minWorldH = cRect.height / zoom;
   } else if (isShape) {
-    const innerH = Math.max(0, (bRect.height - bTop - bBot) / SHAPE_INSCRIBE_FACTOR[element.shape]);
-    top = bRect.top + bTop + (bRect.height - bTop - bBot - innerH) / 2;
-    minHeight = innerH;
+    const boxInnerWorldH = Math.max(0, bRect.height / zoom - borderWorldV);
+    minWorldH = boxInnerWorldH / SHAPE_INSCRIBE_FACTOR[element.shape];
+    top = bRect.top + (borderWorldTop + (boxInnerWorldH - minWorldH) / 2) * zoom;
   }
-  const pads = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft]
-    .map((v) => `${px(v, zoom)}px`)
-    .join(' ');
+  const pads = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].join(' ');
   return {
     overlay: {
       left: `${cRect.left}px`,
       top: `${top}px`,
-      width: `${cRect.width}px`,
-      'min-height': `${minHeight}px`,
+      width: `${cRect.width / zoom}px`,
+      'min-height': `${minWorldH}px`,
+      transform: `scale(${zoom})`,
       'justify-content': isShape ? 'safe center' : 'flex-start',
     },
     mount: {
-      'font-size': `${(parseFloat(cs.fontSize) || 16) * zoom}px`,
+      'font-size': cs.fontSize || '16px',
       'line-height': LINE_HEIGHT,
       padding: pads,
       color: cs.color,
@@ -89,7 +88,7 @@ export function measureCanvasMetrics(
       '--anchor-x': `${bRect.left + bRect.width / 2}px`,
       '--anchor-y': `${bRect.top - 12}px`,
     },
-    borderWorldV: (bTop + bBot) / zoom,
+    borderWorldV,
     labelsWorldH,
     hasLabels,
   };
@@ -99,9 +98,8 @@ export function requiredWorldHeight(
   mountEl: HTMLElement,
   el: BoxElement,
   m: CanvasMetrics,
-  zoom: number,
 ): number | undefined {
-  const h = mountEl.offsetHeight / zoom;
+  const h = mountEl.offsetHeight;
   let needed = Math.ceil(h);
   if (el.type === 'shape') {
     const base = m.hasLabels ? m.labelsWorldH + h : h;

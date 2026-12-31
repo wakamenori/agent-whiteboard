@@ -21,7 +21,7 @@ import { linePanel } from './connector';
 import { center, connection, getBox, type Rect } from './geometry';
 import { computeCanvasSpacing } from './gestures';
 import { bindCanvasInteractions } from './interactions';
-import { buildWorldBounds, resolveCullRect, selectMountedKeys, type View } from './navigation';
+import { buildWorldBounds, resolveCullRect, selectMountedKeys } from './navigation';
 import { toScreenRect, createCanvasState, type CanvasProps, type CanvasState } from './state';
 import { Properties, Toolbar } from './Toolbar';
 
@@ -61,7 +61,6 @@ function CanvasRichEditor(props: {
   board: CanvasProps['board'];
   session: CanvasProps['session'];
   view: () => ReturnType<CanvasProps['viewport']['view']>;
-  layoutZoom: () => number;
   getBoxEl: (id: string) => HTMLElement | null;
 }) {
   return (
@@ -77,7 +76,6 @@ function CanvasRichEditor(props: {
             return el && isBox(el) ? el : undefined;
           }}
           view={props.view}
-          layoutZoom={props.layoutZoom}
           getBoxEl={() => props.getBoxEl(active().elementId)}
           previewHeight={props.state.richPreviewHeight}
           onPreviewHeight={props.state.setRichPreviewHeight}
@@ -91,17 +89,6 @@ const readScreenSize = (): Size => ({ width: innerWidth, height: innerHeight });
 
 const sameKeyList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
-
-function computeCameraTransform(
-  v: View,
-  layoutZoom: number,
-  pinching: boolean,
-  capture: boolean,
-): string {
-  if (capture) return `translate(${v.x}px, ${v.y}px)`;
-  if (pinching) return `translate3d(${v.x}px, ${v.y}px, 0) scale(${v.zoom / layoutZoom})`;
-  return `translate3d(${Math.round(v.x)}px, ${Math.round(v.y)}px, 0)`;
-}
 
 function computeDotLayerStyle(v: Point, spacing: number) {
   const ox = ((v.x % spacing) + spacing) % spacing;
@@ -120,12 +107,14 @@ function createCanvasRenderModel(props: CanvasProps, state: CanvasState) {
     return () => window.removeEventListener('resize', resize);
   });
   const view = () => props.viewport.view();
-  const layoutZoom = () => (props.capture ? view().zoom : props.viewport.layoutZoom());
   const outlineZoom = () => (props.capture ? view().zoom : props.viewport.outlineZoom());
   const pinching = () => !props.capture && props.viewport.pinching();
+  const interacting = () => !props.capture && (pinching() || state.gesture()?.type === 'pan');
   const spacing = () => computeCanvasSpacing(view().zoom);
-  const cameraTransform = () =>
-    computeCameraTransform(view(), layoutZoom(), pinching(), Boolean(props.capture));
+  const cameraTransform = () => {
+    const v = view();
+    return `translate(${v.x}px, ${v.y}px) scale(${v.zoom})`;
+  };
   const dotStyle = () => computeDotLayerStyle(view(), spacing());
   const worldBounds = createMemo(() => buildWorldBounds(state.visible(), state.labelPositions()));
   const cullRect = createMemo<Rect | undefined>((prev) =>
@@ -153,9 +142,9 @@ function createCanvasRenderModel(props: CanvasProps, state: CanvasState) {
   return {
     screenSize,
     view,
-    layoutZoom,
     outlineZoom,
     pinching,
+    interacting,
     cameraTransform,
     dotStyle,
     surfaceStyle,
@@ -220,31 +209,26 @@ export function Canvas(props: CanvasProps) {
           <div class="surface-dots" aria-hidden="true" style={render.dotStyle()} />
         </Show>
         <div
-          class={['camera', { capture: Boolean(props.capture) }]}
-          style={{ transform: render.cameraTransform() }}
+          class={['layer', { interacting: render.interacting() }]}
+          style={{ transform: render.cameraTransform(), '--zoom': render.outlineZoom() }}
         >
-          <div
-            class={['layer', { capture: Boolean(props.capture) }]}
-            style={{ zoom: render.layoutZoom(), '--zoom': render.outlineZoom() }}
-          >
-            <For each={render.mountedKeys()}>
-              {(id) => (
-                <CanvasItem
-                  id={id}
-                  visible={state.visible}
-                  labels={labels}
-                  selection={() => (props.capture ? [] : props.session.selection())}
-                  editingId={state.editingId}
-                  labelPositions={state.labelPositions}
-                  capture={props.capture}
-                  finish={state.finish}
-                />
-              )}
-            </For>
-            <Show when={!props.capture}>
-              <CreationPreview state={state} labels={labels()} />
-            </Show>
-          </div>
+          <For each={render.mountedKeys()}>
+            {(id) => (
+              <CanvasItem
+                id={id}
+                visible={state.visible}
+                labels={labels}
+                selection={() => (props.capture ? [] : props.session.selection())}
+                editingId={state.editingId}
+                labelPositions={state.labelPositions}
+                capture={props.capture}
+                finish={state.finish}
+              />
+            )}
+          </For>
+          <Show when={!props.capture}>
+            <CreationPreview state={state} labels={labels()} />
+          </Show>
         </div>
         <SnapPorts state={state} viewport={props.viewport} />
         <Show when={canManage()}>
@@ -278,7 +262,6 @@ export function Canvas(props: CanvasProps) {
             board={props.board}
             session={props.session}
             view={render.view}
-            layoutZoom={render.layoutZoom}
             getBoxEl={(id) => findBoxElement(surfaceEl, id)}
           />
         </Show>

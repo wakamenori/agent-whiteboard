@@ -34,63 +34,31 @@ export function parseCaptureRect(search: string): Rect | undefined {
 }
 
 const PINCH_SETTLE_MS = 150;
-// Re-anchor a <100% layout only if a pinch magnifies past 2x, keeping frame 1 layout-free
-// while preventing device-pixel hairlines from magnifying into bars.
-const PINCH_REANCHOR_RATIO = 2;
-
-interface PinchState {
-  readonly outlineZoom: number;
-  readonly layoutZoom: number;
-}
-
-function nextPinchState(
-  current: PinchState | undefined,
-  startZoom: number,
-  nextZoom: number,
-): PinchState {
-  const base = current ?? { outlineZoom: startZoom, layoutZoom: startZoom };
-  const layoutZoom =
-    base.layoutZoom < 1 && nextZoom / base.layoutZoom > PINCH_REANCHOR_RATIO
-      ? Math.min(1, nextZoom * PINCH_REANCHOR_RATIO)
-      : base.layoutZoom;
-  return current && layoutZoom === base.layoutZoom
-    ? current
-    : { outlineZoom: base.outlineZoom, layoutZoom };
-}
 
 function createViewportZoom(
   view: () => Point & { zoom: number },
   setView: (next: Point & { zoom: number }) => void,
   world: (point: Point) => Point,
 ) {
-  const [pinch, setPinch] = createSignal<PinchState>();
+  const [pinchZoom, setPinchZoom] = createSignal<number>();
   let pinchTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(pinchTimer));
-  const pinching = () => pinch() !== undefined;
-  const outlineZoom = () => pinch()?.outlineZoom ?? view().zoom;
-  const layoutZoom = () => pinch()?.layoutZoom ?? view().zoom;
+  const pinching = () => pinchZoom() !== undefined;
+  const outlineZoom = () => pinchZoom() ?? view().zoom;
 
-  function applyZoom(factor: number, at: Point): number {
+  function zoomBy(factor: number, at = screenCenter()) {
     const origin = world(at);
     const zoom = limit(view().zoom * factor);
     setView({ x: at.x - origin.x * zoom, y: at.y - origin.y * zoom, zoom });
-    return zoom;
-  }
-
-  function zoomBy(factor: number, at = screenCenter()) {
-    applyZoom(factor, at);
   }
 
   function pinchZoomBy(factor: number, at = screenCenter()) {
-    const current = pinch();
-    const startZoom = view().zoom;
-    const zoom = applyZoom(factor, at);
-    const next = nextPinchState(current, startZoom, zoom);
-    if (next !== current) setPinch(next);
+    if (pinchZoom() === undefined) setPinchZoom(view().zoom);
+    zoomBy(factor, at);
     clearTimeout(pinchTimer);
-    pinchTimer = setTimeout(() => setPinch(undefined), PINCH_SETTLE_MS);
+    pinchTimer = setTimeout(() => setPinchZoom(undefined), PINCH_SETTLE_MS);
   }
-  return { layoutZoom, outlineZoom, pinching, zoomBy, pinchZoomBy };
+  return { outlineZoom, pinching, zoomBy, pinchZoomBy };
 }
 
 export function createViewport() {
